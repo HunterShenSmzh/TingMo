@@ -1,0 +1,167 @@
+package cn.tingmo.app
+
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+
+// Each queue owns one allowance. Outstanding reservations count even when requests run in parallel.
+class Allowance(val cap: Double) {
+    @Volatile
+    var total = 0.0
+        private set
+
+    init {
+        require(cap.isFinite() && cap >= 0)
+    }
+
+    @Synchronized
+    fun reserve(cost: Double): Double {
+        require(cost.isFinite() && cost >= 0)
+        check(cap == 0.0 || total + cost <= cap + 1e-9) {
+            "本次预算 ${cap.yuan()} 不足。已用及预留 ${total.yuan()}，下一次请求需预留 ${cost.yuan()}。已保存进度"
+        }
+        total += cost
+        return cost
+    }
+
+    @Synchronized
+    fun settle(held: Double, actual: Double) {
+        require(held >= 0 && actual.isFinite() && actual >= 0)
+        total = (total - held).coerceAtLeast(0.0) + actual
+    }
+}
+
+data class Production(val ahead: Int = 0, val cap: Double = 0.0, val voice: String = "") {
+    val solo
+        get() = voice.isNotBlank()
+
+    fun save(context: Context) {
+        require(ahead in 0..5 && cap.isFinite() && cap in 0.0..10000.0 && (ahead == 0 || cap > 0))
+        context
+            .getSharedPreferences("production", 0)
+            .edit()
+            .putInt("ahead", ahead)
+            .putString("cap", cap.toString())
+            .putString("voice", voice)
+            .apply()
+    }
+
+    fun expand(chapters: List<Chapter>, all: List<Chapter>): List<Chapter> {
+        if (chapters.size != 1 || ahead == 0 || cap <= 0) return chapters
+        val first = chapters.single()
+        return chapters +
+            all.filter {
+                it.book == first.book &&
+                    it.no > first.no &&
+                    it.no <= first.no + ahead &&
+                    !it.done &&
+                    it.chars > 0
+            }
+    }
+
+    companion object {
+        fun read(ctx: Context) =
+            ctx.getSharedPreferences("production", 0).let {
+                Production(
+                    it.getInt("ahead", 0).coerceIn(0, 5),
+                    it.getString("cap", "")?.toDoubleOrNull() ?: 0.0,
+                    it.getString("voice", "").orEmpty(),
+                )
+            }
+    }
+}
+
+internal fun makeQueueTables(db: SQLiteDatabase) {
+    db.execSQL(
+        "CREATE TABLE IF NOT EXISTS production_solo(ch INTEGER PRIMARY KEY REFERENCES chapters(id) ON DELETE CASCADE,voice TEXT NOT NULL,plain INTEGER NOT NULL)"
+    )
+    db.execSQL(
+        "CREATE TABLE IF NOT EXISTS production_jobs(ch INTEGER PRIMARY KEY REFERENCES chapters(id) ON DELETE CASCADE,ord INTEGER NOT NULL,mode INTEGER NOT NULL,only_cue INTEGER NOT NULL)"
+    )
+    db.execSQL(
+        "CREATE TABLE IF NOT EXISTS playlist(ch INTEGER PRIMARY KEY REFERENCES chapters(id) ON DELETE CASCADE,ord INTEGER NOT NULL)"
+    )
+}
+
+internal fun Library.soloInfo(ch: Long) =
+    readableDatabase
+        .rawQuery("SELECT voice,plain FROM production_solo WHERE ch=?", arrayOf(ch.toString()))
+        .use {
+            if (it.moveToFirst()) it.getString(0) to (it.getInt(1) > 0) else null
+        }
+
+internal fun Library.ensureVoice(snapshot: Chapter, cfg: Options, plain: Boolean) {
+    val c = checkNotNull(chapter(snapshot.id)) { "章节已不存在" }
+    val old = soloInfo(c.id)
+    check(c.ready == 0 || c.sameEngine(cfg)) { "本章已使用 ${c.engineLabel}，请切回原模型或在台本页清除本章音频" }
+    if (!c.sameEngine(cfg))
+        writableDatabase.execSQL(
+            "UPDATE chapters SET breeze=?,hub_model=? WHERE id=?",
+            arrayOf<Any>(if (cfg.usesHub) 1 else 0, cfg.voiceScope, c.id),
+        )
+    if (old?.first == cfg.singleVoice || old == null && cfg.singleVoice.isBlank()) return
+    check(c.ready == 0 && (old?.second != true || cfg.singleVoice.isNotBlank())) {
+        "本章已有其他模式的台本或缓存，请沿用原模式，或在章节页重置后制作"
+    }
+    if (cfg.singleVoice.isNotBlank()) {
+        writableDatabase.execSQL(
+            "INSERT OR REPLACE INTO production_solo VALUES(?,?,?)",
+            arrayOf<Any>(c.id, cfg.singleVoice, if (plain || old?.second == true) 1 else 0),
+        )
+    } else writableDatabase.delete("production_solo", "ch=?", arrayOf(c.id.toString()))
+}
+
+internal data class Waiting(val ids: List<Long>, val mode: Int, val cue: Int)
+
+internal fun Library.jobs(): Waiting =
+    readableDatabase
+        .rawQuery("SELECT ch,mode,only_cue FROM production_jobs ORDER BY ord", null)
+        .use {
+            val ids = mutableListOf<Long>()
+            var mode = 2
+            var cue = 0
+            while (it.moveToNext()) {
+                ids += it.getLong(0)
+                mode = it.getInt(1)
+                cue = it.getInt(2)
+            }
+            Waiting(ids, mode, cue)
+        }
+
+internal fun Library.playlist(book: Long) =
+    readableDatabase
+        .rawQuery(
+            "SELECT ch FROM playlist JOIN chapters c ON c.id=ch WHERE c.book=? ORDER BY ord",
+            arrayOf(book.toString()),
+        )
+        .use { c ->
+            buildList { while (c.moveToNext()) add(c.getLong(0)) }
+        }
+
+internal fun Library.playlist(book: Long, list: List<Long>) {
+    val db = writableDatabase
+    db.beginTransaction()
+    try {
+        val available = chapters(book).filter { it.done }.map { it.id }.toSet()
+        require(available.containsAll(list))
+        db.execSQL(
+            "DELETE FROM playlist WHERE ch IN (SELECT id FROM chapters WHERE book=?)",
+            arrayOf<Any>(book),
+        )
+        list.distinct().forEachIndexed { i, id ->
+            db.execSQL("INSERT INTO playlist VALUES(?,?)", arrayOf<Any>(id, i))
+        }
+        db.setTransactionSuccessful()
+    } finally {
+        db.endTransaction()
+    }
+    changed()
+}
+
+internal fun Library.nextPlayable(now: Chapter): Chapter? {
+    val entries = playlist(now.book)
+    val chapters = chapters(now.book)
+    val i = entries.indexOf(now.id)
+    if (i < 0) return chapters.firstOrNull { it.no == now.no + 1 && (it.done || it.queue == 2) }
+    val ready = chapters.filter { it.done }.associateBy { it.id }
+    return entries.drop(i + 1).firstNotNullOfOrNull { ready[it] }
+}

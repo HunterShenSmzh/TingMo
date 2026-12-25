@@ -1,0 +1,268 @@
+package cn.tingmo.app
+
+import androidx.activity.compose.*
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.*
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.*
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.*
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.*
+import androidx.compose.ui.graphics.*
+import androidx.compose.ui.platform.*
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.*
+import androidx.compose.ui.text.input.*
+import androidx.compose.ui.text.style.*
+import androidx.compose.ui.unit.*
+import kotlinx.coroutines.*
+
+@Composable
+internal fun LevelSetting(vm: Reader) {
+    val prefs = vm.app.getSharedPreferences("listen", 0)
+    var align by remember { mutableStateOf(prefs.getBoolean("align", true)) }
+    Toggle("响度对齐", align) { enabled ->
+        align = enabled
+        vm.app.deck?.align(enabled) ?: prefs.edit().putBoolean("align", enabled).apply()
+    }
+}
+
+@Composable
+internal fun Sections(
+    labels: List<String>,
+    current: Int,
+    compact: Boolean = false,
+    pick: (Int) -> Unit,
+) {
+    Row(
+        Modifier.padding(horizontal = if (compact) 0.dp else 16.dp, vertical = 4.dp)
+            .fillMaxWidth()
+            .clip(regular)
+            .background(colors.surfaceContainer)
+            .padding(4.dp)
+    ) {
+        labels.forEachIndexed { i, label ->
+            val selected = i == current
+            val weight = if (compact && label.length > 10) 1.4f else 1f
+            Box(
+                Modifier.weight(weight)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(if (selected) colors.surface else Color.Transparent)
+                    .selectable(selected, role = Role.Tab) { pick(i) }
+                    .heightIn(min = 42.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    label,
+                    color = if (selected) colors.primary else colors.onSurfaceVariant,
+                    fontSize = if (compact) 13.sp else 14.sp,
+                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun Settings(vm: Reader) {
+    val cfg = vm.draft
+    var lab by remember { mutableStateOf(false) }
+    if (lab) VoiceLab(vm) { lab = false }
+    var template by rememberSaveable { mutableStateOf(false) }
+    var prices by rememberSaveable { mutableStateOf(false) }
+    if (prices)
+        PricesDialog(cfg.prices, { prices = false }) {
+            vm.draft = cfg.copy(prices = it)
+            prices = false
+        }
+    val url = LocalUriHandler.current
+    Bar("设置", if (vm.fromBook) vm::back else null) {
+        ThemeButton(vm)
+        if (cfg != vm.options) TextButton({ vm.draft = vm.options }) { Text("撤销") }
+        TextButton({ vm.save() }, enabled = vm.busy.isEmpty()) { Text("保存") }
+    }
+    if (template)
+        TemplateDialog(cfg, { template = false }) { value ->
+            vm.draft = cfg.copy(template = value)
+            template = false
+        }
+    var section by rememberSaveable(vm.fromCast) { mutableIntStateOf(if (vm.fromCast) 1 else 0) }
+    LaunchedEffect(vm.fromBook, vm.fromCast) {
+        if (vm.fromCast) section = 1
+        else if (vm.fromBook && (!cfg.llmReady || !cfg.speechReady)) section = 0
+    }
+    Sections(listOf("服务", "选声", "制作", "台本", "本机"), section) { section = it }
+    key(section) {
+        LazyColumn(contentPadding = pagePadding, verticalArrangement = gap) {
+            when (section) {
+                0 ->
+                    serviceSettings(
+                        vm,
+                        cfg,
+                        url,
+                        openPrices = { prices = true },
+                        openLab = { lab = true },
+                        openTemplate = { template = true },
+                    )
+                1 -> voiceSettings(vm, cfg)
+                2 -> productionSettings(vm, cfg)
+                3 -> scriptSettings(vm, cfg)
+                4 -> deviceSettings(vm)
+            }
+        }
+    }
+}
+
+private fun LazyListScope.voiceSettings(vm: Reader, cfg: Options) {
+    if (cfg.usesHub) item { HubVoiceSettings(vm) }
+    if (cfg.usesCustom) item { CustomVoiceSettings(vm) }
+    if (!cfg.externalVoice)
+        item {
+            val policy = cfg.casting
+            fun set(value: VoicePolicy) {
+                vm.draft = cfg.copy(casting = value)
+            }
+            @Composable
+            fun choice(label: String, mode: VoiceMode, choose: (VoiceMode) -> Unit) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(label, Modifier.width(52.dp), fontSize = 15.sp)
+                    Chips(VoiceMode.entries.map { it.label }, mode.ordinal) {
+                        choose(VoiceMode.entries[it])
+                    }
+                }
+            }
+            Panel {
+                Heading("角色选声")
+                SettingSwitch("自动设计专属音色", policy.enabled) { set(policy.copy(enabled = it)) }
+                if (policy.enabled) {
+                    Hint("主角自动设计，已有音色跨章沿用。")
+                    choice("旁白", policy.narrator) { set(policy.copy(narrator = it)) }
+                    choice("配角", policy.support) { set(policy.copy(support = it)) }
+                    choice("客串", policy.guest) { set(policy.copy(guest = it)) }
+                    Hint("选择手选时，遇到未绑定的角色会暂停。")
+                    Heading("每次制作最多新增", size = 16)
+                    val limits = listOf(1, 5, 10, 20, 50)
+                    Chips(limits.map { "$it 个" }, limits.indexOf(policy.limit)) {
+                        set(policy.copy(limit = limits[it]))
+                    }
+                    Hint("每批共用上限，设计另计 ${cfg.llmName} 和 MOSS 用量。")
+                    OutlinedTextField(
+                        policy.direction,
+                        { set(policy.copy(direction = it.take(400))) },
+                        Modifier.fillMaxWidth(),
+                        shape = small,
+                        label = { Text("音色偏好 · 可选") },
+                        placeholder = { Text("例如，旁白温润低沉，对白像日常交谈，避免夸张演绎") },
+                        minLines = 2,
+                        maxLines = 6,
+                    )
+                    Hint("默认标准普通话，仅影响新设计。")
+                } else {
+                    SettingSwitch("自动匹配公用音色", policy.publicWhenOff) {
+                        set(policy.copy(publicWhenOff = it))
+                    }
+                    Hint("${policy.summary()}。已绑定角色保持原声。")
+                }
+            }
+        }
+}
+
+private fun LazyListScope.productionSettings(vm: Reader, cfg: Options) {
+    item { ProductionPanel(vm) }
+    item {
+        Panel {
+            if (cfg.usesCustom) {
+                Heading(cfg.engineName)
+                Hint("每句单独发送，按顺序接收 MP3 或 WAV。")
+            } else if (cfg.usesHub) {
+                Heading(cfg.engineName)
+                Hint("按顺序合成，整段返回 WAV 后可播放。")
+            } else {
+                Heading("合成并发上限")
+                Chips(listOf("单路", "2 路", "3 路", "4 路"), cfg.parallelism - 1) {
+                    vm.draft = cfg.copy(parallelism = it + 1)
+                }
+                Hint("请求至少间隔 1.6 秒，连续出错后本批改为单路。")
+            }
+            if (!cfg.usesCustom) {
+                SettingSwitch("合并同角色短句", cfg.merge) { vm.draft = cfg.copy(merge = it) }
+                Hint("相同语种与情绪，最多合并 3 句。")
+            }
+            if (!cfg.externalVoice) {
+                SettingSwitch("流式合成", cfg.streaming) { vm.draft = cfg.copy(streaming = it) }
+                Hint("流式和合并音频使用 WAV，占用更多空间。")
+            }
+        }
+    }
+}
+
+private fun LazyListScope.scriptSettings(vm: Reader, cfg: Options) {
+    item {
+        Panel {
+            Heading("台本偏好")
+            Hint("长章自动分段，疑似错标会额外复核并计费。")
+            SettingSwitch("识别无引号对白", cfg.freeDialogue) {
+                vm.draft = cfg.copy(freeDialogue = it)
+            }
+            Hint("无引号对白较多时开启，可能误判旁白。")
+            SettingSwitch("按语境标注多音字和人名", cfg.pronunciation) {
+                vm.draft = cfg.copy(pronunciation = it)
+            }
+            SettingSwitch("由模型标记句中和句末停顿", cfg.rhythm) { vm.draft = cfg.copy(rhythm = it) }
+            SettingSwitch("识别外语台词", cfg.language) { vm.draft = cfg.copy(language = it) }
+            OutlinedTextField(
+                cfg.direction,
+                { vm.draft = cfg.copy(direction = it.take(500)) },
+                Modifier.fillMaxWidth(),
+                shape = small,
+                label = { Text("导演提示 · 可选") },
+                placeholder = { Text("例如，角色语气克制，悬念处稍作停顿") },
+                minLines = 3,
+                maxLines = 7,
+            )
+            OutlinedTextField(
+                cfg.dict,
+                { vm.draft = cfg.copy(dict = it) },
+                Modifier.fillMaxWidth(),
+                shape = small,
+                label = { Text("多音字典 · 每行一条") },
+                placeholder = { Text("银行=yin2 hang2\n单于=chan2 yu2") },
+                minLines = 3,
+            )
+            Hint("偏好和字典仅用于新拆分或合成的内容。")
+            MainButton("保存设置", Modifier.fillMaxWidth(), vm.busy.isEmpty()) { vm.save() }
+        }
+    }
+}
+
+private fun LazyListScope.deviceSettings(vm: Reader) {
+    item { Panel { ThemeOptions(vm) } }
+    item {
+        Panel {
+            Heading("播放")
+            LevelSetting(vm)
+        }
+    }
+    item { ReaderThemeTools(vm) }
+    item { ArchivePanel(vm) }
+    item { PrivacyPanel(vm) }
+    item { Hint("听墨  ${BuildConfig.VERSION_NAME}") }
+}
+
+@Composable
+private fun SettingSwitch(title: String, check: Boolean, change: (Boolean) -> Unit) {
+    Row(
+        Modifier.fillMaxWidth()
+            .toggleable(value = check, role = Role.Switch, onValueChange = change),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(title, Modifier.weight(1f), fontSize = 15.sp)
+        Switch(check, null)
+    }
+}

@@ -1,0 +1,102 @@
+package cn.tingmo.app
+
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.lifecycle.ViewModelProvider
+import org.junit.*
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.*
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35], qualifiers = "zh-rCN-w360dp-h760dp-normal-long-port-420dpi")
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+class CompatibleUiTest {
+    @get:Rule val ui = createAndroidComposeRule<MainActivity>()
+
+    private fun show(label: String) {
+        ui.onNode(hasScrollToIndexAction()).performScrollToNode(hasText(label))
+        ui.onNodeWithText(label).performScrollTo().assertIsDisplayed()
+    }
+
+    private fun capture(name: String) {
+        ui.waitForIdle()
+        val file = java.io.File("build/reports/screens/$name.png")
+        file.parentFile!!.mkdirs()
+        val bitmap = ui.runOnIdle {
+            val view = ui.activity.window.decorView
+            android.graphics.Bitmap.createBitmap(
+                    view.width,
+                    view.height,
+                    android.graphics.Bitmap.Config.ARGB_8888,
+                )
+                .also {
+                    view.draw(android.graphics.Canvas(it))
+                }
+        }
+        file.outputStream().use {
+            bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)
+        }
+    }
+
+    @Test
+    fun switchProfilesAndEditSpeechTemplateOffline() {
+        ui.waitUntil(10000) { ui.onAllNodesWithText("导入第一本书").fetchSemanticsNodes().isNotEmpty() }
+        val reader = ViewModelProvider(ui.activity)[Reader::class.java]
+        try {
+            ui.runOnIdle { reader.go(Screen.Settings) }
+            show("OpenAI")
+            ui.onNodeWithText("OpenAI").performClick()
+            ui.onNodeWithText("模型 ID").performScrollTo().performTextReplacement("model-o")
+            show("保存并测试 JSON")
+            capture("compatible-llm")
+            ui.onNodeWithText("Anthropic").performScrollTo().performClick()
+            ui.onNodeWithText("模型 ID").performScrollTo().performTextReplacement("model-a")
+            ui.onNodeWithText("DeepSeek").performScrollTo().performClick()
+            show("保存并检查余额")
+            show("自定义")
+            ui.onNodeWithText("自定义").performClick()
+            show("请求体模板与预览")
+            ui.onNodeWithText("完整语音接口地址 · POST")
+                .performScrollTo()
+                .performTextReplacement("http://127.0.0.1:9876/speech")
+            show("元 / 万字符 · 留空仅统计用量")
+            capture("compatible-tts")
+            ui.onNodeWithText("请求体模板与预览").performClick()
+            ui.onNodeWithText("带情绪与停顿").performScrollTo().performClick()
+            ui.onNodeWithText("应用模板").performScrollTo().assertIsEnabled().performClick()
+            ui.runOnIdle {
+                reader.draft.custom.validate()
+                reader.draft.validateApiSecrets()
+                Assert.assertEquals("http://127.0.0.1:9876/speech", reader.draft.custom.access.url)
+            }
+            ui.onNodeWithText("保存").assertIsEnabled().performClick()
+            try {
+                ui.waitUntil(10000) {
+                    ui.onAllNodesWithText("设置已保存，密钥已加密").fetchSemanticsNodes().isNotEmpty()
+                }
+            } catch (e: ComposeTimeoutException) {
+                throw AssertionError(
+                    "save: ${reader.busy}, ${reader.app.notice.value}, selected=${reader.options.usesCustom}\n" +
+                        ui.onRoot().printToString(),
+                    e,
+                )
+            }
+            Assert.assertEquals(reader.draft, reader.app.vault.read())
+            Assert.assertTrue(reader.options.usesCustom)
+            ui.mainClock.advanceTimeBy(5000)
+            ui.onNodeWithText("选声").performClick()
+            show("DeepSeek 拟写主配角声音")
+            ui.runOnIdle {
+                Assert.assertEquals("model-o", reader.draft.openAi.model)
+                Assert.assertEquals("model-a", reader.draft.anthropic.model)
+                Assert.assertEquals(TextApi.DEEPSEEK, reader.draft.textApi)
+                Assert.assertTrue(reader.draft.usesCustom)
+                Assert.assertEquals(RICH_TEMPLATE, reader.draft.custom.template)
+            }
+        } finally {
+            ui.activityRule.scenario.close()
+            reader.db.close()
+        }
+    }
+}

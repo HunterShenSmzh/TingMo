@@ -1,0 +1,190 @@
+package cn.tingmo.app
+
+import android.media.MediaMetadataRetriever
+import java.io.File
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+
+data class Progress(
+    val ch: Long,
+    val name: String,
+    val step: String,
+    val done: Int = 0,
+    val total: Int = 0,
+    val revoiceBook: Long = 0,
+    val pageFirst: Int = 0,
+) {
+    val label
+        get() = if (total == 0) step else "$step · $done/$total"
+}
+
+internal fun duration(file: File): Long {
+    val retriever = MediaMetadataRetriever()
+    try {
+        retriever.setDataSource(file.path)
+        return retriever
+            .extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+            ?.toLongOrNull() ?: 0L
+    } finally {
+        retriever.release()
+    }
+}
+
+class Studio(
+    private val db: Library,
+    private val api: Cloud,
+    private val metadata: (File) -> Long = ::duration,
+    private val interval: Long = 1600L,
+    retryDelays: List<Long> = MOSS_RETRY_DELAYS,
+) {
+    private val gate = RequestGate(interval, retryDelays)
+    private val audio = AudioQueue(db, api, metadata, gate)
+    private val casting = VoiceCasting(db, api, gate)
+    private var session: Pair<HubSettings, HubSession>? = null
+
+    private fun settingsFor(book: Long, cfg: Options): Options {
+        if (!cfg.usesHub) return cfg
+        cfg.hub.validate()
+        val hub =
+            cfg.hubSession
+                ?: session?.takeIf { it.first == cfg.hub }?.second
+                ?: db.hubSession(cfg.hub).also { session = cfg.hub to it }
+        hub.onDesign = { db.spend(book, it) }
+        return cfg.copy(hubSession = hub)
+    }
+
+    internal suspend fun revoice(
+        book: Long,
+        role: String,
+        signature: String,
+        cfg: Options,
+        report: (Progress) -> Unit,
+    ) {
+        val plan = db.revoicePlan(book, role, cfg)
+        check(plan.signature == signature) { "待重配的台词或音色已变化，请重新确认" }
+        val rules = db.filters(book)
+        val settings = settingsFor(book, cfg.copy(singleVoice = ""))
+        var complete = 0
+        for (id in plan.chapters) {
+            currentCoroutineContext().ensureActive()
+            val ch = db.chapter(id) ?: error("章节已移除")
+            val voice = db.boundVoice(book, role, cfg.externalVoice, cfg.voiceScope)
+            check(
+                ch.book == book &&
+                    ch.sameEngine(cfg) &&
+                    db.soloInfo(id) == null &&
+                    voice.digest() == plan.voiceTag
+            ) {
+                "章节或音色已变更，请重新确认"
+            }
+            val (silent, lines) = db.revoiceLines(id, role, plan.voiceTag, rules)
+            if (silent.isNotEmpty()) audio.silence(ch, silent)
+            complete += silent.size
+            audio.run(ch, lines, mapOf(role to Actor(role, voice = voice)), settings) { label, n ->
+                report(plan.progress(id, "第 ${ch.no} 章 · $label", complete + n))
+            }
+            complete += lines.size
+        }
+        check(complete == plan.count) { "台本已变化，请重新检查剩余句数" }
+    }
+
+    suspend fun produce(
+        ch: Chapter,
+        cfg: Options,
+        only: Int = 0,
+        fromCue: Int = 0,
+        report: (Progress) -> Unit,
+    ) {
+        if (ch.queue != 1) cfg.checkLanguage(ch.listeningLanguage)
+        check(!ch.languageConflict) { "请在台本页清除旧语言音频或沿用原设置" }
+        if (
+            ch.listeningLanguage.split &&
+                (cfg.singleVoice.isNotBlank() || db.soloInfo(ch.id)?.second == true)
+        )
+            error("旁白和对白分语种需要多角色台本，请切换多角色模式，已有单音色台本请先重置")
+        db.startLanguage(ch)
+        val lines = db.lines(ch.id).toMutableList()
+        val complete = ch.total > 0 && lines.size == ch.total
+        val rules = db.filters(ch.book)
+        val units = db.scriptUnits(ch, lines)
+        require(fromCue == 0 || only == 0 && fromCue in 1..units.size && ch.queue != 1) {
+            "本页起点已变化，请重新选择"
+        }
+        require(only == 0 || complete && lines.any { it.id == only }) { "请先拆完本章台本" }
+        require(units.isNotEmpty()) { "本章没有可朗读文本" }
+        check(lines.size <= units.size && lines.indices.all { lines[it].text == units[it].text }) {
+            "分段规则已改变，请先核对旧台本，再重置本章"
+        }
+
+        fun reportStep(label: String, n: Int) =
+            report(Progress(ch.id, ch.title, label, n, units.size))
+        ChapterMarking(db, api, ch, cfg, rules, units, lines, ::reportStep).finish(complete)
+        if (ch.queue == 1 && !ch.listeningLanguage.enabled) return
+        val selected =
+            when {
+                only != 0 -> listOf(lines.single { it.id == only }.copy(clip = "", size = 0))
+                fromCue > 0 -> lines.drop(fromCue - 1)
+                else -> lines
+            }
+        val (silent, reads) = selected.partition(rules::silences)
+        if (ch.queue == 1) {
+            Translation.prepare(db, api, ch, cfg, lines, reads, rules) { reportStep(it, 0) }
+            return
+        }
+        if (silent.isNotEmpty()) audio.silence(ch, silent)
+        if (reads.isEmpty()) return
+        val forCast = reads.map {
+            it.copy(
+                text = rules.clean(it.text, ANALYSIS),
+                lang =
+                    if (it.speech.isNotBlank()) it.lang
+                    else ch.listeningLanguage.target(it.role).ifBlank { it.lang },
+            )
+        }
+        val settings = settingsFor(ch.book, cfg)
+        val roles =
+            when {
+                cfg.singleVoice.isNotBlank() -> {
+                    val voice =
+                        if (cfg.usesCustom) cfg.custom.solo().encode()
+                        else if (cfg.usesHub) cfg.hub.solo().encode() else cfg.singleVoice
+                    reads.associate { it.role to Actor(it.role, voice = voice) }
+                }
+                cfg.usesCustom -> customCast(db, api, ch, forCast, cfg) { reportStep(it, ch.ready) }
+                cfg.usesHub -> hubCast(db, api, ch, forCast, cfg) { reportStep(it, ch.ready) }
+                else -> casting.resolve(ch, forCast, cfg) { reportStep(it, ch.ready) }
+            }
+        var completed = 0
+        // The first page can start playing before the rest of the translated chapter arrives.
+        val chunks =
+            if (ch.listeningLanguage.enabled) reads.chunked(if (fromCue > 0) 8 else 32)
+            else listOf(reads)
+        for (part in chunks) {
+            fun progress(label: String, n: Int) {
+                if (fromCue == 0) reportStep(label, completed + n + silent.size)
+                else
+                    report(
+                        Progress(
+                            ch.id,
+                            ch.title,
+                            label,
+                            completed + n + silent.size,
+                            selected.size,
+                            pageFirst = fromCue,
+                        )
+                    )
+            }
+            val spoken =
+                Translation.prepare(db, api, ch, cfg, lines, part, rules) { progress(it, 0) }
+            audio.run(
+                ch,
+                spoken.map { rules.forSpeech(it) },
+                roles,
+                settings,
+                fresh = only != 0,
+                report = ::progress,
+            )
+            completed += part.size
+        }
+    }
+}

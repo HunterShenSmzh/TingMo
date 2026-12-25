@@ -1,0 +1,250 @@
+package cn.tingmo.app
+
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+
+@Composable
+internal fun EngineChapter(vm: Reader, ch: Chapter, primary: Boolean = ch.ready == 0) {
+    var text by remember(ch.id) { mutableStateOf<Filtered?>(null) }
+    val http = remember { EngineStore(vm.app).load().http }
+    val label = if (http) "用自选引擎朗读本章" else "用系统语音朗读本章"
+    fun read() {
+        vm.run("读取正文") {
+            val words = vm.io {
+                vm.db
+                    .filters(ch.book)
+                    .transform(vm.db.withoutNotes(ch.id, vm.db.body(ch.id)), VOICE)
+            }
+            require(words.text.isNotBlank()) { "本章没有可朗读文字" }
+            text = words
+        }
+    }
+    if (primary) MainButton(label, Modifier.fillMaxWidth(), !vm.working) { read() }
+    else
+        FilledTonalButton({ read() }, Modifier.fillMaxWidth(), enabled = !vm.working) {
+            Text(label)
+        }
+    text?.let { EngineDialog(vm, it, ch.id, ch.title) { text = null } }
+}
+
+@Composable
+internal fun ProductionPanel(vm: Reader) {
+    var engine by remember { mutableStateOf(false) }
+    var setup by remember { mutableStateOf(false) }
+    val cfg = vm.production
+    Panel {
+        Heading("制作与朗读")
+        Hint(
+            (if (cfg.solo) "单音色" else "多角色") +
+                "  ·  " +
+                (if (cfg.cap > 0) "每批上限 ${cfg.cap.yuan()}" else "未设置预算") +
+                (if (cfg.ahead > 0) "  ·  预制后 ${cfg.ahead} 章" else "")
+        )
+        MainButton("制作模式、费用和预制", Modifier.fillMaxWidth()) { setup = true }
+        OutlinedButton({ engine = true }, Modifier.fillMaxWidth()) { Text("系统朗读与 HTTP 引擎") }
+        TextButton({ vm.showJobs = true }) { Text("管理制作队列") }
+    }
+    if (engine) EngineSettings(vm) { engine = false }
+    if (setup)
+        Modal("制作设置", { setup = false }) {
+            var solo by remember { mutableStateOf(cfg.solo) }
+            val usesHub = vm.draft.externalVoice
+            var voice by remember {
+                mutableStateOf(cfg.voice.takeUnless { it == "@hub" }.orEmpty())
+            }
+            var cap by remember { mutableStateOf(if (cfg.cap > 0) cfg.cap.toString() else "") }
+            var ahead by remember { mutableIntStateOf(cfg.ahead) }
+            Chips(listOf("多角色", "单音色"), if (solo) 1 else 0) { solo = it == 1 }
+            if (solo) {
+                Hint("新章用本地分句和指定音色，全文翻译会调用语言模型。完整角色台本保留，不会改动原绑定。为防串音，切换已制作章节的模式前需重置该章。")
+                if (usesHub) Hint("使用「选声」中的 ${vm.draft.engineName} 旁白音色。")
+                else {
+                    OutlinedTextField(
+                        voice,
+                        { voice = it.trim().take(160) },
+                        label = { Text("MOSS 音色 ID") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    val list =
+                        vm.data.voices.filter {
+                            it.available &&
+                                (voice.isBlank() || it.id == voice || it.name.contains(voice, true))
+                        }
+                    if (list.isNotEmpty())
+                        LazyColumn(Modifier.heightIn(max = 175.dp)) {
+                            items(list) { v ->
+                                TextButton({ voice = v.id }) { Text(v.name + " · " + v.detail) }
+                            }
+                        }
+                }
+            }
+            Heading("单批费用上限", size = 16)
+            OutlinedTextField(
+                cap,
+                { cap = it.take(10) },
+                Modifier.fillMaxWidth(),
+                singleLine = true,
+                label = { Text("人民币元 · 留空不限制") },
+            )
+            Hint(
+                if (vm.draft.usesCustom || vm.draft.textApi != TextApi.DEEPSEEK)
+                    "使用预算需填写所用兼容接口单价，免费填 0。试听不计入预算。"
+                else if (usesHub) "AudioCppHub 本地计数，预算仅用于 DeepSeek。"
+                else "按最高费率预留，收到用量后按请求发送时段结算。包含批内设计样音，不含手工试听及其他引擎。"
+            )
+            Heading("自动预制", size = 16)
+            Chips(listOf("关闭", "1 章", "2 章", "3 章", "4 章", "5 章"), ahead) { ahead = it }
+            Hint("开启后，单章制作时自动加入紧随其后的未完成章节，开始前一起确认。需设费用上限。纯阅读和播放缓存不会触发付费请求。")
+            val price = if (cap.isBlank()) 0.0 else cap.toDoubleOrNull()
+            val ok =
+                price != null &&
+                    price in 0.0..10000.0 &&
+                    (ahead == 0 || price > 0) &&
+                    (!solo || usesHub || voice.isNotBlank())
+            MainButton("保存制作设置", Modifier.fillMaxWidth(), ok && !vm.working) {
+                vm.production =
+                    Production(ahead, price!!, if (solo) voice.ifBlank { "@hub" } else "").also {
+                        it.save(vm.app)
+                    }
+                setup = false
+            }
+        }
+}
+
+@Composable
+internal fun JobsDialog(vm: Reader) {
+    val revision by vm.db.changes.collectAsState()
+    val progress by vm.app.active.collectAsState()
+    val snapshot by
+        produceState<Pair<Waiting, List<Chapter>>?>(null, revision) {
+            value = vm.io {
+                val waiting = vm.db.jobs()
+                val first = waiting.ids.firstOrNull()?.let { vm.db.chapter(it) }
+                val all = first?.let { vm.db.chapters(it.book).associateBy(Chapter::id) }.orEmpty()
+                waiting to waiting.ids.mapNotNull { all[it] }
+            }
+        }
+    Modal("制作队列", { vm.showJobs = false }) {
+        progress?.let { p ->
+            Hint(p.name + " · " + p.label)
+            MainButton("暂停并保留进度", Modifier.fillMaxWidth()) { vm.pause() }
+        }
+        if (progress?.let { it.revoiceBook > 0 || it.pageFirst > 0 } == true) return@Modal
+        val (wait, items) = snapshot ?: return@Modal
+        if (items.isEmpty()) {
+            Hint("没有待制作章节")
+            return@Modal
+        }
+        Hint("剩余 ${items.size} 章 · " + (if (wait.mode == 1) "拆分台本" else "合成音频"))
+        if (progress == null) {
+            val failed = items.firstOrNull {
+                it.error.isNotBlank() && !it.error.startsWith("队列暂停") && it.error != "用户暂停"
+            }
+            if (failed != null) {
+                val detail = failed.error.removePrefix("第 ${failed.no} 章 · ")
+                Hint("第 ${failed.no} 章 · ${failed.title.take(32)}\n$detail", tint = colors.error)
+                if (failed.ready > 0) Hint("已保存 ${failed.ready}/${failed.total} 句，继续时复用有效缓存。")
+            }
+        }
+        fun change(ids: List<Long>) {
+            vm.run("更新队列") { vm.io { vm.db.reorderJobs(ids) } }
+        }
+        OrderList(items, progress == null, ::change)
+        if (progress == null) {
+            MainButton("继续制作", Modifier.fillMaxWidth(), !vm.working) {
+                vm.showJobs = false
+                vm.prepare(items, wait.mode, only = wait.cue, expand = false)
+            }
+            TextButton({ change(emptyList()) }, enabled = !vm.working) { Text("清空待办，保留已完成内容") }
+        } else Hint("暂停后可调整顺序或移出章节。")
+    }
+}
+
+@Composable
+private fun OrderList(
+    chapters: List<Chapter>,
+    enabled: Boolean,
+    onChange: (List<Long>) -> Unit,
+    play: ((Chapter) -> Unit)? = null,
+) {
+    val ids = chapters.map { it.id }
+    LazyColumn(Modifier.heightIn(max = 300.dp)) {
+        itemsIndexed(chapters, key = { _, it -> it.id }) { i, ch ->
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    ch.title,
+                    Modifier.weight(1f).clickable(enabled = play != null) { play?.invoke(ch) },
+                    maxLines = 2,
+                )
+                if (enabled) {
+                    fun shift(to: Int) {
+                        onChange(ids.toMutableList().apply { add(to, removeAt(i)) })
+                    }
+                    TextButton(
+                        { shift(i - 1) },
+                        enabled = i > 0,
+                        contentPadding = PaddingValues(2.dp),
+                    ) {
+                        Text("上移")
+                    }
+                    TextButton(
+                        { shift(i + 1) },
+                        enabled = i < ids.lastIndex,
+                        contentPadding = PaddingValues(2.dp),
+                    ) {
+                        Text("下移")
+                    }
+                    TextButton({ onChange(ids - ch.id) }, contentPadding = PaddingValues(2.dp)) {
+                        Text("移出")
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun PlayQueue(vm: Reader, book: Long, close: () -> Unit) {
+    val version by vm.db.changes.collectAsState()
+    val data by
+        produceState<Pair<List<Chapter>, List<Long>>?>(null, version, book) {
+            value = vm.io { vm.db.chapters(book).filter { it.done } to vm.db.playlist(book) }
+        }
+    Modal("播放队列", close) {
+        val (ready, ids) = data ?: return@Modal
+        val all = ready.associateBy { it.id }
+        val ordered = ids.mapNotNull { all[it] }
+        fun save(q: List<Long>) {
+            vm.run("更新播放队列") { vm.io { vm.db.playlist(book, q) } }
+        }
+        Hint("每本书独立保存。点队列中的章节开始播放，最后一章播完停止。清空后恢复按目录连播。")
+        if (ordered.isNotEmpty()) {
+            OrderList(ordered, !vm.working, ::save) {
+                close()
+                vm.play(it.id, 1)
+            }
+            TextButton({ save(emptyList()) }) { Text("清空队列") }
+        }
+        if (ready.isEmpty()) Hint("还没有完整音频。")
+        else {
+            TextButton({ save(ready.map { it.id }) }) { Text("按目录加入全部已完成章节") }
+            val added = ids.toSet()
+            LazyColumn(Modifier.heightIn(max = 205.dp)) {
+                items(ready.filterNot { it.id in added }) { c ->
+                    TextButton({ save(ordered.map { it.id } + c.id) }, enabled = !vm.working) {
+                        Text("＋  " + c.title)
+                    }
+                }
+            }
+        }
+    }
+}

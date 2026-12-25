@@ -1,0 +1,29 @@
+package cn.tingmo.app
+
+import android.app.Application
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.MutableStateFlow
+
+class TingMo : Application() {
+    val db by lazy { Library(this) }
+    val vault by lazy { Vault(this) }
+    val api by lazy { Cloud() }
+    val listening = MutableStateFlow<Listening?>(null)
+    var deck: ListenService? = null
+    val notice = MutableStateFlow("")
+    val active = MutableStateFlow<Progress?>(null)
+    val startup = CompletableDeferred<Unit>()
+
+    override fun onCreate() {
+        super.onCreate()
+        CoroutineScope(Dispatchers.IO).launch {
+            try {
+                LocalArchive.recover(this@TingMo, db)
+                db.recover()
+                startup.complete(Unit)
+            } catch (e: Exception) {
+                startup.completeExceptionally(e)
+            }
+        }
+    }
+}

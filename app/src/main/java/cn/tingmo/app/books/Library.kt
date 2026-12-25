@@ -1,0 +1,947 @@
+package cn.tingmo.app
+
+import android.content.*
+import android.database.Cursor
+import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteOpenHelper
+import androidx.core.content.contentValuesOf
+import java.io.File
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
+import org.json.JSONArray
+
+class Library(private val context: Context) :
+    SQLiteOpenHelper(context, "tingmo.db", null, VERSION) {
+    companion object {
+        const val VERSION = 15
+    }
+
+    internal fun hubSession(settings: HubSettings) = HubSession(context, settings)
+
+    val changes = MutableStateFlow(0)
+
+    fun changed() = changes.update { it + 1 }
+
+    private val directory = File(context.filesDir, "audio")
+
+    fun file(hash: String): File {
+        require(hash.matches(Regex("[0-9a-f]{64}")))
+        val wav = File(directory, "$hash.wav")
+        return if (wav.exists()) wav else File(directory, "$hash.mp3")
+    }
+
+    init {
+        setWriteAheadLoggingEnabled(true)
+    }
+
+    override fun onConfigure(db: SQLiteDatabase) {
+        db.setForeignKeyConstraintsEnabled(true)
+    }
+
+    override fun onCreate(db: SQLiteDatabase) {
+        db.execSQL(
+            """CREATE TABLE books(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT,author TEXT,format TEXT,identity TEXT UNIQUE,
+            recent INTEGER,chapter INTEGER DEFAULT 0,line INTEGER DEFAULT 1,offset INTEGER DEFAULT 0)"""
+        )
+        db.execSQL(
+            """CREATE TABLE chapters(id INTEGER PRIMARY KEY AUTOINCREMENT,book INTEGER REFERENCES books(id) ON DELETE CASCADE,
+            num INTEGER,title TEXT,body TEXT,chars INTEGER,total INTEGER DEFAULT 0,marked INTEGER DEFAULT 0,
+            ready INTEGER DEFAULT 0,duration INTEGER DEFAULT 0,queue INTEGER DEFAULT 0,error TEXT DEFAULT '', UNIQUE(book,num))"""
+        )
+        db.execSQL(
+            """CREATE TABLE roles(book INTEGER REFERENCES books(id) ON DELETE CASCADE,name TEXT,gender TEXT,age TEXT,
+            style TEXT,aliases TEXT,voice TEXT,locked INTEGER,PRIMARY KEY(book,name))"""
+        )
+        db.execSQL(
+            """CREATE TABLE lines(ch INTEGER REFERENCES chapters(id) ON DELETE CASCADE,num INTEGER,source TEXT,
+            role TEXT,mood INTEGER,pause INTEGER,lang TEXT,clip TEXT DEFAULT '',duration INTEGER DEFAULT 0,size INTEGER DEFAULT 0,
+            speech TEXT DEFAULT '',PRIMARY KEY(ch,num))"""
+        )
+        db.execSQL("CREATE INDEX files ON lines(clip)")
+        db.execSQL(
+            "CREATE TABLE voices(id TEXT PRIMARY KEY,name TEXT,gender TEXT,age TEXT,tags TEXT,accent TEXT,sample TEXT)"
+        )
+        createLedger(db)
+        addReaderTables(db)
+        addDirectionTables(db)
+        addAudioTables(db)
+        addVoiceDesign(db)
+        readerTables(db)
+        makeQueueTables(db)
+        createJournalTables(db)
+        createSourceTables(db)
+        addBreeze(db)
+        addRevoice(db)
+        createOriginalTable(db)
+        addHubModel(db)
+        createLanguageTables(db)
+    }
+
+    private fun addHubModel(db: SQLiteDatabase) {
+        val present =
+            db.rawQuery("PRAGMA table_info(chapters)", null).use { c ->
+                var found = false
+                while (c.moveToNext()) if (c.getString(1) == "hub_model") found = true
+                found
+            }
+        if (!present)
+            db.execSQL("ALTER TABLE chapters ADD COLUMN hub_model TEXT NOT NULL DEFAULT ''")
+        db.execSQL("UPDATE chapters SET hub_model='breeze-tts' WHERE breeze=1 AND hub_model=''")
+    }
+
+    private fun addRevoice(db: SQLiteDatabase) {
+        // Empty means the clip uses the current binding. Preserve the old fingerprint
+        // lazily on a voice change so upgrades and ordinary playback need no backfill.
+        db.execSQL("ALTER TABLE lines ADD COLUMN prior_voice TEXT NOT NULL DEFAULT ''")
+    }
+
+    private fun addBreeze(db: SQLiteDatabase) {
+        db.execSQL("ALTER TABLE roles ADD COLUMN breeze TEXT NOT NULL DEFAULT ''")
+        db.execSQL("ALTER TABLE chapters ADD COLUMN breeze INTEGER NOT NULL DEFAULT 0")
+    }
+
+    private fun readerTables(db: SQLiteDatabase) {
+        createShelfTables(db)
+        createArtTables(db)
+        createTextTables(db)
+    }
+
+    private fun addVoiceDesign(db: SQLiteDatabase) {
+        db.execSQL("ALTER TABLE roles ADD COLUMN leadRole INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE roles ADD COLUMN brief TEXT NOT NULL DEFAULT ''")
+        db.execSQL("ALTER TABLE roles ADD COLUMN designPending INTEGER NOT NULL DEFAULT 0")
+    }
+
+    private fun addAudioTables(db: SQLiteDatabase) {
+        db.execSQL("ALTER TABLE roles ADD COLUMN priority INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("CREATE INDEX cast_count ON lines(ch,role)")
+        db.execSQL(
+            """CREATE TABLE personal_voices(owner TEXT,id TEXT,name TEXT,status TEXT,sample TEXT,
+            PRIMARY KEY(owner,id))"""
+        )
+    }
+
+    private fun addDirectionTables(db: SQLiteDatabase) {
+        db.execSQL(
+            """CREATE TABLE cue_meta(ch INTEGER,num INTEGER,start_at INTEGER,hints TEXT,
+            PRIMARY KEY(ch,num),FOREIGN KEY(ch,num) REFERENCES lines(ch,num) ON DELETE CASCADE)"""
+        )
+        db.execSQL(
+            """CREATE TABLE chapter_notes(ch INTEGER PRIMARY KEY REFERENCES chapters(id) ON DELETE CASCADE,
+            plan TEXT NOT NULL DEFAULT '',summary TEXT NOT NULL DEFAULT '')"""
+        )
+    }
+
+    private fun addReaderTables(db: SQLiteDatabase) {
+        db.execSQL(
+            """CREATE TABLE reading(book INTEGER PRIMARY KEY REFERENCES books(id) ON DELETE CASCADE,
+            ch INTEGER REFERENCES chapters(id) ON DELETE CASCADE,anchor INTEGER NOT NULL,opened INTEGER NOT NULL)"""
+        )
+        db.execSQL(
+            """CREATE TABLE bookmarks(id INTEGER PRIMARY KEY AUTOINCREMENT,
+            ch INTEGER REFERENCES chapters(id) ON DELETE CASCADE,anchor INTEGER NOT NULL,
+            quote TEXT NOT NULL,note TEXT NOT NULL,UNIQUE(ch,anchor))"""
+        )
+    }
+
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        if (oldVersion < 2) addReaderTables(db)
+        if (oldVersion < 3) addDirectionTables(db)
+        if (oldVersion < 4) addAudioTables(db)
+        if (oldVersion < 5) addVoiceDesign(db)
+        if (oldVersion < 6) readerTables(db)
+        if (oldVersion < 7) makeQueueTables(db)
+        if (oldVersion < 8) {
+            createJournalTables(db)
+            createSourceTables(db)
+        }
+        if (oldVersion < 9) {
+            // Pre-release ledger rows have no date, provider, or model.
+            db.execSQL("DROP TABLE IF EXISTS ledger")
+            createLedger(db)
+        } else if (oldVersion < 10) addReceiptColumns(db)
+        if (oldVersion < 11) addBreeze(db)
+        if (oldVersion < 12) addRevoice(db)
+        if (oldVersion < 13) createOriginalTable(db)
+        if (oldVersion < 14) addHubModel(db)
+        if (oldVersion < 15) createLanguageTables(db)
+    }
+
+    private fun <T> write(block: SQLiteDatabase.() -> T): T {
+        val db = writableDatabase
+        db.beginTransaction()
+        return try {
+            db.block().also { db.setTransactionSuccessful() }
+        } finally {
+            db.endTransaction()
+            changed()
+        }
+    }
+
+    private fun <T> query(sql: String, vararg args: Any, read: Cursor.() -> T): List<T> =
+        readableDatabase.rawQuery(sql, args.map { it.toString() }.toTypedArray()).use { c ->
+            buildList { while (c.moveToNext()) add(c.read()) }
+        }
+
+    fun add(m: Manuscript, source: ByteArray? = null): Long {
+        val checksum = java.security.MessageDigest.getInstance("SHA-256")
+        m.parts.forEach {
+            checksum.update(it.name.toByteArray())
+            checksum.update(0.toByte())
+            checksum.update(it.body.toByteArray())
+        }
+        val fingerprint =
+            checksum.digest().joinToString("") {
+                (it.toInt() and 255).toString(16).padStart(2, '0')
+            }
+        return write {
+            query("SELECT id FROM books WHERE identity=?", fingerprint) { getLong(0) }
+                .firstOrNull()
+                ?.let {
+                    saveBookArt(context, this, it, m)
+                    if (source != null) storeSource(this, it, source)
+                    return@write it
+                }
+            val id =
+                insertOrThrow(
+                    "books",
+                    null,
+                    contentValuesOf(
+                        "name" to m.title,
+                        "author" to m.author,
+                        "format" to m.format,
+                        "identity" to fingerprint,
+                        "recent" to System.currentTimeMillis(),
+                    ),
+                )
+            compileStatement("INSERT INTO chapters(book,num,title,body,chars) VALUES(?,?,?,?,?)")
+                .use { st ->
+                    m.parts.forEachIndexed { i, part ->
+                        st.bindLong(1, id)
+                        st.bindLong(2, i + 1L)
+                        st.bindString(3, part.name)
+                        st.bindString(4, part.body)
+                        st.bindLong(5, part.body.length.toLong())
+                        st.executeInsert()
+                    }
+                }
+            putActor(id, Actor(NARRATOR, style = "沉稳"))
+            saveBookArt(context, this, id, m)
+            if (source != null) storeSource(this, id, source)
+            id
+        }
+    }
+
+    fun books() =
+        query(
+            """SELECT b.id,b.name,b.author,b.format,count(*),sum(c.chars),sum(c.ready=c.total AND c.total>0),
+        b.chapter,b.line,b.offset,coalesce((SELECT title FROM chapters WHERE id=b.chapter),''),b.recent
+        ,coalesce(r.ch,0),coalesce(r.anchor,0),coalesce((SELECT title FROM chapters WHERE id=r.ch),''),coalesce(r.opened,0)
+        FROM books b JOIN chapters c ON c.book=b.id LEFT JOIN reading r ON r.book=b.id
+        GROUP BY b.id ORDER BY max(b.recent,coalesce(r.opened,0)) DESC,b.id DESC"""
+        ) {
+            Book(
+                getLong(0),
+                getString(1),
+                getString(2),
+                getString(3),
+                getInt(4),
+                getInt(5),
+                getInt(6),
+                getLong(7),
+                getInt(8),
+                getLong(9),
+                getString(10),
+                getLong(11),
+                getLong(12),
+                getInt(13),
+                getString(14),
+                getLong(15),
+            )
+        }
+
+    fun readPosition(book: Long, ch: Long, offset: Int) {
+        writableDatabase.execSQL(
+            """INSERT OR REPLACE INTO reading(book,ch,anchor,opened)
+            SELECT book,id,min(chars,max(0,?)),? FROM chapters WHERE id=? AND book=?""",
+            arrayOf<Any>(offset, System.currentTimeMillis(), ch, book),
+        )
+    }
+
+    fun bookmarks(book: Long) =
+        query(
+            """SELECT m.ch,c.title,m.anchor,m.quote,m.note,m.id
+        FROM bookmarks m JOIN chapters c ON c.id=m.ch WHERE c.book=? ORDER BY c.num,m.anchor""",
+            book,
+        ) {
+            Passage(getLong(0), getString(1), getInt(2), getString(3), getString(4), getLong(5))
+        }
+
+    fun bookmark(p: Passage) = write {
+        execSQL(
+            "INSERT OR REPLACE INTO bookmarks(ch,anchor,quote,note) VALUES(?,?,?,?)",
+            arrayOf<Any>(p.chapter, p.offset, p.quote.take(140), p.note.take(1000)),
+        )
+    }
+
+    fun removeBookmark(id: Long) = write {
+        execSQL("DELETE FROM bookmarks WHERE id=?", arrayOf<Any>(id))
+    }
+
+    fun search(
+        book: Long,
+        term: String,
+        maxHits: Int = 300,
+        keepGoing: () -> Boolean = { true },
+    ): List<Passage> {
+        val word = term.trim()
+        if (word.isEmpty()) return emptyList()
+        val hits = mutableListOf<Passage>()
+        readableDatabase
+            .rawQuery(
+                "SELECT id,title,body FROM chapters WHERE book=? ORDER BY num",
+                arrayOf(book.toString()),
+            )
+            .use { c ->
+                while (keepGoing() && hits.size < maxHits && c.moveToNext()) {
+                    val body = c.getString(2)
+                    var at = body.indexOf(word, ignoreCase = true)
+                    while (at >= 0 && hits.size < maxHits) {
+                        val start = (at - 20).coerceAtLeast(0)
+                        val end = (at + word.length + 32).coerceAtMost(body.length)
+                        hits +=
+                            Passage(
+                                c.getLong(0),
+                                c.getString(1),
+                                at,
+                                body.substring(start, end).replace('\n', ' '),
+                            )
+                        at = body.indexOf(word, at + word.length, ignoreCase = true)
+                    }
+                }
+            }
+        return hits
+    }
+
+    fun position(book: Long, ch: Long, line: Int, ms: Long) {
+        writableDatabase.execSQL(
+            "UPDATE books SET recent=?,chapter=?,line=?,offset=? WHERE id=?",
+            arrayOf<Any>(System.currentTimeMillis(), ch, line, ms.coerceAtLeast(0), book),
+        )
+    }
+
+    private val chapterSql =
+        """SELECT id,book,num,title,chars,total,marked,ready,duration,queue,error,breeze,hub_model,
+        coalesce((SELECT mode FROM dub_books WHERE dub_books.book=chapters.book),''),
+        coalesce((SELECT mode FROM dub_chapters WHERE ch=chapters.id),'') FROM chapters """
+
+    private fun Cursor.toChapter() =
+        Chapter(
+            getLong(0),
+            getLong(1),
+            getInt(2),
+            getString(3),
+            getInt(4),
+            getInt(5),
+            getInt(6),
+            getInt(7),
+            getLong(8),
+            getInt(9),
+            getString(10),
+            getInt(11) == 1,
+            getString(12),
+            ListeningLanguage.read(getString(13)),
+            ListeningLanguage.read(getString(14)),
+        )
+
+    fun chapters(book: Long) = query(chapterSql + "WHERE book=? ORDER BY num", book) { toChapter() }
+
+    fun chapter(id: Long) = query(chapterSql + "WHERE id=?", id) { toChapter() }.firstOrNull()
+
+    fun pending() =
+        query(
+                chapterSql +
+                    "WHERE queue>0 ORDER BY (SELECT ord FROM production_jobs WHERE ch=chapters.id),book,num LIMIT 1"
+            ) {
+                toChapter()
+            }
+            .firstOrNull()
+
+    fun body(ch: Long) = query("SELECT body FROM chapters WHERE id=?", ch) { getString(0) }.single()
+
+    private val cueSql =
+        "SELECT l.num,source,role,mood,pause,lang,clip,duration,size,speech,coalesce(m.hints,''),coalesce(m.start_at,-1),d.target,d.words,d.fingerprint FROM lines l LEFT JOIN cue_meta m ON m.ch=l.ch AND m.num=l.num LEFT JOIN dub_lines d ON d.ch=l.ch AND d.num=l.num WHERE l.ch=?"
+
+    private fun Cursor.cue() =
+        Cue(
+            getInt(0),
+            getString(1),
+            getString(2),
+            getInt(3),
+            getInt(4),
+            getString(5),
+            getString(6),
+            getLong(7),
+            getLong(8),
+            getString(9),
+            LineHints.read(getString(10)),
+            getInt(11),
+            if (isNull(12)) null else Dub(getString(12), getString(13), getString(14)),
+        )
+
+    fun lines(ch: Long) = query("$cueSql ORDER BY l.num", ch) { cue() }
+
+    internal fun playableCue(ch: Long, id: Int) =
+        query("$cueSql AND l.num=?", ch, id) { hasClip(cue()) }.firstOrNull() == true
+
+    internal fun oldClips(ch: Long, role: String, voiceTag: String) =
+        query(
+            "$cueSql AND role=? AND clip!='' AND prior_voice!='' AND prior_voice!=? ORDER BY l.num",
+            ch,
+            role,
+            voiceTag,
+        ) {
+            cue()
+        }
+
+    fun continuity(ch: Chapter): Continuity {
+        val saved =
+            query("SELECT plan,summary FROM chapter_notes WHERE ch=?", ch.id) {
+                    getString(0) to getString(1)
+                }
+                .firstOrNull()
+        val summary =
+            saved?.second?.takeIf { it.isNotBlank() }
+                ?: query(
+                        """SELECT n.summary FROM chapter_notes n
+            JOIN chapters c ON c.id=n.ch WHERE c.book=? AND c.num=? AND c.marked=c.total AND c.total>0""",
+                        ch.book,
+                        ch.no - 1,
+                    ) {
+                        getString(0)
+                    }
+                    .firstOrNull()
+                    .orEmpty()
+        return Continuity(ch.title, saved?.first.orEmpty(), summary)
+    }
+
+    fun survey(ch: Chapter, review: Survey) = write {
+        review.actors.forEach { putActor(ch.book, it) }
+        execSQL("INSERT OR IGNORE INTO chapter_notes(ch) VALUES(?)", arrayOf<Any>(ch.id))
+        execSQL("UPDATE chapter_notes SET plan=? WHERE ch=?", arrayOf<Any>(review.synopsis, ch.id))
+    }
+
+    fun previous(ch: Chapter): List<Cue> {
+        val previous =
+            query(
+                    "SELECT id FROM chapters WHERE book=? AND num=? AND marked=total AND total>0",
+                    ch.book,
+                    ch.no - 1,
+                ) {
+                    getLong(0)
+                }
+                .firstOrNull()
+        return if (previous == null) emptyList() else lines(previous).takeLast(8)
+    }
+
+    fun cast(book: Long) =
+        query(
+            """SELECT name,gender,age,style,aliases,voice,locked,priority,coalesce(n,0),leadRole,brief,designPending,breeze FROM roles
+        LEFT JOIN (SELECT role,count(*) n FROM lines l JOIN chapters c ON l.ch=c.id WHERE c.book=? GROUP BY role) counts
+        ON counts.role=roles.name WHERE roles.book=? ORDER BY roles.rowid""",
+            book,
+            book,
+        ) {
+            val a = JSONArray(getString(4))
+            Actor(
+                getString(0),
+                getString(1),
+                getString(2),
+                getString(3),
+                (0 until a.length()).map { a.getString(it) },
+                getString(5),
+                getInt(6) == 1,
+                getInt(7),
+                getInt(8),
+                getInt(9) == 1,
+                getString(10),
+                getInt(11) == 1,
+                getString(12),
+            )
+        }
+
+    private fun SQLiteDatabase.putActor(book: Long, a: Actor) {
+        execSQL(
+            "INSERT OR REPLACE INTO roles VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            arrayOf<Any>(
+                book,
+                a.name,
+                a.gender,
+                a.age,
+                a.style,
+                JSONArray(a.aliases).toString(),
+                a.voice,
+                if (a.locked) 1 else 0,
+                a.priority,
+                if (a.lead) 1 else 0,
+                a.brief,
+                if (a.designPending && a.voice.isBlank()) 1 else 0,
+                a.hubVoices,
+            ),
+        )
+    }
+
+    fun actors(book: Long, cast: List<Actor>) = write { cast.forEach { putActor(book, it) } }
+
+    fun inherit(book: Long, source: Long): Int = write {
+        require(book != source)
+        val reserved = cast(book).flatMap { it.aliases + it.name }.toMutableSet()
+        val fresh =
+            cast(source).filter {
+                it.name !in reserved && it.name != NARRATOR && it.aliases.none(reserved::contains)
+            }
+        fresh.forEach { putActor(book, it.copy(designPending = false)) }
+        fresh.size
+    }
+
+    fun voiceContext(book: Long, actor: Actor): VoiceContext {
+        val ch =
+            query(
+                    """SELECT c.id FROM chapters c JOIN lines l ON c.id=l.ch
+            WHERE c.book=? AND l.role=? GROUP BY c.id ORDER BY count(*) DESC,c.num LIMIT 1""",
+                    book,
+                    actor.name,
+                ) {
+                    getLong(0)
+                }
+                .firstOrNull() ?: error("请先拆分包含该角色台词的章节")
+        return VoiceDirector.context(actor, lines(ch))
+    }
+
+    fun examples(book: Long, role: String) =
+        query(
+            """SELECT l.source FROM chapters c JOIN lines l ON c.id=l.ch
+        WHERE c.book=? AND l.role=? AND length(l.source) BETWEEN 8 AND 100
+        ORDER BY c.num,l.num LIMIT 8""",
+            book,
+            role,
+        ) {
+            getString(0)
+        }
+
+    fun storeBriefs(book: Long, briefs: Map<String, String>) = write {
+        for ((role, brief) in briefs) {
+            val n =
+                update(
+                    "roles",
+                    contentValuesOf("brief" to brief),
+                    "book=? AND name=? AND voice='' AND brief='' AND designPending=0",
+                    arrayOf(book.toString(), role),
+                )
+            check(n == 1) { "角色已更改，请重新开始制作" }
+        }
+    }
+
+    // Reserve before a non-idempotent request. A lost response must never trigger silent
+    // re-creation.
+    fun reserveVoice(book: Long, name: String, brief: String) = write {
+        val n =
+            update(
+                "roles",
+                contentValuesOf("designPending" to 1),
+                "book=? AND name=? AND voice='' AND designPending=0 AND brief=?",
+                arrayOf(book.toString(), name, brief),
+            )
+        check(n == 1) { "「$name」已绑定或正在创建音色，请检查角色页" }
+    }
+
+    fun releaseVoice(book: Long, name: String) = write {
+        execSQL(
+            "UPDATE roles SET designPending=0 WHERE book=? AND name=? AND voice=''",
+            arrayOf<Any>(book, name),
+        )
+    }
+
+    fun bindDesigned(book: Long, name: String, key: String, v: Voice, charge: Charge) = write {
+        require(v.personal && v.id.isNotBlank() && key.isNotBlank())
+        execSQL(
+            "INSERT OR REPLACE INTO personal_voices VALUES(?,?,?,?,?)",
+            arrayOf<Any>(key.digest(), v.id, v.name, v.status, v.sample),
+        )
+        val n =
+            update(
+                "roles",
+                contentValuesOf("voice" to v.id, "locked" to 1, "designPending" to 0),
+                "book=? AND name=? AND voice='' AND designPending=1",
+                arrayOf(book.toString(), name),
+            )
+        check(n == 1) { "「$name」绑定已变更，请同步私有音色核对" }
+        spend(book, charge)
+    }
+
+    fun personal(key: String): List<Voice> =
+        if (key.isBlank()) emptyList()
+        else
+            query(
+                "SELECT id,name,status,sample FROM personal_voices WHERE owner=? ORDER BY rowid DESC",
+                key.digest(),
+            ) {
+                Voice(
+                    getString(0),
+                    getString(1),
+                    sample = getString(3),
+                    personal = true,
+                    status = getString(2),
+                )
+            }
+
+    fun rememberVoices(key: String, voices: List<Voice>, sync: Boolean = false) = write {
+        require(key.isNotBlank())
+        val owner = key.digest()
+        if (sync) delete("personal_voices", "owner=?", arrayOf(owner))
+        voices.forEach { v ->
+            require(v.personal && v.id.isNotBlank())
+            execSQL(
+                "INSERT OR REPLACE INTO personal_voices VALUES(?,?,?,?,?)",
+                arrayOf<Any>(owner, v.id, v.name, v.status, v.sample),
+            )
+        }
+    }
+
+    fun voices() =
+        query("SELECT * FROM voices ORDER BY rowid") {
+            Voice(
+                getString(0),
+                getString(1),
+                getString(2),
+                getString(3),
+                getString(4),
+                getString(5),
+                getString(6),
+            )
+        }
+
+    fun saveVoices(voices: List<Voice>) = write {
+        delete("voices", null, null)
+        voices.forEach { v ->
+            execSQL(
+                "INSERT INTO voices VALUES(?,?,?,?,?,?,?)",
+                arrayOf<Any>(v.id, v.name, v.gender, v.age, v.tags, v.accent, v.sample),
+            )
+        }
+    }
+
+    // Page playback is independent of the paused bulk queue, even if it contains this chapter.
+    internal fun beginPage(ch: Long) = write {
+        check(pending() == null) { "请先暂停当前制作任务" }
+        check(
+            update(
+                "chapters",
+                contentValuesOf("queue" to 2, "error" to ""),
+                "id=?",
+                arrayOf(ch.toString()),
+            ) == 1
+        ) {
+            "章节不存在"
+        }
+    }
+
+    internal fun endPage(ch: Long, error: String = "") = write {
+        execSQL("UPDATE chapters SET queue=0,error=? WHERE id=?", arrayOf<Any>(error, ch))
+    }
+
+    fun enqueue(ids: List<Long>, mode: Int, only: Int = 0) = write {
+        require(mode in 1..2 && (only == 0 || ids.size == 1))
+        execSQL("UPDATE chapters SET queue=0 WHERE queue>0")
+        delete("production_jobs", null, null)
+        ids.distinct().forEachIndexed { i, ch ->
+            execSQL("INSERT INTO production_jobs VALUES(?,?,?,?)", arrayOf<Any>(ch, i, mode, only))
+            execSQL("UPDATE chapters SET queue=?,error='' WHERE id=?", arrayOf<Any>(mode, ch))
+        }
+    }
+
+    fun reorderJobs(ids: List<Long>) = write {
+        check(pending() == null) { "请先暂停任务" }
+        val old = jobs()
+        require(old.ids.toSet().containsAll(ids))
+        delete("production_jobs", null, null)
+        ids.distinct().forEachIndexed { i, ch ->
+            execSQL(
+                "INSERT INTO production_jobs VALUES(?,?,?,?)",
+                arrayOf<Any>(ch, i, old.mode, old.cue),
+            )
+        }
+    }
+
+    fun pauseAll(reason: String = "用户暂停") = write {
+        execSQL("UPDATE chapters SET queue=0,error=? WHERE queue>0", arrayOf<Any>(reason))
+    }
+
+    fun finish(id: Long, error: String = "") = write {
+        if (error.isBlank()) delete("production_jobs", "ch=?", arrayOf(id.toString()))
+        execSQL("UPDATE chapters SET queue=0,error=? WHERE id=?", arrayOf<Any>(error, id))
+    }
+
+    private fun SQLiteDatabase.metadata(ch: Long, c: Cue) {
+        execSQL(
+            "INSERT OR REPLACE INTO cue_meta(ch,num,start_at,hints) VALUES(?,?,?,?)",
+            arrayOf<Any>(ch, c.id, c.start, c.hints.encode()),
+        )
+    }
+
+    fun append(ch: Chapter, page: Page, total: Int) = write {
+        execSQL("INSERT OR IGNORE INTO chapter_notes(ch) VALUES(?)", arrayOf<Any>(ch.id))
+        execSQL("UPDATE chapter_notes SET summary=? WHERE ch=?", arrayOf<Any>(page.summary, ch.id))
+        page.cast.forEach { putActor(ch.book, it) }
+        page.lines.forEach { c ->
+            execSQL(
+                "INSERT INTO lines(ch,num,source,role,mood,pause,lang) VALUES(?,?,?,?,?,?,?)",
+                arrayOf<Any>(ch.id, c.id, c.text, c.role, c.mood, c.pause, c.lang),
+            )
+            metadata(ch.id, c)
+        }
+        execSQL(
+            "UPDATE chapters SET total=?,marked=? WHERE id=?",
+            arrayOf<Any>(total, page.lines.last().id, ch.id),
+        )
+    }
+
+    private fun SQLiteDatabase.recount(ch: Long) {
+        execSQL(
+            """UPDATE chapters SET ready=(SELECT count(*) FROM lines WHERE ch=? AND clip!=''),
+            duration=coalesce((SELECT sum(duration) FROM lines WHERE ch=?),0) WHERE id=?""",
+            arrayOf<Any>(ch, ch, ch),
+        )
+    }
+
+    fun clip(ch: Long, id: Int, hash: String, duration: Long, size: Long, usage: Charge? = null) =
+        write {
+            execSQL(
+                "UPDATE lines SET clip=?,duration=?,size=?,prior_voice='' WHERE ch=? AND num=?",
+                arrayOf<Any>(hash, duration, size, ch, id),
+            )
+            if (usage != null) spend(chapter(ch)!!.book, usage)
+            recount(ch)
+        }
+
+    data class Saved(val id: Int, val hash: String, val ms: Long, val bytes: Long)
+
+    fun commitClips(ch: Long, clips: List<Saved>, charge: Charge? = null) = write {
+        for (c in clips) execSQL(
+            "UPDATE lines SET clip=?,duration=?,size=?,prior_voice='' WHERE ch=? AND num=?",
+            arrayOf<Any>(c.hash, c.ms, c.bytes, ch, c.id),
+        )
+        if (charge != null) spend(chapter(ch)!!.book, charge)
+        recount(ch)
+    }
+
+    fun cached(hash: String) =
+        query("SELECT duration,size FROM lines WHERE clip=? LIMIT 1", hash) {
+                getLong(0) to getLong(1)
+            }
+            .firstOrNull()
+
+    fun edit(ch: Long, c: Cue, force: Boolean = false, options: Options = Options()) = write {
+        val old = lines(ch).first { it.id == c.id }
+        require(old.text == c.text && old.start == c.start) { "台本已变化，请重新打开" }
+        if (c.role != old.role || c.speech != old.speech)
+            delete("dub_lines", "ch=? AND num=?", arrayOf(ch.toString(), c.id.toString()))
+        val keep =
+            !force &&
+                old.speech == c.speech &&
+                old.role == c.role &&
+                old.clip.isNotEmpty() &&
+                options.provider.render(old, "compare", options).cacheKey ==
+                    options.provider.render(c, "compare", options).cacheKey
+        val invalidate = if (keep) "" else ",clip='',size=0,duration=0,prior_voice=''"
+        execSQL(
+            "UPDATE lines SET role=?,mood=?,pause=?,lang=?,speech=?$invalidate WHERE ch=? AND num=?",
+            arrayOf<Any>(c.role, c.mood, c.pause, c.lang, c.speech, ch, c.id),
+        )
+        metadata(ch, c)
+        recount(ch)
+    }
+
+    fun changeActor(book: Long, actor: Actor, mergeInto: String? = null) = write {
+        val previous = cast(book).firstOrNull { it.name == actor.name }
+        if (mergeInto == null) {
+            if (previous != null)
+                for (model in
+                    setOf("") +
+                        hubBindings(previous.hubVoices).keys +
+                        hubBindings(actor.hubVoices).keys) {
+                    val old = previous.binding(model.isNotEmpty(), model)
+                    val new = actor.binding(model.isNotEmpty(), model)
+                    if (old == new) continue
+                    // Keep A on disk through A -> B -> C until a successful replacement.
+                    // Returning to A dismisses only the clips still voiced by A.
+                    execSQL(
+                        """UPDATE lines SET prior_voice=CASE
+                    WHEN prior_voice=? THEN '' WHEN prior_voice='' THEN ? ELSE prior_voice END
+                    WHERE role=? AND clip!='' AND clip!=? AND ch IN
+                    (SELECT id FROM chapters WHERE book=? AND hub_model=? AND id NOT IN (SELECT ch FROM production_solo))""",
+                        arrayOf<Any>(
+                            new.digest(),
+                            old.digest(),
+                            actor.name,
+                            SILENT_CLIP,
+                            book,
+                            model,
+                        ),
+                    )
+                }
+            putActor(book, actor)
+            return@write
+        }
+        require(actor.name != NARRATOR && mergeInto != actor.name)
+        val target = cast(book).single { it.name == mergeInto }
+        putActor(
+            book,
+            target.copy(aliases = (target.aliases + actor.name + actor.aliases).distinct()),
+        )
+        execSQL("DELETE FROM roles WHERE book=? AND name=?", arrayOf<Any>(book, actor.name))
+        val ids =
+            query(
+                "SELECT DISTINCT ch FROM lines JOIN chapters ON chapters.id=ch WHERE book=? AND role=?",
+                book,
+                actor.name,
+            ) {
+                getLong(0)
+            }
+        ids.forEach {
+            execSQL(
+                "DELETE FROM dub_lines WHERE ch=? AND num IN (SELECT num FROM lines WHERE ch=? AND role=?)",
+                arrayOf<Any>(it, it, actor.name),
+            )
+            execSQL(
+                "UPDATE lines SET role=?,clip='',size=0,duration=0,prior_voice='' WHERE ch=? AND role=?",
+                arrayOf<Any>(mergeInto, it, actor.name),
+            )
+            recount(it)
+        }
+    }
+
+    fun spend(book: Long, charge: Charge, day: java.time.LocalDate? = null) {
+        val db = writableDatabase
+        val m = charge.meter
+        val sent = charge.sentAt.takeIf { it > 0 } ?: System.currentTimeMillis()
+        val date =
+            day
+                ?: java.time.Instant.ofEpochMilli(sent)
+                    .atZone(java.time.ZoneId.systemDefault())
+                    .toLocalDate()
+        db.execSQL(
+            """INSERT INTO ledger(book,day,kind,provider,model,unit,quantity,minimum,maximum,hit,miss,output,sent_at,origin,band)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            arrayOf<Any>(
+                book,
+                date.toString(),
+                m.kind.name,
+                m.provider,
+                m.model,
+                m.unit,
+                charge.quantity,
+                charge.low,
+                charge.high,
+                charge.hit,
+                charge.miss,
+                charge.output,
+                sent,
+                charge.origin.name,
+                charge.band.name,
+            ),
+        )
+        if (!db.inTransaction()) changed()
+    }
+
+    fun audioBytes(book: Long = 0): Long {
+        val where = if (book == 0L) "" else " WHERE book=$book"
+        return query(
+                "SELECT sum(size) FROM (SELECT DISTINCT clip,size FROM lines JOIN chapters ON ch=chapters.id$where)"
+            ) {
+                getLong(0)
+            }
+            .single()
+    }
+
+    fun bill(book: Long = 0): Bill {
+        val where = if (book == 0L) "" else " WHERE book=$book"
+        val bytes = audioBytes(book)
+        return query(
+                """SELECT sum(hit),sum(miss),sum(output),sum(CASE WHEN unit='字符' THEN quantity ELSE 0 END),
+            sum(minimum),sum(maximum),max(CASE WHEN origin IN ('UNKNOWN','UNPRICED') THEN 1 ELSE 0 END) FROM ledger$where"""
+            ) {
+                Bill(
+                    getLong(0),
+                    getLong(1),
+                    getLong(2),
+                    getLong(3),
+                    getDouble(4),
+                    getDouble(5),
+                    bytes,
+                    getInt(6) > 0,
+                )
+            }
+            .single()
+    }
+
+    fun clear(book: Long, remove: Boolean = false) = clearShelfBooks(setOf(book), remove)
+
+    fun clearChapterAudio(ch: Long) = write {
+        execSQL(
+            "UPDATE lines SET clip='',size=0,duration=0,prior_voice='' WHERE ch=?",
+            arrayOf<Any>(ch),
+        )
+        execSQL("UPDATE chapters SET ready=0,duration=0,error='' WHERE id=?", arrayOf<Any>(ch))
+        delete("production_solo", "ch=? AND plain=0", arrayOf(ch.toString()))
+    }
+
+    fun reset(ch: Long) = write {
+        delete("production_solo", "ch=?", arrayOf(ch.toString()))
+        delete("production_jobs", "ch=?", arrayOf(ch.toString()))
+        execSQL("DELETE FROM chapter_notes WHERE ch=?", arrayOf<Any>(ch))
+        execSQL("DELETE FROM lines WHERE ch=?", arrayOf<Any>(ch))
+        execSQL(
+            "UPDATE chapters SET ready=0,marked=0,total=0,duration=0,error='' WHERE id=?",
+            arrayOf<Any>(ch),
+        )
+    }
+
+    // Repair interrupted writes before accepting new work, without deleting any source text.
+    fun recover() {
+        pauseAll("上次任务中断，点击继续即可补齐")
+        val bad =
+            query("SELECT DISTINCT clip,size FROM lines WHERE clip!=''") {
+                    getString(0) to getLong(1)
+                }
+                .filter { (hash, size) -> size <= 0L || file(hash).length() != size }
+        if (bad.isNotEmpty())
+            write {
+                val affected = mutableSetOf<Long>()
+                bad.forEach { (hash, _) ->
+                    affected +=
+                        query("SELECT DISTINCT ch FROM lines WHERE clip=?", hash) { getLong(0) }
+                    execSQL(
+                        "UPDATE lines SET clip='',size=0,duration=0,prior_voice='' WHERE clip=?",
+                        arrayOf<Any>(hash),
+                    )
+                }
+                affected.forEach {
+                    recount(it)
+                    execSQL(
+                        "UPDATE chapters SET error='音频缺失或损坏，可以重新补齐' WHERE id=?",
+                        arrayOf<Any>(it),
+                    )
+                }
+            }
+        prune()
+    }
+
+    fun prune() {
+        val valid = query("SELECT DISTINCT clip FROM lines WHERE clip!=''") { getString(0) }.toSet()
+        directory.listFiles()?.forEach {
+            if (it.extension == "part" || it.nameWithoutExtension !in valid) it.delete()
+        }
+        pruneBookArt(context, readableDatabase)
+    }
+}

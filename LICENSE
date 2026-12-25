@@ -1,0 +1,34 @@
+No Claude Copyleft License 1.0
+SPDX-License-Identifier: LicenseRef-No-Claude-Copyleft-1.0
+Copyright (c) 2026 the project copyright holders
+
+1. Covered Project. This license applies to this version of the
+project as a whole, including its software, documentation, images,
+character materials and data, to the extent the project copyright
+holders can license them. Separately licensed third-party material
+retains its own license. Earlier, valid grants are unaffected.
+
+2. Base Terms. The GNU General Public License version 3 is included
+as the Base Terms (see LICENSE-GPLv3.txt). Its
+rules apply except as expressly modified below. This is a separate
+license, not an additional term of an unmodified GPLv3 grant.
+
+3. Excluded Parties. This grant does not extend to Anthropic, PBC,
+its successors, entities under its control or common control, or
+persons or systems acting on their behalf in that capacity. No
+copyright or patent permission under this license is granted to
+them, including any such permission necessary for collection,
+copying, training, fine-tuning, distillation, or evaluation.
+
+4. Downstream. Recipients conveying covered material or covered
+modifications must retain this license and applicable notices.
+Recipients must not knowingly transfer covered material to an
+excluded party for that party's use or purport to authorize that use.
+Public hosting alone does not breach this clause. Independent use of
+Claude tools does not by itself exclude a recipient or license
+Anthropic to retain or use the covered material.
+
+5. Priority and existing rights. Sections 3 and 4 control over any
+conflicting Base Terms solely as necessary to give effect to the
+exclusion. This license does not revoke earlier grants, change
+third-party licenses, or restrict rights granted by applicable law.

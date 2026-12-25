@@ -1,0 +1,312 @@
+package cn.tingmo.app
+
+import androidx.activity.compose.*
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.*
+import androidx.compose.foundation.shape.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.*
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.*
+import androidx.compose.ui.graphics.*
+import androidx.compose.ui.platform.*
+import androidx.compose.ui.text.font.*
+import androidx.compose.ui.text.style.*
+import androidx.compose.ui.unit.*
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import kotlin.math.roundToInt
+import kotlinx.coroutines.*
+
+@Composable
+private fun PickCueValue(label: String, value: String, choices: List<String>, set: (Int) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        OutlinedButton(
+            { open = true },
+            enabled = choices.isNotEmpty(),
+            shape = small,
+            contentPadding = PaddingValues(horizontal = 10.dp),
+        ) {
+            Text(
+                value,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, false),
+            )
+            Icon(Icons.Rounded.ArrowDropDown, label, Modifier.size(18.dp))
+        }
+        DropdownMenu(open, { open = false }, Modifier.heightIn(max = 300.dp)) {
+            choices.forEachIndexed { i, name ->
+                DropdownMenuItem(
+                    { Text(name) },
+                    {
+                        open = false
+                        set(i)
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+internal fun CueEditor(vm: Reader, c: Chapter, l: Cue, close: () -> Unit) {
+    val filters by
+        produceState(emptyList<TextRule>(), c.book, vm.textRevision) {
+            value = vm.io { vm.db.filters(c.book) }
+        }
+    Dialog(
+        onDismissRequest = close,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Surface(
+            Modifier.padding(14.dp).widthIn(max = 560.dp).fillMaxWidth().imePadding(),
+            color = colors.surface,
+            shape = regular,
+        ) {
+            Column(Modifier.padding(horizontal = 18.dp, vertical = 10.dp)) {
+                var line by remember { mutableStateOf(l) }
+                var redo by remember { mutableStateOf(false) }
+                val roles = vm.data.people.map { it.name }
+                var annotation by
+                    remember(l) {
+                        mutableStateOf(
+                            l.hints.readings.joinToString("\n") { "${it.first}=${it.second}" }
+                        )
+                    }
+                val choices =
+                    remember(l.text) {
+                        l.text.indices
+                            .filter { i -> i < l.text.lastIndex && l.text[i] in "，。、；：？！…,.!?;:" }
+                            .map { it + 1 }
+                    }
+                val readings =
+                    remember(annotation, l.text) {
+                        runCatching {
+                            Script.dictionary(annotation).also { list ->
+                                require(list.all { it.first in l.text }) { "注音词必须在原文中" }
+                                require(
+                                    list.size <= 16 &&
+                                        list.distinctBy { it.first }.size == list.size
+                                ) {
+                                    "每句最多 16 个不同的词"
+                                }
+                            }
+                        }
+                    }
+                val target = c.listeningLanguage.target(line.role)
+                val draft =
+                    l.dub?.takeIf {
+                        line.role == l.role && it.target == target && line.speech.isBlank()
+                    }
+                val effective =
+                    line.copy(
+                        dub = draft,
+                        hints =
+                            line.hints.copy(readings = readings.getOrNull() ?: line.hints.readings),
+                    )
+                var expanded by remember { mutableStateOf(false) }
+                val preview = runCatching {
+                    vm.options.provider.input(filters.forSpeech(effective), vm.options)
+                }
+                val valid = readings.isSuccess && preview.isSuccess && !vm.working
+                val changed = effective.copy(dub = l.dub) != l || redo
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Heading("修订第 ${l.id} 句", Modifier.weight(1f), 19)
+                    Act(Icons.Rounded.Close, "关闭", click = close)
+                }
+                Column(
+                    Modifier.weight(1f, false).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(l.text, fontSize = 16.sp, lineHeight = 24.sp)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Box(Modifier.weight(1f)) {
+                            PickCueValue("说话人", line.role, roles) {
+                                line = line.copy(role = roles[it])
+                            }
+                        }
+                        if (target.isNotEmpty() && line.speech.isBlank())
+                            Hint("跟随本书 · " + target.zh())
+                        else
+                            PickCueValue("朗读语种", line.lang.zh(), languages.map { it.zh() }) {
+                                line = line.copy(lang = languages[it])
+                            }
+                    }
+                    OutlinedTextField(
+                        line.speech,
+                        {
+                            val lang =
+                                if (line.speech.isBlank() && target.isNotEmpty()) target
+                                else line.lang
+                            line = line.copy(speech = it.take(1000), lang = lang)
+                        },
+                        Modifier.fillMaxWidth(),
+                        label = {
+                            Text(
+                                if (c.listeningLanguage.enabled) "手工朗读稿 · 留空跟随本书"
+                                else "手工朗读稿 · 留空读原文"
+                            )
+                        },
+                        minLines = 2,
+                        maxLines = 5,
+                    )
+                    if (line.speech.isBlank() && target.isNotEmpty() && draft == null)
+                        Hint("制作时翻译成" + target.zh())
+                    else {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Hint("实际朗读稿", Modifier.weight(1f))
+                            if (draft != null)
+                                TextButton({
+                                    line = line.copy(speech = draft.words, lang = draft.target)
+                                }) {
+                                    Text("用译稿修订")
+                                }
+                        }
+                        Text(
+                            preview.getOrNull() ?: "请填写有效的朗读内容",
+                            fontSize = 16.sp,
+                            lineHeight = 24.sp,
+                            color = colors.primary,
+                        )
+                    }
+                    HorizontalDivider()
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .clickable { expanded = !expanded }
+                            .heightIn(min = 46.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Heading("语气与停顿", Modifier.weight(1f), 15)
+                        if (!expanded)
+                            Hint(
+                                moods[line.mood] +
+                                    if (line.pause > 0) " · ${line.pause/10f} 秒" else ""
+                            )
+                        Icon(
+                            if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                            null,
+                        )
+                    }
+                    if (expanded) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Hint("情绪", Modifier.weight(1f))
+                            PickCueValue("情绪", moods[line.mood], moods) {
+                                line = line.copy(mood = it)
+                            }
+                        }
+                        if (vm.options.usesHub) Hint(vm.options.hub.model.hint)
+                        Hint("句末额外停顿   ${line.pause/10f} 秒")
+                        InkSlider(
+                            line.pause.toFloat(),
+                            { line = line.copy(pause = it.roundToInt()) },
+                            valueRange = 0f..30f,
+                            steps = 29,
+                        )
+                        if (line.speech.isBlank() && target.isEmpty()) {
+                            if (line.lang == "Chinese") {
+                                OutlinedTextField(
+                                    annotation,
+                                    { annotation = it.take(500) },
+                                    Modifier.fillMaxWidth(),
+                                    minLines = 1,
+                                    maxLines = 5,
+                                    isError = readings.isFailure,
+                                    label = { Text("本句注音 · 原词=拼音") },
+                                )
+                                if (readings.isFailure)
+                                    Hint(
+                                        readings.exceptionOrNull()?.message.orEmpty(),
+                                        tint = colors.error,
+                                    )
+                            }
+                            if (choices.isNotEmpty()) {
+                                Section("句中停顿")
+                                var at by remember {
+                                    mutableIntStateOf(
+                                        l.hints.pauses.firstOrNull()?.first ?: choices.first()
+                                    )
+                                }
+                                Chips(
+                                    choices.map { pos ->
+                                        l.text.substring(maxOf(0, pos - 6), pos) +
+                                            (if (line.hints.pauses.any { it.first == pos }) " ✓"
+                                            else "")
+                                    },
+                                    choices.indexOf(at),
+                                ) {
+                                    at = choices[it]
+                                }
+                                val ticks =
+                                    line.hints.pauses.firstOrNull { it.first == at }?.second ?: 0
+                                Hint("此处额外停顿  ${ticks/10f} 秒")
+                                InkSlider(
+                                    ticks.toFloat(),
+                                    { f ->
+                                        val v = f.roundToInt()
+                                        val updated =
+                                            (line.hints.pauses.filterNot { it.first == at } +
+                                                    listOfNotNull(if (v > 0) at to v else null))
+                                                .sortedBy { it.first }
+                                        line = line.copy(hints = line.hints.copy(pauses = updated))
+                                    },
+                                    valueRange = 0f..9f,
+                                    steps = 8,
+                                )
+                            }
+                        }
+                    }
+                    if (readings.isFailure && !expanded) Hint("展开语气与停顿，检查注音", tint = colors.error)
+                    if (l.clip.isNotBlank()) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(redo, { redo = it })
+                            Text("清除本句音频")
+                        }
+                        Hint("更换说话人或修改朗读内容需重新配音")
+                    }
+                }
+                Row(
+                    Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (c.total > 0 && c.total == c.marked && !c.languageConflict)
+                        OutlinedButton(
+                            {
+                                fun proceed() {
+                                    close()
+                                    vm.prepare(listOf(c), only = l.id)
+                                }
+                                if (!changed) proceed()
+                                else
+                                    vm.change(
+                                        c.book,
+                                        { vm.db.edit(c.id, effective, redo, vm.options) },
+                                        ::proceed,
+                                    )
+                            },
+                            Modifier.weight(1f).heightIn(min = 48.dp),
+                            enabled = valid,
+                            shape = small,
+                            contentPadding = PaddingValues(6.dp),
+                        ) {
+                            Text(if (changed) "保存并配音" else if (l.clip.isBlank()) "本句配音" else "重配本句")
+                        }
+                    MainButton("保存修订", Modifier.weight(1f), valid && changed) {
+                        val force = redo
+                        val cfg = vm.options
+                        vm.change(c.book, { vm.db.edit(c.id, effective, force, cfg) }, close)
+                    }
+                }
+            }
+        }
+    }
+}
