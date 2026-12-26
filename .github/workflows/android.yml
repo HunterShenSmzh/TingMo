@@ -31,6 +31,8 @@ jobs:
         run: '"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;36.0.0"'
       - name: Compile and run focused unit tests
         run: |
+          # Robolectric creates its download lock in the test JVM's project-local user.home.
+          mkdir -p .local
           ./gradlew --no-daemon --max-workers=2 :app:testDebugUnitTest \
             --tests cn.tingmo.app.EngineTest \
             --tests cn.tingmo.app.FirstTest \
