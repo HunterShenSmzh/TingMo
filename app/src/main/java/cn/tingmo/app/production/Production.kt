@@ -75,7 +75,10 @@ internal fun makeQueueTables(db: SQLiteDatabase) {
         "CREATE TABLE IF NOT EXISTS production_solo(ch INTEGER PRIMARY KEY REFERENCES chapters(id) ON DELETE CASCADE,voice TEXT NOT NULL,plain INTEGER NOT NULL)"
     )
     db.execSQL(
-        "CREATE TABLE IF NOT EXISTS production_jobs(ch INTEGER PRIMARY KEY REFERENCES chapters(id) ON DELETE CASCADE,ord INTEGER NOT NULL,mode INTEGER NOT NULL,only_cue INTEGER NOT NULL)"
+        """CREATE TABLE IF NOT EXISTS production_jobs(
+          ch INTEGER REFERENCES chapters(id) ON DELETE CASCADE,ord INTEGER NOT NULL,
+          mode INTEGER NOT NULL,only_cue INTEGER NOT NULL,run_order INTEGER NOT NULL DEFAULT -1,
+          PRIMARY KEY(ch,mode,only_cue))"""
     )
     db.execSQL(
         "CREATE TABLE IF NOT EXISTS playlist(ch INTEGER PRIMARY KEY REFERENCES chapters(id) ON DELETE CASCADE,ord INTEGER NOT NULL)"
@@ -93,11 +96,12 @@ internal fun Library.ensureVoice(snapshot: Chapter, cfg: Options, plain: Boolean
     val c = checkNotNull(chapter(snapshot.id)) { "章节已不存在" }
     val old = soloInfo(c.id)
     check(c.ready == 0 || c.sameEngine(cfg)) { "本章已使用 ${c.engineLabel}，请切回原模型或在台本页清除本章音频" }
-    if (!c.sameEngine(cfg))
+    if (!c.sameEngine(cfg)) {
         writableDatabase.execSQL(
             "UPDATE chapters SET breeze=?,hub_model=? WHERE id=?",
             arrayOf<Any>(if (cfg.usesHub) 1 else 0, cfg.voiceScope, c.id),
         )
+    }
     if (old?.first == cfg.singleVoice || old == null && cfg.singleVoice.isBlank()) return
     check(c.ready == 0 && (old?.second != true || cfg.singleVoice.isNotBlank())) {
         "本章已有其他模式的台本或缓存，请沿用原模式，或在章节页重置后制作"
@@ -110,22 +114,36 @@ internal fun Library.ensureVoice(snapshot: Chapter, cfg: Options, plain: Boolean
     } else writableDatabase.delete("production_solo", "ch=?", arrayOf(c.id.toString()))
 }
 
-internal data class Waiting(val ids: List<Long>, val mode: Int, val cue: Int)
+internal fun upgradeJobs(db: SQLiteDatabase) {
+    db.rawQuery("SELECT * FROM production_jobs LIMIT 0", null).use {
+        if (it.getColumnIndex("run_order") >= 0) return
+    }
+    db.execSQL("ALTER TABLE production_jobs RENAME TO jobs_v15")
+    makeQueueTables(db)
+    db.execSQL(
+        "INSERT INTO production_jobs(ch,ord,mode,only_cue) SELECT ch,ord,mode,only_cue FROM jobs_v15"
+    )
+    db.execSQL("DROP TABLE jobs_v15")
+}
 
-internal fun Library.jobs(): Waiting =
+internal data class Waiting(val ids: List<Long>, val mode: Int, val cue: Int, val book: Long = 0)
+
+internal fun Library.jobGroups(): List<Waiting> =
     readableDatabase
-        .rawQuery("SELECT ch,mode,only_cue FROM production_jobs ORDER BY ord", null)
+        .rawQuery(
+            "SELECT ch,mode,only_cue,book FROM production_jobs JOIN chapters ON ch=id ORDER BY ord,ch,mode",
+            null,
+        )
         .use {
-            val ids = mutableListOf<Long>()
-            var mode = 2
-            var cue = 0
+            val groups = linkedMapOf<Triple<Long, Int, Int>, MutableList<Long>>()
             while (it.moveToNext()) {
-                ids += it.getLong(0)
-                mode = it.getInt(1)
-                cue = it.getInt(2)
+                val key = Triple(it.getLong(3), it.getInt(1), it.getInt(2))
+                groups.getOrPut(key) { mutableListOf() }.add(it.getLong(0))
             }
-            Waiting(ids, mode, cue)
+            groups.map { (key, ids) -> Waiting(ids, key.second, key.third, key.first) }
         }
+
+internal fun Library.jobs(): Waiting = jobGroups().firstOrNull() ?: Waiting(emptyList(), 2, 0)
 
 internal fun Library.playlist(book: Long) =
     readableDatabase

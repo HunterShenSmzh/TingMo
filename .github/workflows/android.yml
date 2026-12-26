@@ -35,5 +35,11 @@ jobs:
             --tests cn.tingmo.app.EngineTest \
             --tests cn.tingmo.app.FirstTest \
             --tests cn.tingmo.app.HubModelsTest \
+            --tests cn.tingmo.app.ProductionTest \
+            --tests cn.tingmo.app.PipelineTest \
+            --tests cn.tingmo.app.TranslationTest \
+            --tests cn.tingmo.app.RevoiceTest \
+            --tests cn.tingmo.app.ArchiveTest \
+            --tests cn.tingmo.app.BookToolsUiTest \
             --tests cn.tingmo.app.SourceTest \
             --tests cn.tingmo.app.SpeechTextFilterTest

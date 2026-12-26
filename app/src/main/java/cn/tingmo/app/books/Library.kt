@@ -13,7 +13,7 @@ import org.json.JSONArray
 class Library(private val context: Context) :
     SQLiteOpenHelper(context, "tingmo.db", null, VERSION) {
     companion object {
-        const val VERSION = 15
+        const val VERSION = 16
     }
 
     internal fun hubSession(settings: HubSettings) = HubSession(context, settings)
@@ -75,6 +75,7 @@ class Library(private val context: Context) :
         createOriginalTable(db)
         addHubModel(db)
         createLanguageTables(db)
+        createCueHistory(db)
     }
 
     private fun addHubModel(db: SQLiteDatabase) {
@@ -165,6 +166,10 @@ class Library(private val context: Context) :
         if (oldVersion < 13) createOriginalTable(db)
         if (oldVersion < 14) addHubModel(db)
         if (oldVersion < 15) createLanguageTables(db)
+        if (oldVersion < 16) {
+            upgradeJobs(db)
+            createCueHistory(db)
+        }
     }
 
     private fun <T> write(block: SQLiteDatabase.() -> T): T {
@@ -361,7 +366,7 @@ class Library(private val context: Context) :
     fun pending() =
         query(
                 chapterSql +
-                    "WHERE queue>0 ORDER BY (SELECT ord FROM production_jobs WHERE ch=chapters.id),book,num LIMIT 1"
+                    "WHERE queue>0 ORDER BY (SELECT run_order FROM production_jobs WHERE ch=chapters.id AND run_order>=0),book,num LIMIT 1"
             ) {
                 toChapter()
             }
@@ -390,6 +395,48 @@ class Library(private val context: Context) :
         )
 
     fun lines(ch: Long) = query("$cueSql ORDER BY l.num", ch) { cue() }
+
+    internal fun previousRecording(ch: Long, id: Int) =
+        query(
+                """SELECT h.num,l.source,h.role,h.mood,h.pause,h.lang,h.clip,h.duration,h.size,h.speech,h.hints,
+            coalesce(m.start_at,-1),h.target,h.words,h.fingerprint FROM cue_history h
+            JOIN lines l ON l.ch=h.ch AND l.num=h.num
+            LEFT JOIN cue_meta m ON m.ch=h.ch AND m.num=h.num WHERE h.ch=? AND h.num=?""",
+                ch,
+                id,
+            ) {
+                cue()
+            }
+            .singleOrNull()
+            ?.takeIf(::hasClip)
+
+    private fun SQLiteDatabase.replaceScript(ch: Long, c: Cue) {
+        execSQL(
+            "UPDATE lines SET role=?,mood=?,pause=?,lang=?,speech=? WHERE ch=? AND num=?",
+            arrayOf<Any>(c.role, c.mood, c.pause, c.lang, c.speech, ch, c.id),
+        )
+        metadata(ch, c)
+        delete("dub_lines", "ch=? AND num=?", arrayOf(ch.toString(), c.id.toString()))
+        c.dub?.let {
+            execSQL(
+                "INSERT INTO dub_lines(ch,num,target,words,fingerprint) VALUES(?,?,?,?,?)",
+                arrayOf<Any>(ch, c.id, it.target, it.words, it.fingerprint),
+            )
+        }
+    }
+
+    internal fun restoreRecording(ch: Long, old: Cue) = write {
+        check(previousRecording(ch, old.id) == old) { "旧录音已变化，请重新打开" }
+        restoreRecordingMode(ch, old.id)
+        replaceScript(ch, old)
+        execSQL(
+            """UPDATE lines SET clip=?,duration=?,size=?,prior_voice=(SELECT prior_voice FROM cue_history
+            WHERE ch=? AND num=?) WHERE ch=? AND num=?""",
+            arrayOf<Any>(old.clip, old.duration, old.size, ch, old.id, ch, old.id),
+        )
+        delete("cue_history", "ch=? AND num=?", arrayOf(ch.toString(), old.id.toString()))
+        recount(ch)
+    }
 
     internal fun playableCue(ch: Long, id: Int) =
         query("$cueSql AND l.num=?", ch, id) { hasClip(cue()) }.firstOrNull() == true
@@ -650,35 +697,72 @@ class Library(private val context: Context) :
         execSQL("UPDATE chapters SET queue=0,error=? WHERE id=?", arrayOf<Any>(error, ch))
     }
 
-    fun enqueue(ids: List<Long>, mode: Int, only: Int = 0) = write {
-        require(mode in 1..2 && (only == 0 || ids.size == 1))
-        execSQL("UPDATE chapters SET queue=0 WHERE queue>0")
-        delete("production_jobs", null, null)
+    fun enqueue(ids: List<Long>, mode: Int, only: Int = 0, start: Boolean = true) = write {
+        check(pending() == null) { "请先暂停当前制作任务" }
+        require(
+            ids.isNotEmpty() &&
+                mode in 1..2 &&
+                (only == 0 || only > 0 && ids.size == 1 && mode == 2 && start)
+        )
+        val first =
+            rawQuery("SELECT coalesce(max(ord),-1)+1 FROM production_jobs", null).use {
+                it.moveToFirst()
+                it.getLong(0)
+            }
         ids.distinct().forEachIndexed { i, ch ->
-            execSQL("INSERT INTO production_jobs VALUES(?,?,?,?)", arrayOf<Any>(ch, i, mode, only))
-            execSQL("UPDATE chapters SET queue=?,error='' WHERE id=?", arrayOf<Any>(mode, ch))
+            // A single retake is transient. Only v15 may already have it on the wait list.
+            if (only == 0)
+                execSQL(
+                    "INSERT OR IGNORE INTO production_jobs(ch,ord,mode,only_cue) VALUES(?,?,?,0)",
+                    arrayOf<Any>(ch, first + i, mode),
+                )
+            if (start) {
+                execSQL(
+                    "UPDATE production_jobs SET run_order=? WHERE ch=? AND mode=? AND only_cue=?",
+                    arrayOf<Any>(i, ch, mode, only),
+                )
+                check(
+                    update(
+                        "chapters",
+                        contentValuesOf("queue" to mode, "error" to ""),
+                        "id=?",
+                        arrayOf(ch.toString()),
+                    ) == 1
+                ) {
+                    "章节不存在"
+                }
+            }
         }
     }
 
-    fun reorderJobs(ids: List<Long>) = write {
+    internal fun reorderJobs(ids: List<Long>, old: Waiting = jobs()) = write {
         check(pending() == null) { "请先暂停任务" }
-        val old = jobs()
+        check(old in jobGroups()) { "队列已变化，请重新打开" }
         require(old.ids.toSet().containsAll(ids))
-        delete("production_jobs", null, null)
+        old.ids.forEach { ch ->
+            delete(
+                "production_jobs",
+                "ch=? AND mode=? AND only_cue=?",
+                arrayOf(ch.toString(), old.mode.toString(), old.cue.toString()),
+            )
+        }
         ids.distinct().forEachIndexed { i, ch ->
             execSQL(
-                "INSERT INTO production_jobs VALUES(?,?,?,?)",
+                "INSERT INTO production_jobs(ch,ord,mode,only_cue) VALUES(?,?,?,?)",
                 arrayOf<Any>(ch, i, old.mode, old.cue),
             )
         }
     }
 
     fun pauseAll(reason: String = "用户暂停") = write {
+        execSQL("UPDATE production_jobs SET run_order=-1 WHERE run_order>=0")
         execSQL("UPDATE chapters SET queue=0,error=? WHERE queue>0", arrayOf<Any>(reason))
     }
 
     fun finish(id: Long, error: String = "") = write {
-        if (error.isBlank()) delete("production_jobs", "ch=?", arrayOf(id.toString()))
+        if (error.isBlank())
+            delete("production_jobs", "ch=? AND run_order>=0", arrayOf(id.toString()))
+        else execSQL("UPDATE production_jobs SET run_order=-1 WHERE ch=?", arrayOf<Any>(id))
         execSQL("UPDATE chapters SET queue=0,error=? WHERE id=?", arrayOf<Any>(error, id))
     }
 
@@ -726,7 +810,23 @@ class Library(private val context: Context) :
 
     data class Saved(val id: Int, val hash: String, val ms: Long, val bytes: Long)
 
-    fun commitClips(ch: Long, clips: List<Saved>, charge: Charge? = null) = write {
+    fun commitClips(
+        ch: Long,
+        clips: List<Saved>,
+        charge: Charge? = null,
+        revision: CueRevision? = null,
+    ) = write {
+        if (revision != null) {
+            val id = clips.single().id
+            check(
+                id == revision.before.id &&
+                    lines(ch).singleOrNull { it.id == id } == revision.before
+            ) {
+                "台本已变化，未替换原录音"
+            }
+            if (hasClip(revision.before)) rememberRecording(ch, id)
+            replaceScript(ch, revision.after)
+        }
         for (c in clips) execSQL(
             "UPDATE lines SET clip=?,duration=?,size=?,prior_voice='' WHERE ch=? AND num=?",
             arrayOf<Any>(c.hash, c.ms, c.bytes, ch, c.id),
@@ -744,8 +844,6 @@ class Library(private val context: Context) :
     fun edit(ch: Long, c: Cue, force: Boolean = false, options: Options = Options()) = write {
         val old = lines(ch).first { it.id == c.id }
         require(old.text == c.text && old.start == c.start) { "台本已变化，请重新打开" }
-        if (c.role != old.role || c.speech != old.speech)
-            delete("dub_lines", "ch=? AND num=?", arrayOf(ch.toString(), c.id.toString()))
         val keep =
             !force &&
                 old.speech == c.speech &&
@@ -754,6 +852,10 @@ class Library(private val context: Context) :
                 options.provider.render(old, "compare", options).cacheKey ==
                     options.provider.render(c, "compare", options).cacheKey
         val invalidate = if (keep) "" else ",clip='',size=0,duration=0,prior_voice=''"
+        if (force) delete("cue_history", "ch=? AND num=?", arrayOf(ch.toString(), c.id.toString()))
+        else if (!keep && hasClip(old)) rememberRecording(ch, c.id)
+        if (c.role != old.role || c.speech != old.speech)
+            delete("dub_lines", "ch=? AND num=?", arrayOf(ch.toString(), c.id.toString()))
         execSQL(
             "UPDATE lines SET role=?,mood=?,pause=?,lang=?,speech=?$invalidate WHERE ch=? AND num=?",
             arrayOf<Any>(c.role, c.mood, c.pause, c.lang, c.speech, ch, c.id),
@@ -773,6 +875,20 @@ class Library(private val context: Context) :
                     val old = previous.binding(model.isNotEmpty(), model)
                     val new = actor.binding(model.isNotEmpty(), model)
                     if (old == new) continue
+                    execSQL(
+                        """UPDATE cue_history SET prior_voice=CASE
+                        WHEN prior_voice=? THEN '' WHEN prior_voice='' THEN ? ELSE prior_voice END
+                        WHERE role=? AND clip!=? AND solo='' AND model=? AND ch IN
+                        (SELECT id FROM chapters WHERE book=?)""",
+                        arrayOf<Any>(
+                            new.digest(),
+                            old.digest(),
+                            actor.name,
+                            SILENT_CLIP,
+                            model,
+                            book,
+                        ),
+                    )
                     // Keep A on disk through A -> B -> C until a successful replacement.
                     // Returning to A dismisses only the clips still voiced by A.
                     execSQL(
@@ -795,6 +911,10 @@ class Library(private val context: Context) :
         }
         require(actor.name != NARRATOR && mergeInto != actor.name)
         val target = cast(book).single { it.name == mergeInto }
+        execSQL(
+            "DELETE FROM cue_history WHERE role=? AND ch IN (SELECT id FROM chapters WHERE book=?)",
+            arrayOf<Any>(actor.name, book),
+        )
         putActor(
             book,
             target.copy(aliases = (target.aliases + actor.name + actor.aliases).distinct()),
@@ -857,7 +977,8 @@ class Library(private val context: Context) :
     fun audioBytes(book: Long = 0): Long {
         val where = if (book == 0L) "" else " WHERE book=$book"
         return query(
-                "SELECT sum(size) FROM (SELECT DISTINCT clip,size FROM lines JOIN chapters ON ch=chapters.id$where)"
+                """SELECT sum(size) FROM (SELECT clip,size FROM lines JOIN chapters ON ch=chapters.id$where
+                UNION SELECT clip,size FROM cue_history JOIN chapters ON ch=chapters.id$where)"""
             ) {
                 getLong(0)
             }
@@ -888,6 +1009,7 @@ class Library(private val context: Context) :
     fun clear(book: Long, remove: Boolean = false) = clearShelfBooks(setOf(book), remove)
 
     fun clearChapterAudio(ch: Long) = write {
+        clearHistory(ch)
         execSQL(
             "UPDATE lines SET clip='',size=0,duration=0,prior_voice='' WHERE ch=?",
             arrayOf<Any>(ch),
@@ -911,7 +1033,9 @@ class Library(private val context: Context) :
     fun recover() {
         pauseAll("上次任务中断，点击继续即可补齐")
         val bad =
-            query("SELECT DISTINCT clip,size FROM lines WHERE clip!=''") {
+            query(
+                    "SELECT clip,size FROM lines WHERE clip!='' UNION SELECT clip,size FROM cue_history"
+                ) {
                     getString(0) to getLong(1)
                 }
                 .filter { (hash, size) -> size <= 0L || file(hash).length() != size }
@@ -919,6 +1043,7 @@ class Library(private val context: Context) :
             write {
                 val affected = mutableSetOf<Long>()
                 bad.forEach { (hash, _) ->
+                    delete("cue_history", "clip=?", arrayOf(hash))
                     affected +=
                         query("SELECT DISTINCT ch FROM lines WHERE clip=?", hash) { getLong(0) }
                     execSQL(
@@ -938,7 +1063,11 @@ class Library(private val context: Context) :
     }
 
     fun prune() {
-        val valid = query("SELECT DISTINCT clip FROM lines WHERE clip!=''") { getString(0) }.toSet()
+        val valid =
+            query("SELECT clip FROM lines WHERE clip!='' UNION SELECT clip FROM cue_history") {
+                    getString(0)
+                }
+                .toSet()
         directory.listFiles()?.forEach {
             if (it.extension == "part" || it.nameWithoutExtension !in valid) it.delete()
         }

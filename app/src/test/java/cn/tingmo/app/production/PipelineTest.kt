@@ -243,6 +243,125 @@ class PipelineTest {
     }
 
     @Test
+    fun estimateUsesActualMissingRequestsAndDoesNotSpend() = runBlocking {
+        val c = ready(listOf("已配。", "手稿。", "复用。", "复用。", "静音。", "坏片。"))
+        val hash = "old".digest()
+        db.file(hash).parentFile!!.mkdirs()
+        db.file(hash).writeBytes(ByteArray(200))
+        db.clip(c.id, 1, hash, 1000, 200)
+        db.clip(c.id, 6, "missing".digest(), 1000, 200)
+        db.edit(c.id, db.lines(c.id)[1].copy(speech = "改写𠀀。", pause = 2))
+        db.saveRule(TextRule(c.book, "静音。", "", VOICE))
+        val chapter = db.chapter(c.id)!!
+        val plan = db.estimateSpeech(listOf(chapter), cfg)
+        assertEquals(1, plan.silent)
+        assertEquals(2, plan.reused)
+        assertEquals(3, plan.missing)
+        assertEquals("改写𠀀。[pause 0.2s]复用。坏片。".characters().toLong(), plan.characters)
+        assertEquals(0, server.requestCount)
+        assertTrue(db.charges(c.book).isEmpty())
+        repeat(3) { answer("ID3" + "b".repeat(150)) }
+        Studio(db, cloud, { 900 }, 0).produce(chapter, cfg) {}
+        assertEquals(3, server.requestCount)
+        assertEquals(plan.characters, db.bill().chars)
+        assertEquals(plan.price, db.bill().high, 1e-9)
+        val finished = db.estimateSpeech(listOf(db.chapter(c.id)!!), cfg)
+        assertEquals(6, finished.reused)
+        assertEquals(0L, finished.characters)
+        assertEquals(0.0, finished.price, 0.0)
+    }
+
+    @Test
+    fun mergedPriceUsesPauseMarkersAndSkipsCompleteCachedTakes() = runBlocking {
+        val c = ready(listOf("起风了。", "往回走。"))
+        val options = cfg.copy(merge = true)
+        val merged = db.estimateSpeech(listOf(c), options)
+        assertEquals("起风了。[pause 0.3s]往回走。".characters().toLong(), merged.characters)
+        val suffix = db.estimateSpeech(listOf(c), options, fromCue = 2)
+        assertEquals("往回走。".characters().toLong(), suffix.characters)
+        val otherBook = db.add(Importer.text("复用", "复用的音频。"))
+        val other = db.chapters(otherBook).single()
+        db.append(other, Page(emptyList(), db.lines(c.id)), 2)
+        val hashes = Takes.plan(db.lines(c.id), mapOf(NARRATOR to "v"), options).single().hashes
+        db.file(hashes.first()).parentFile!!.mkdirs()
+        for ((index, hash) in hashes.withIndex()) {
+            db.file(hash).writeBytes(ByteArray(150))
+            db.clip(other.id, index + 1, hash, 850, 150)
+        }
+        val hit = db.estimateSpeech(listOf(c), options)
+        assertEquals(2, hit.reused)
+        assertEquals(0L, hit.characters)
+        db.file(hashes.first()).writeBytes(ByteArray(100))
+        assertEquals(merged, db.estimateSpeech(listOf(c), options))
+        assertEquals(0, server.requestCount)
+    }
+
+    @Test
+    fun cancelledRetakeDoesNotLoseAudioOrPausedBatch() = runBlocking {
+        val ch = ready(listOf("飞鸟。", "松林。"))
+        val studio = Studio(db, cloud, { 1200 }, 0)
+        answer("ID3" + "x".repeat(150))
+        studio.produce(ch, cfg, only = 1) {}
+        db.pauseAll()
+        val paused = db.jobGroups()
+        val old = db.lines(ch.id).first()
+        val charges = db.charges(ch.book)
+        db.enqueue(listOf(ch.id), 2, only = 1)
+        val edit = CueRevision(old, old.copy(speech = "飞鸟归林。"))
+        server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))
+        val work = launch { studio.produce(db.pending()!!, cfg, only = 1, revision = edit) {} }
+        withTimeout(6000) { while (server.requestCount < 2) delay(20) }
+        work.cancelAndJoin()
+        db.recover()
+        assertEquals(old, db.lines(ch.id).first())
+        assertTrue(db.hasClip(old))
+        assertEquals(charges, db.charges(ch.book))
+        assertEquals(paused, db.jobGroups())
+        assertNull(db.pending())
+    }
+
+    @Test
+    fun editedRetakeIsAtomicAndRestorable() = runBlocking {
+        val ch = ready(listOf("灯光。", "晚风。"))
+        val studio = Studio(db, cloud, { 1200 }, 0)
+        repeat(2) { answer("ID3" + "x".repeat(150)) }
+        studio.produce(ch, cfg) {}
+        val original = db.lines(ch.id)
+        val old = original.first()
+        val edit = CueRevision(old, old.copy(speech = "灯火。", mood = 4, pause = 2))
+        val revision = CueRevision.read(old, edit.bundle())
+        val quote =
+            db.estimateSpeech(listOf(db.chapter(ch.id)!!), cfg, only = 1, revision = revision)
+        assertEquals("灯火。[pause 0.2s]".characters().toLong(), quote.characters)
+        val before = db.bill()
+        server.enqueue(MockResponse().setResponseCode(402))
+        suspend fun retake() =
+            studio.produce(db.chapter(ch.id)!!, cfg, only = 1, revision = revision) {}
+        assertTrue(runCatching { retake() }.exceptionOrNull() is ServiceError)
+        db.prune()
+        assertEquals(original, db.lines(ch.id))
+        assertTrue(db.hasClip(old))
+        assertEquals(before, db.bill())
+        answer("ID3" + "y".repeat(250))
+        retake()
+        db.recover()
+        assertEquals(old, db.previousRecording(ch.id, 1))
+        val current = db.lines(ch.id)
+        assertEquals(original.last(), current.last())
+        assertNotEquals(old.clip, current.first().clip)
+        assertEquals("灯火。", current.first().speech)
+        assertEquals(before.chars + quote.characters, db.bill().chars)
+        assertTrue(runCatching { retake() }.isFailure)
+        assertEquals(4, server.requestCount)
+        db.restoreRecording(ch.id, old)
+        db.prune()
+        assertEquals(original, db.lines(ch.id))
+        assertFalse(db.hasClip(current.first()))
+        assertTrue(db.chapter(ch.id)!!.done)
+        assertEquals(before.chars + quote.characters, db.bill().chars)
+    }
+
+    @Test
     fun pageListenReusesGapsAndKeepsEarlierLinesAndPausedBatch() = runBlocking {
         val texts = listOf("灯塔熄灭了。", "海面起风了。", "船开了。", "灯塔熄灭了。", "终于靠岸了。")
         val ch = ready(texts)

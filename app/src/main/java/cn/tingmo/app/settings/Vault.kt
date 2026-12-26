@@ -9,27 +9,28 @@ import javax.crypto.*
 import javax.crypto.spec.GCMParameterSpec
 import org.json.JSONObject
 
-class Vault(context: Context) {
-    private val prefs = context.getSharedPreferences("options", Context.MODE_PRIVATE)
-    private val alias = "tingmo-api-v1"
-
-    private fun secret(): SecretKey {
-        val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        (store.getKey(alias, null) as? SecretKey)?.let {
-            return it
-        }
-        val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
-        generator.init(
-            KeyGenParameterSpec.Builder(
-                    alias,
-                    KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
-                )
-                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-                .build()
-        )
-        return generator.generateKey()
+internal fun deviceKey(alias: String): SecretKey {
+    val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+    (store.getKey(alias, null) as? SecretKey)?.let {
+        return it
     }
+    val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+    generator.init(
+        KeyGenParameterSpec.Builder(
+                alias,
+                KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
+            )
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .build()
+    )
+    return generator.generateKey()
+}
+
+class Vault internal constructor(context: Context, private val secret: () -> SecretKey) {
+    constructor(context: Context) : this(context, { deviceKey("tingmo-api-v1") })
+
+    private val prefs = context.getSharedPreferences("options", Context.MODE_PRIVATE)
 
     private fun encrypt(value: String, scope: String = ""): String {
         if (value.isBlank()) return ""
@@ -121,6 +122,31 @@ class Vault(context: Context) {
     private fun voiceMode(key: String) =
         VoiceMode.entries.firstOrNull { it.name == value(key) } ?: VoiceMode.CUSTOM
 
+    // When restoring, only touch the services actually carried by the archive.
+    internal fun serviceEditor(
+        o: Options,
+        merge: Boolean = false,
+        text: TextApi? = o.textApi,
+        speech: SpeechProvider? = o.provider,
+    ) =
+        prefs.edit().apply {
+            fun profile(name: String, config: JSONObject, access: ApiAccess) {
+                if (merge && access.key.isBlank()) return
+                putString(name, config.toString())
+                putString(name + "Key", encrypt(access.key, name + access.scope()))
+            }
+            if (!merge || o.llm.isNotEmpty()) putString("ds", encrypt(o.llm))
+            if (!merge || o.moss.isNotEmpty()) putString("moss", encrypt(o.moss))
+            profile("custom", o.custom.encode(), o.custom.access)
+            profile("anthropic", o.anthropic.encode(), o.anthropic.access)
+            profile("openAi", o.openAi.encode(), o.openAi.access)
+            if (text != null) putString("textApi", text.name)
+            if (speech != null) {
+                putBoolean("useCustom", speech === CustomSpeech)
+                putBoolean("useHub", speech === HubSpeech)
+            }
+        }
+
     @Synchronized
     fun save(o: Options) {
         Script.dictionary(o.dict)
@@ -151,34 +177,13 @@ class Vault(context: Context) {
             "密钥中有空格或无效字符"
         }
         check(
-            prefs
-                .edit()
+            serviceEditor(o)
                 .putString("model", o.model)
                 .putString("direction", o.direction)
                 .putBoolean("rhythm", o.rhythm)
                 .putBoolean("language", o.language)
                 .putString("dict", o.dict)
-                .putString("ds", encrypt(o.llm))
-                .putString("moss", encrypt(o.moss))
                 .putString("template", o.template)
-                .putBoolean("useCustom", o.usesCustom)
-                .putString("textApi", o.textApi.name)
-                .putString("custom", o.custom.encode().toString())
-                .putString(
-                    "customKey",
-                    encrypt(o.custom.access.key, "custom" + o.custom.access.scope()),
-                )
-                .putString("anthropic", o.anthropic.encode().toString())
-                .putString(
-                    "anthropicKey",
-                    encrypt(o.anthropic.access.key, "anthropic" + o.anthropic.access.scope()),
-                )
-                .putString("openAi", o.openAi.encode().toString())
-                .putString(
-                    "openAiKey",
-                    encrypt(o.openAi.access.key, "openAi" + o.openAi.access.scope()),
-                )
-                .putBoolean("useHub", o.usesHub)
                 .putString("hubAddress", o.hub.address.trim())
                 .putString("hubInstance", o.hub.instance.trim())
                 .putString("hubNarration", o.hub.narration)

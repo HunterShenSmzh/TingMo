@@ -151,6 +151,7 @@ class Reader(application: Application) : AndroidViewModel(application) {
     var busy by mutableStateOf("")
     var confirm by mutableStateOf<List<Chapter>>(emptyList())
     internal var pagePlan by mutableStateOf<PageListenPlan?>(null)
+    internal var revision by mutableStateOf<CueRevision?>(null)
     var action by mutableIntStateOf(2)
     var follow by mutableStateOf(false)
     var onlyCue by mutableIntStateOf(0)
@@ -420,6 +421,7 @@ class Reader(application: Application) : AndroidViewModel(application) {
         only: Int = 0,
         expand: Boolean = true,
         page: PageListenPlan? = null,
+        edit: CueRevision? = null,
     ) {
         if (working) {
             say("已有任务运行，请先暂停或等待完成")
@@ -496,12 +498,26 @@ class Reader(application: Application) : AndroidViewModel(application) {
         onlyCue = only
         follow = listen && mode == 2
         pagePlan = page
+        revision = edit
         confirm = target
+    }
+
+    internal fun deferProduction() {
+        val tasks = confirm
+        val mode = action
+        if (tasks.isEmpty() || working || onlyCue != 0 || pagePlan != null) return
+        confirm = emptyList()
+        run("追加待办") {
+            io { db.enqueue(tasks.map { it.id }, mode, start = false) }
+            showJobs = true
+        }
     }
 
     fun start() {
         val tasks = confirm
         confirm = emptyList()
+        val edit = revision
+        revision = null
         val page = pagePlan
         pagePlan = null
         if (tasks.isEmpty() || working) return
@@ -513,6 +529,8 @@ class Reader(application: Application) : AndroidViewModel(application) {
                     tasks.first().title,
                     "准备队列",
                     pageFirst = page?.first ?: 0,
+                    queueMode = action,
+                    onlyCue = onlyCue,
                 )
             var queued = false
             try {
@@ -527,6 +545,7 @@ class Reader(application: Application) : AndroidViewModel(application) {
                         .putExtra("only", onlyCue)
                         .putExtra("voice", planned.voice)
                         .putExtra("cap", planned.cap)
+                if (edit != null) intent.putExtra("edit", edit.bundle())
                 if (page != null)
                     intent
                         .setAction("page")

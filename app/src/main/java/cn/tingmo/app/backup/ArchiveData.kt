@@ -14,9 +14,10 @@ internal data class ArchiveSpec(
     val settings: Boolean = true,
     val library: Boolean = true,
     val audio: Boolean = true,
+    val keys: Boolean = settings,
 ) {
     init {
-        require((settings || library) && (library || !audio)) { "请选择备份内容" }
+        require((settings || library) && (library || !audio) && (settings || !keys)) { "请选择备份内容" }
     }
 
     val paths
@@ -49,6 +50,7 @@ internal data class ArchiveHeader(
             .put("created", stamp)
             .put("books", books)
             .put("settings", spec.settings)
+            .put("keys", spec.keys)
             .put("library", spec.library)
             .put("audio", spec.audio)
             .put("font", font)
@@ -62,6 +64,7 @@ internal data class ArchiveHeader(
                     data.getBoolean("settings"),
                     data.getBoolean("library"),
                     data.getBoolean("audio"),
+                    data.has("keys") && data.getBoolean("keys"),
                 )
             return ArchiveHeader(
                     spec,
@@ -136,10 +139,19 @@ internal object LocalArchive {
         spec: ArchiveSpec,
         output: OutputStream,
         secrets: List<String> = emptyList(),
+        services: ArchiveServices = ArchiveServices(context),
         report: (String) -> Unit = {},
     ) {
         val db = library.writableDatabase
         val dir = context.filesDir
+        val keys =
+            if (spec.keys) {
+                try {
+                    services.collect()
+                } catch (_: Exception) {
+                    error("无法读取已保存的服务密钥。可关闭密钥选项，先备份其他数据。")
+                }
+            } else null
         ZipOutputStream(output.buffered(64 * 1024)).use { zip ->
             transaction(db) {
                 val count =
@@ -150,7 +162,7 @@ internal object LocalArchive {
                     else 0
                 val header =
                     ArchiveHeader(
-                        spec,
+                        spec.copy(keys = keys != null),
                         db.version,
                         count,
                         spec.settings && File(dir, "reading-font").isFile,
@@ -198,6 +210,10 @@ internal object LocalArchive {
                             asset("audio/${file.name}", file, 64 * MB, size)
                         }
                     }
+                if (keys != null) {
+                    report("正在备份服务配置和密钥")
+                    zip.json("services.json", keys)
+                }
                 zip.json("complete.json", JSONObject().put("id", header.id).put("files", files))
             }
         }
@@ -209,6 +225,7 @@ internal object LocalArchive {
         library: Library,
         input: InputStream,
         expected: ArchiveHeader? = null,
+        services: ArchiveServices = ArchiveServices(context),
         report: (String) -> Unit = {},
     ) {
         recover(context, library)
@@ -225,7 +242,7 @@ internal object LocalArchive {
                 require(
                     !spec.library ||
                         header.schema == db.version ||
-                        (header.schema in 12..14 && db.version == 15)
+                        (header.schema in 12..15 && db.version == 16)
                 ) {
                     "备份与本机书库版本不匹配"
                 }
@@ -285,6 +302,9 @@ internal object LocalArchive {
                             if (size == 0L) asset("art/$key", 12 * MB)
                             else asset("audio/$key", 64 * MB, size, true)
                         }
+                    val credentials =
+                        if (spec.keys) services.prepare(zip.json("services.json", MAX_PREFS))
+                        else emptyList()
                     val end = zip.json("complete.json")
                     require(
                         end.getString("id") == header.id &&
@@ -305,7 +325,7 @@ internal object LocalArchive {
                         JSONObject()
                             .put("token", token)
                             .put("header", header.encode())
-                            .put("prefs", ArchiveSettings.collect(context, spec))
+                            .put("prefs", ArchiveSettings.collect(context, spec, journal = true))
                             .put("before", before)
                     val temp = File(stage, "journal.tmp")
                     temp.outputStream().use {
@@ -320,6 +340,7 @@ internal object LocalArchive {
                         if (pending.exists()) check(pending.renameTo(live)) { "无法应用资源" }
                     }
                     ArchiveSettings.apply(context, spec, prefs)
+                    for (editor in credentials) check(editor.commit()) { "无法恢复服务密钥" }
                 }
             }
         } finally {

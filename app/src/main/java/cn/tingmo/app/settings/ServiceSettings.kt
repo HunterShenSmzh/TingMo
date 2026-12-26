@@ -62,7 +62,7 @@ internal fun LazyListScope.serviceSettings(
                         }
                     }
                     .orEmpty()
-            if (missing.isEmpty()) Hint("密钥仅在本机加密保存。", Modifier.weight(1f))
+            if (missing.isEmpty()) Hint("密钥在本机加密保存，可随设置备份。", Modifier.weight(1f))
             else
                 Hint(
                     "AI 配音缺少 " + missing.joinToString("、"),

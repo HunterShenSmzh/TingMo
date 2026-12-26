@@ -70,19 +70,18 @@ object Takes {
     }
 }
 
+internal fun Library.cachedClip(id: Int, hash: String): Library.Saved? {
+    val (ms, size) = cached(hash) ?: return null
+    return if (ms > 0 && size > 0 && file(hash).length() == size) Library.Saved(id, hash, ms, size)
+    else null
+}
+
 class AudioQueue(
     private val db: Library,
     private val api: Cloud,
     private val metadata: (File) -> Long,
     private val gate: RequestGate,
 ) {
-    private fun cached(id: Int, hash: String): Library.Saved? {
-        val (ms, size) = db.cached(hash) ?: return null
-        return if (ms > 0 && size > 0 && db.file(hash).length() == size)
-            Library.Saved(id, hash, ms, size)
-        else null
-    }
-
     private fun write(id: Int, hash: String, data: ByteArray, pcm: Pcm? = null): Library.Saved {
         val parent = db.file(hash).parentFile!!
         val target = File(parent, hash + if (pcm == null) ".mp3" else ".wav")
@@ -107,12 +106,12 @@ class AudioQueue(
         }
     }
 
-    fun silence(ch: Chapter, cues: List<Cue>) {
+    fun silence(ch: Chapter, cues: List<Cue>, revision: CueRevision? = null) {
         val hash = SILENT_CLIP
         val pcm = Pcm(24000, ByteArray(3840), 0)
         db.file(hash).parentFile!!.mkdirs()
-        val silent = cached(0, hash) ?: write(0, hash, pcm.wav(), pcm)
-        db.commitClips(ch.id, cues.map { silent.copy(id = it.id) })
+        val silent = db.cachedClip(0, hash) ?: write(0, hash, pcm.wav(), pcm)
+        db.commitClips(ch.id, cues.map { silent.copy(id = it.id) }, revision = revision)
     }
 
     suspend fun run(
@@ -120,7 +119,7 @@ class AudioQueue(
         lines: List<Cue>,
         roles: Map<String, Actor>,
         cfg: Options,
-        fresh: Boolean = false,
+        revision: CueRevision? = null,
         report: (String, Int) -> Unit,
     ) = coroutineScope {
         val todo = lines.filterNot(db::hasClip)
@@ -130,7 +129,7 @@ class AudioQueue(
         folder.mkdirs()
         val takes =
             Takes.plan(todo, roles.mapValues { it.value.voice }, cfg).map { t ->
-                if (!fresh) t
+                if (revision == null) t
                 else t.copy(hashes = t.hashes.map { (it + java.util.UUID.randomUUID()).digest() })
             }
         val requests = takes.groupBy { it.hashes }.values.toList()
@@ -148,7 +147,7 @@ class AudioQueue(
             )
         suspend fun render(batch: List<Take>) {
             val t = batch.first()
-            val old = t.cues.mapIndexedNotNull { idx, c -> cached(c.id, t.hashes[idx]) }
+            val old = t.cues.mapIndexedNotNull { idx, c -> db.cachedClip(c.id, t.hashes[idx]) }
             var receipt: Charge? = null
             suspend fun send(): List<Library.Saved> {
                 check(folder.usableSpace > 48L * 1024 * 1024) { "存储空间不足，请清理缓存" }
@@ -215,7 +214,8 @@ class AudioQueue(
             val items = batch.flatMap { group ->
                 files.mapIndexed { index, file -> file.copy(id = group.cues[index].id) }
             }
-            db.commitClips(ch.id, items, receipt)
+            if (revision != null) currentCoroutineContext().ensureActive()
+            db.commitClips(ch.id, items, receipt, revision)
             done.addAndGet(items.size)
             progress("已保存音频")
         }

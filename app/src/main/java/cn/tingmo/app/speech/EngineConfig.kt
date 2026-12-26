@@ -1,13 +1,9 @@
 package cn.tingmo.app
 
 import android.content.Context
-import android.security.keystore.KeyGenParameterSpec
-import android.security.keystore.KeyProperties
-import java.security.KeyStore
 import java.util.Base64
 import java.util.Locale
 import javax.crypto.Cipher
-import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 import okhttp3.HttpUrl
@@ -134,8 +130,11 @@ internal data class EngineConfig(
     }
 }
 
-/** Credentials never enter the normal options, request template, backup or a saved UI state. */
-internal class EngineStore(context: Context) {
+/** The HTTP reader has its own scoped credential, separate from the production services. */
+internal class EngineStore(
+    context: Context,
+    private val key: () -> SecretKey = { deviceKey("tingmo-speech-http-v1") },
+) {
     private val prefs = context.getSharedPreferences("speech-engine", Context.MODE_PRIVATE)
 
     private fun text(key: String, default: String = "") = prefs.getString(key, default) ?: default
@@ -159,25 +158,6 @@ internal class EngineStore(context: Context) {
             text("unitPrice"),
             text("billingLabel"),
         )
-
-    private fun key(): SecretKey {
-        val alias = "tingmo-speech-http-v1"
-        val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        (store.getKey(alias, null) as? SecretKey)?.let {
-            return it
-        }
-        val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
-        generator.init(
-            KeyGenParameterSpec.Builder(
-                    alias,
-                    KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
-                )
-                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-                .build()
-        )
-        return generator.generateKey()
-    }
 
     private fun EngineConfig.scope() = (auth + "\n" + endpoint()).toByteArray()
 
@@ -207,6 +187,14 @@ internal class EngineStore(context: Context) {
 
     /** null means 'keep' only for exactly the same endpoint and auth scheme. */
     fun save(cfg: EngineConfig, newToken: String?, forbidden: List<String>) {
+        check(prepare(cfg, newToken, forbidden).commit()) { "保存朗读配置失败" }
+    }
+
+    fun prepare(
+        cfg: EngineConfig,
+        newToken: String?,
+        forbidden: List<String>,
+    ): android.content.SharedPreferences.Editor {
         val keep = newToken == null && hasKey(cfg)
         val checkToken = if (keep && cfg.http) token(cfg) else newToken.orEmpty()
         cfg.validate(forbidden, checkToken)
@@ -218,30 +206,25 @@ internal class EngineStore(context: Context) {
                 } catch (_: Exception) {
                     error("无法安全保存密钥，请检查系统密钥库")
                 }
-        check(
-            prefs
-                .edit()
-                .putBoolean("http", cfg.http)
-                .putString("engine", cfg.engine)
-                .putString("voice", cfg.voice)
-                .putString("language", cfg.language)
-                .putFloat("speed", cfg.speed)
-                .putFloat("pitch", cfg.pitch)
-                .putInt("chunk", cfg.chunk)
-                .putString("url", cfg.url)
-                .putString("auth", cfg.auth)
-                .putString("model", cfg.model)
-                .putString("apiVoice", cfg.apiVoice)
-                .putString("template", cfg.template)
-                .putString("response", cfg.response)
-                .putString("sealed", encrypted)
-                .putString("metering", cfg.metering.name)
-                .putString("unitPrice", cfg.unitPrice)
-                .putString("billingLabel", cfg.billingLabel)
-                .commit()
-        ) {
-            "保存朗读配置失败"
-        }
+        return prefs
+            .edit()
+            .putBoolean("http", cfg.http)
+            .putString("engine", cfg.engine)
+            .putString("voice", cfg.voice)
+            .putString("language", cfg.language)
+            .putFloat("speed", cfg.speed)
+            .putFloat("pitch", cfg.pitch)
+            .putInt("chunk", cfg.chunk)
+            .putString("url", cfg.url)
+            .putString("auth", cfg.auth)
+            .putString("model", cfg.model)
+            .putString("apiVoice", cfg.apiVoice)
+            .putString("template", cfg.template)
+            .putString("response", cfg.response)
+            .putString("sealed", encrypted)
+            .putString("metering", cfg.metering.name)
+            .putString("unitPrice", cfg.unitPrice)
+            .putString("billingLabel", cfg.billingLabel)
     }
 }
 

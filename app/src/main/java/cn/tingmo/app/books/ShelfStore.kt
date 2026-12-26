@@ -141,6 +141,10 @@ internal fun Library.clearShelfBooks(ids: Set<Long>, remove: Boolean) {
             if (remove) execSQL("DELETE FROM books WHERE id=?", arrayOf<Any>(book))
             else {
                 execSQL(
+                    "DELETE FROM cue_history WHERE ch IN (SELECT id FROM chapters WHERE book=?)",
+                    arrayOf<Any>(book),
+                )
+                execSQL(
                     "UPDATE lines SET clip='',duration=0,size=0,prior_voice='' WHERE ch IN (SELECT id FROM chapters WHERE book=?)",
                     arrayOf<Any>(book),
                 )

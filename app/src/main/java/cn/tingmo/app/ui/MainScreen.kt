@@ -123,7 +123,7 @@ fun MainScreen(vm: Reader) {
                                         Heading(p.name, size = 14, limit = 1)
                                         Hint(p.label)
                                     }
-                                    if (p.revoiceBook == 0L && p.pageFirst == 0)
+                                    if (p.revoiceBook == 0L && p.pageFirst == 0 && p.onlyCue == 0)
                                         TextButton({ vm.showJobs = true }) { Text("队列") }
                                     TextButton(vm::pause) { Text("暂停") }
                                 }

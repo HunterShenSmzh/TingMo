@@ -17,6 +17,113 @@ class ProductionTest {
     private fun shelf() = Library(RuntimeEnvironment.getApplication())
 
     @Test
+    fun temporaryCueLeavesPausedOrderAndScopeAlone() {
+        shelf().use { db ->
+            val book = db.add(Importer.text("顺序", "第一章\n风起。\n第二章\n夜来。"))
+            val ids = db.chapters(book).map { it.id }.reversed()
+            db.enqueue(ids, 2)
+            db.pauseAll()
+            val paused = db.jobs()
+            db.enqueue(listOf(ids.last()), 2, only = 1)
+            assertEquals(ids.last(), db.pending()!!.id)
+            db.finish(ids.last())
+            assertEquals(paused, db.jobs())
+            assertNull(db.pending())
+        }
+    }
+
+    @Test
+    fun addedChaptersWaitForTheirOwnConfirmationAndSurviveRestart() {
+        val db = shelf()
+        val book = db.add(Manuscript("甲", "", "TXT", (1..4).map { Part("第${it}章", "正文$it。") }))
+        val ids = db.chapters(book).map { it.id }
+        val other = db.add(Importer.text("乙", "另一条路。"))
+        val otherId = db.chapters(other).single().id
+        val first = listOf(ids[1], ids[0])
+        db.enqueue(first, 2)
+        assertTrue(runCatching { db.enqueue(listOf(otherId), 2) }.isFailure)
+        assertEquals(first, db.jobs().ids)
+        db.pauseAll()
+        db.enqueue(listOf(ids[0], ids[2]), 2, start = false)
+        db.enqueue(listOf(ids[0]), 1, start = false)
+        db.enqueue(listOf(otherId), 2, start = false)
+        assertNull(db.pending())
+        db.close()
+        shelf().use { reopened ->
+            reopened.recover()
+            val all = reopened.jobGroups()
+            assertEquals(3, all.size)
+            val audio = all.single { it.book == book && it.mode == 2 }
+            assertEquals(first + ids[2], audio.ids)
+            val script = all.single { it.mode == 1 }
+            val second = all.single { it.book == other }
+            reopened.enqueue(listOf(ids[0]), 1)
+            reopened.finish(ids[0])
+            assertTrue(audio in reopened.jobGroups())
+            assertFalse(script in reopened.jobGroups())
+            reopened.reorderJobs(audio.ids.reversed(), audio)
+            assertTrue(runCatching { reopened.reorderJobs(emptyList(), audio) }.isFailure)
+            reopened.enqueue(listOf(ids[3], ids[0]), 2)
+            assertEquals(ids[3], reopened.pending()!!.id)
+            reopened.finish(ids[3])
+            assertEquals(ids[0], reopened.pending()!!.id)
+            reopened.finish(ids[0])
+            assertNull(reopened.pending())
+            assertEquals(
+                listOf(ids[2], ids[1]),
+                reopened.jobGroups().single { it.book == book }.ids,
+            )
+            reopened.reorderJobs(emptyList(), second)
+            assertEquals(book, reopened.jobGroups().single().book)
+        }
+    }
+
+    @Test
+    fun v15WaitListMigratesWithoutRunningOrReordering() {
+        val db = shelf()
+        val book = db.add(Importer.text("旧版", "第一章\n等风。\n第二章\n等雨。"))
+        val ids = db.chapters(book).map { it.id }.reversed()
+        db.writableDatabase.apply {
+            execSQL("DROP TABLE cue_history")
+            execSQL("DROP TABLE production_jobs")
+            execSQL(
+                "CREATE TABLE production_jobs(ch INTEGER PRIMARY KEY REFERENCES chapters(id) ON DELETE CASCADE,ord INTEGER NOT NULL,mode INTEGER NOT NULL,only_cue INTEGER NOT NULL)"
+            )
+            ids.forEachIndexed { i, id ->
+                execSQL("INSERT INTO production_jobs VALUES(?,?,2,0)", arrayOf<Any>(id, i))
+            }
+            version = 15
+        }
+        db.close()
+        shelf().use { upgraded ->
+            assertEquals(16, upgraded.readableDatabase.version)
+            assertNull(upgraded.pending())
+            assertEquals(ids, upgraded.jobGroups().single().ids)
+            upgraded.enqueue(ids, 2)
+            assertEquals(ids.first(), upgraded.pending()!!.id)
+        }
+    }
+
+    @Test
+    fun savedRevisionKeepsOriginalFileUntilExplicitClear() {
+        shelf().use { db ->
+            val book = db.add(Importer.text("修订", "风起。"))
+            val ch = db.chapters(book).single()
+            db.append(ch, Page(emptyList(), listOf(Cue(1, "风起。"))), 1)
+            val file = db.file("old".digest())
+            file.parentFile!!.mkdirs()
+            file.writeBytes(ByteArray(200))
+            db.clip(ch.id, 1, "old".digest(), 1234L, 200L)
+            db.edit(ch.id, db.lines(ch.id).single().copy(speech = "起风了。"))
+            db.recover()
+            assertTrue(file.exists())
+            db.clearChapterAudio(ch.id)
+            db.prune()
+            assertFalse(file.exists())
+        }
+    }
+
+    @Test
     fun budgetIsAtomicAndSettles() {
         val limit = Allowance(1.0)
         val count = AtomicInteger()

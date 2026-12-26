@@ -77,6 +77,21 @@ before 和 after 只供理解语境，不要翻译它们。保持相邻句人名
         }
     }
 
+    internal fun pending(
+        line: Cue,
+        language: ListeningLanguage,
+        rules: List<TextRule>,
+    ): TranslationLine? {
+        val target = language.target(line.role)
+        if (target.isEmpty() || line.speech.isNotBlank()) return null
+        val text = rules.clean(rules.clean(line.text, ANALYSIS), VOICE).trim()
+        if (text.isBlank() || text.none { it.isLetterOrDigit() }) return null
+        val row = TranslationLine(line.id, line.role, target, text)
+        return row.takeUnless {
+            line.dub?.fingerprint == it.fingerprint && line.dub.target == target
+        }
+    }
+
     suspend fun prepare(
         db: Library,
         api: Cloud,
@@ -85,19 +100,14 @@ before 和 after 只供理解语境，不要翻译它们。保持相邻句人名
         all: List<Cue>,
         selected: List<Cue>,
         rules: List<TextRule>,
+        persist: Boolean = true,
         report: (String) -> Unit,
     ): List<Cue> {
         val language = ch.listeningLanguage
         if (!language.enabled) return selected
         fun cleaned(line: Cue) = rules.clean(rules.clean(line.text, ANALYSIS), VOICE).trim()
         val jobs = selected.mapNotNull { line ->
-            val target = language.target(line.role)
-            if (target.isEmpty() || line.speech.isNotBlank() || db.hasClip(line))
-                return@mapNotNull null
-            val text = cleaned(line)
-            if (text.isBlank() || text.none { it.isLetterOrDigit() }) return@mapNotNull null
-            val row = TranslationLine(line.id, line.role, target, text)
-            row.takeUnless { line.dub?.fingerprint == it.fingerprint && line.dub.target == target }
+            if (db.hasClip(line)) null else pending(line, language, rules)
         }
         if (jobs.isEmpty()) return selected
         check(cfg.llmReady) { "翻译需要先配置 ${cfg.llmName}" }
@@ -129,7 +139,7 @@ before 和 after 只供理解语境，不要翻译它们。保持相邻句人名
                 api.complete(request(batch, before, after, cfg), cfg) { db.spend(ch.book, it) }
             val dubs = decode(result, batch)
             currentCoroutineContext().ensureActive()
-            db.saveDubs(ch.id, dubs)
+            if (persist) db.saveDubs(ch.id, dubs)
             translated += dubs
             offset = end
         }

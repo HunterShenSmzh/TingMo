@@ -203,6 +203,7 @@ class RevoiceTest {
         studio.revoice(book, NARRATOR, plan.signature, cfg) {}
         assertEquals(1, server.requestCount)
         assertEquals(SILENT_CLIP, db.lines(ch[0].id)[1].clip)
+        assertEquals(db.charges(book).last().charge.high, plan.estimate, 1e-9)
         assertEquals("shared".digest(), db.lines(ch[2].id)[1].clip)
         assertTrue(counts(book).isEmpty())
         Unit

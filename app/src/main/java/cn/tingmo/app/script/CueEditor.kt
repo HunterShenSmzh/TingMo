@@ -1,5 +1,6 @@
 package cn.tingmo.app
 
+import android.media.MediaPlayer
 import androidx.activity.compose.*
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
@@ -19,6 +20,8 @@ import androidx.compose.ui.text.style.*
 import androidx.compose.ui.unit.*
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import kotlin.math.roundToInt
 import kotlinx.coroutines.*
 
@@ -125,6 +128,7 @@ internal fun CueEditor(vm: Reader, c: Chapter, l: Cue, close: () -> Unit) {
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     Text(l.text, fontSize = 16.sp, lineHeight = 24.sp)
+                    RecordingVersions(vm, c, l, close)
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -270,7 +274,7 @@ internal fun CueEditor(vm: Reader, c: Chapter, l: Cue, close: () -> Unit) {
                             Checkbox(redo, { redo = it })
                             Text("清除本句音频")
                         }
-                        Hint("更换说话人或修改朗读内容需重新配音")
+                        Hint(if (redo) "单独保存修订将清除本句录音和旧版。" else "保存并配音成功后才替换录音。仅保存改稿会保留旧版供试听和恢复。")
                     }
                 }
                 Row(
@@ -281,17 +285,8 @@ internal fun CueEditor(vm: Reader, c: Chapter, l: Cue, close: () -> Unit) {
                     if (c.total > 0 && c.total == c.marked && !c.languageConflict)
                         OutlinedButton(
                             {
-                                fun proceed() {
-                                    close()
-                                    vm.prepare(listOf(c), only = l.id)
-                                }
-                                if (!changed) proceed()
-                                else
-                                    vm.change(
-                                        c.book,
-                                        { vm.db.edit(c.id, effective, redo, vm.options) },
-                                        ::proceed,
-                                    )
+                                close()
+                                vm.prepare(listOf(c), only = l.id, edit = CueRevision(l, effective))
                             },
                             Modifier.weight(1f).heightIn(min = 48.dp),
                             enabled = valid,
@@ -309,4 +304,68 @@ internal fun CueEditor(vm: Reader, c: Chapter, l: Cue, close: () -> Unit) {
             }
         }
     }
+}
+
+@Composable
+private fun RecordingVersions(vm: Reader, chapter: Chapter, current: Cue, close: () -> Unit) {
+    val previous by
+        produceState<Cue?>(null, chapter.id, current) {
+            value = vm.io { vm.db.previousRecording(chapter.id, current.id) }
+        }
+    val old = previous ?: return
+    var restore by remember { mutableStateOf(false) }
+    var playing by remember { mutableStateOf<MediaPlayer?>(null) }
+    var clip by remember { mutableStateOf("") }
+    fun stop() {
+        playing?.release()
+        playing = null
+        clip = ""
+    }
+    DisposableEffect(Unit) { onDispose { stop() } }
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) { stop() }
+    fun listen(cue: Cue) {
+        val same = clip == cue.clip
+        stop()
+        if (same) return
+        vm.speech.pause()
+        vm.app.deck?.pause()
+        try {
+            val p = MediaPlayer()
+            playing = p
+            clip = cue.clip
+            p.setOnCompletionListener { if (playing === it) stop() }
+            p.setOnErrorListener { media, _, _ ->
+                if (playing === media) {
+                    stop()
+                    vm.say("无法播放这段录音")
+                }
+                true
+            }
+            p.setOnPreparedListener { if (playing === it) it.start() }
+            p.setDataSource(vm.db.file(cue.clip).path)
+            p.prepareAsync()
+        } catch (_: Exception) {
+            stop()
+            vm.say("无法播放这段录音")
+        }
+    }
+    Hint("上版 · ${old.role} · ${old.transcript}", limit = 2)
+    Row {
+        TextButton({ listen(old) }) { Text(if (clip == old.clip) "停止上版" else "试听上版") }
+        if (current.clip.isNotBlank() && current.clip != old.clip)
+            TextButton({ listen(current) }) { Text(if (clip == current.clip) "停止当前" else "试听当前") }
+        TextButton(
+            {
+                stop()
+                restore = true
+            },
+            enabled = !vm.working,
+        ) {
+            Text("恢复上版")
+        }
+    }
+    if (restore)
+        Confirm("恢复上版？", "将用上版台词和录音替换当前版本，未保存的编辑会丢弃。已产生的用量不变。", "恢复", { restore = false }) {
+            vm.change(chapter.book, { vm.db.restoreRecording(chapter.id, old) }, close)
+        }
 }

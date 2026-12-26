@@ -17,18 +17,15 @@ internal data class PageListenPlan(
     val needsScript
         get() = chapter.total == 0 || chapter.marked < chapter.total
 
-    fun confirmation(cfg: Options, production: Production) = buildString {
+    fun confirmation(cfg: Options, production: Production, estimate: SpeechEstimate) = buildString {
         append(chapter.title.take(48)).append('\n')
-        append("从第 $first 句听到本章末尾，补配 $missing 句")
-        if (reuse > 0) append("，复用 $reuse 句")
+        append("从第 $first 句听到本章末尾，补配 ${estimate.missing} 句")
         append("。\n\n")
-        append("${cfg.engineName} · $characters 字")
-        if (cfg.usesHub) append(" · ${cfg.hub.address}")
-        else if (cfg.usesCustom)
-            append(" · ${cfg.custom.costLabel(characters)}\n朗读稿与模板参数将发送至 ${cfg.custom.access.url}")
-        else append(" · 预计 ${cfg.speechCharge(characters).high.yuan()}")
+        append("${cfg.engineName} · ${estimate.cost(cfg)}\n${estimate.detail()}")
+        if (cfg.usesHub) append("\nHub · ${cfg.hub.address}")
+        else if (cfg.usesCustom) append("\n朗读稿与模板参数将发送至 ${cfg.custom.access.url}")
         if (production.cap > 0) append("\n本批预算 ${production.cap.yuan()}")
-        if (chapter.listeningLanguage.enabled) append("\n" + chapter.listeningLanguage.notice(cfg))
+        if (estimate.translating) append("\n" + chapter.listeningLanguage.notice(cfg))
         if (!production.solo && needsScript) append("\n${cfg.llmTarget} 将分析本章台本，按用量另计。")
         if (cfg.usesHub) {
             append("\n朗读稿、指令及所用参考音将发给该 Hub，服务器可能保留历史。")

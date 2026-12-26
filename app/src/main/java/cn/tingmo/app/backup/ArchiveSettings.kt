@@ -3,12 +3,27 @@ package cn.tingmo.app
 import android.content.Context
 import org.json.JSONObject
 
-/**
- * Only selected local preferences travel. Vault ciphertext, account caches and SAF permissions stay
- * on-device.
- */
+/** Portable keys travel separately. Device ciphertext is only used for local rollback. */
 internal object ArchiveSettings {
     private val stores = listOf("options", "listen", "shelf-ui", "reading-v1", ThemeFile.STORE)
+    private val serviceFields =
+        setOf(
+            "ds",
+            "moss",
+            "custom",
+            "customKey",
+            "openAi",
+            "openAiKey",
+            "anthropic",
+            "anthropicKey",
+            "textApi",
+            "useCustom",
+            "useHub",
+        )
+
+    private fun areas(spec: ArchiveSpec, journal: Boolean) =
+        if (journal && spec.keys) stores + "speech-engine" else stores
+
     private val strings =
         setOf(
             "model",
@@ -109,9 +124,15 @@ internal object ArchiveSettings {
             else -> reader[k] ?: layout[k.replaceFirst(style, "")]
         }
 
-    private fun allowed(area: String, key: String, spec: ArchiveSpec): Boolean {
+    private fun allowed(area: String, key: String, spec: ArchiveSpec, journal: Boolean): Boolean {
         if (area == "reading-v1" && key.matches(bookKey)) return spec.library
         if (!spec.settings) return false
+        if (
+            journal &&
+                spec.keys &&
+                (area == "speech-engine" || area == "options" && key in serviceFields)
+        )
+            return true
         return when (area) {
             "options" ->
                 key in strings || key in switches || key == "designLimit" || key == "parallelism"
@@ -140,13 +161,14 @@ internal object ArchiveSettings {
         context: Context,
         spec: ArchiveSpec,
         secrets: List<String> = emptyList(),
+        journal: Boolean = false,
     ): JSONObject {
         val data = JSONObject()
-        for (area in stores) {
+        for (area in areas(spec, journal)) {
             val obj = JSONObject()
             context.getSharedPreferences(area, 0).all.forEach { (key, value) ->
                 if (
-                    allowed(area, key, spec) &&
+                    allowed(area, key, spec, journal) &&
                         value != null &&
                         secrets.none { it.isNotBlank() && value is String && value.contains(it) }
                 )
@@ -164,15 +186,16 @@ internal object ArchiveSettings {
         dryRun: Boolean = false,
         trusted: Boolean = false,
     ) {
-        require(data.keys().asSequence().all { it in stores })
-        for (area in stores) {
+        val selected = areas(spec, trusted)
+        require(data.keys().asSequence().all { it in selected })
+        for (area in selected) {
             if (area == ThemeFile.STORE && !data.has(area)) continue
             val prefs = context.getSharedPreferences(area, 0)
             val editor = prefs.edit()
-            prefs.all.keys.filter { allowed(area, it, spec) }.forEach { editor.remove(it) }
+            prefs.all.keys.filter { allowed(area, it, spec, trusted) }.forEach { editor.remove(it) }
             val obj = data.getJSONObject(area)
             for (key in obj.keys()) {
-                require(allowed(area, key, spec)) { "备份包含不受支持的设置项" }
+                require(allowed(area, key, spec, trusted)) { "备份包含不受支持的设置项" }
                 val v = obj.get(key)
                 if (!trusted)
                     when (area) {
@@ -223,7 +246,11 @@ internal object ArchiveSettings {
                     is String -> editor.putString(key, v)
                     is Boolean -> editor.putBoolean(key, v)
                     is Number ->
-                        if (area == "listen" && key == "speed") editor.putFloat(key, v.toFloat())
+                        if (
+                            area == "listen" && key == "speed" ||
+                                area == "speech-engine" && key in setOf("speed", "pitch")
+                        )
+                            editor.putFloat(key, v.toFloat())
                         else {
                             require(v is Int)
                             editor.putInt(key, v)

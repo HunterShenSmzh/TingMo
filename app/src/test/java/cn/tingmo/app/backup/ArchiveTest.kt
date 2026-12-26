@@ -8,6 +8,7 @@ import java.nio.ByteOrder
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
+import javax.crypto.KeyGenerator
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
@@ -51,10 +52,13 @@ class ArchiveTest {
         return chapter(ch.id)!!
     }
 
-    private fun Library.backup(spec: ArchiveSpec = ArchiveSpec()) =
+    private fun Library.backup(
+        spec: ArchiveSpec = ArchiveSpec(),
+        services: ArchiveServices = ArchiveServices(app),
+    ) =
         ByteArrayOutputStream()
             .also {
-                LocalArchive.write(app, this, spec, it, listOf("dummy-private"))
+                LocalArchive.write(app, this, spec, it, listOf("dummy-private"), services)
             }
             .toByteArray()
 
@@ -81,6 +85,218 @@ class ArchiveTest {
             }
             .toByteArray()
 
+    // Robolectric has no Android Keystore. Give each simulated phone two independent AES keys.
+    private fun device(): ArchiveServices {
+        val gen = KeyGenerator.getInstance("AES")
+        val api = gen.generateKey()
+        val reader = gen.generateKey()
+        return ArchiveServices(Vault(app) { api }, EngineStore(app) { reader })
+    }
+
+    @Test
+    fun absentAndUnreadableKeysAreDistinguishedFromSuccessfulKeyExports() {
+        Library(app).use { db ->
+            val phone = device()
+            val fresh = db.backup(services = phone)
+            assertFalse(LocalArchive.inspect(fresh.inputStream()).spec.keys)
+            assertFalse("services.json" in fresh.entries())
+            phone.vault.save(Options(moss = "device-original-key"))
+            val lost = device()
+            val failure = runCatching { db.backup(services = lost) }.exceptionOrNull()
+            assertTrue(failure?.message.orEmpty().contains("可关闭密钥选项"))
+            val copy = db.backup(ArchiveSpec(keys = false), lost)
+            assertFalse(LocalArchive.inspect(copy.inputStream()).spec.keys)
+            assertFalse("services.json" in copy.entries())
+            assertEquals("device-original-key", phone.vault.read().moss)
+        }
+    }
+
+    @Test
+    fun settingsTransferAllSixCredentialsAndResealOnTheNewDevice() {
+        Library(app).use { db ->
+            val source = device()
+            val options =
+                Options(
+                    llm = "test-key-deepseek",
+                    moss = "test-key-moss",
+                    textApi = TextApi.OPENAI,
+                    openAi =
+                        ChatEndpoint(
+                            ApiAccess("https://chat.example/v1", "test-key-openai"),
+                            "chat",
+                        ),
+                    anthropic =
+                        ChatEndpoint(
+                            ApiAccess(
+                                "https://messages.example",
+                                "test-key-anthropic",
+                                "x-api-key",
+                            ),
+                            "analysis",
+                        ),
+                    provider = CustomSpeech,
+                    custom =
+                        CustomTts(
+                            ApiAccess(
+                                "https://audio.example/render",
+                                "test-key-custom",
+                                "自定请求头",
+                                "X-Auth",
+                            ),
+                            "voice-model",
+                            "voice-9",
+                            price = "0.51",
+                        ),
+                )
+            val reader =
+                EngineConfig(
+                    http = true,
+                    url = "https://read.example/tts",
+                    model = "reader",
+                    speed = 1.25f,
+                    auth = "api-key",
+                    metering = EngineMeter.TEXT,
+                    unitPrice = "0.25",
+                )
+            source.vault.save(options)
+            source.engine.save(reader, "test-key-reader", options.secrets)
+            val prefs = app.getSharedPreferences("options", 0)
+            val enginePrefs = app.getSharedPreferences("speech-engine", 0)
+            val oldCiphertext = prefs.getString("moss", "")
+            val copy = db.backup(ArchiveSpec(true, false, false), source)
+            val header = LocalArchive.inspect(copy.inputStream())
+            assertTrue(header.spec.keys)
+            val entries = copy.entries()
+            assertTrue("services.json" in entries)
+            for ((name, bytes) in entries) if (name != "services.json")
+                assertFalse(bytes.decodeToString().contains("test-key-"))
+            prefs.edit().clear().commit()
+            enginePrefs.edit().clear().commit()
+            val target = device()
+            LocalArchive.restore(app, db, copy.inputStream(), header, target)
+            assertEquals(options, target.vault.read())
+            assertEquals(reader, target.engine.load())
+            assertEquals("test-key-reader", target.engine.token(reader))
+            assertFalse(target.engine.hasKey(reader.copy(url = "https://other.example/tts")))
+            assertFalse(target.engine.hasKey(reader.copy(auth = "Bearer")))
+            assertNotEquals(oldCiphertext, prefs.getString("moss", ""))
+            assertFalse(prefs.all.toString().contains("test-key-"))
+            assertFalse(enginePrefs.all.toString().contains("test-key-"))
+            assertTrue(runCatching { source.vault.read() }.isFailure)
+            assertTrue(runCatching { source.engine.token(reader) }.isFailure)
+        }
+    }
+
+    @Test
+    fun missingServicesAndOlderBackupsKeepLocalKeysAndEndpoints() {
+        Library(app).use { db ->
+            val phone = device()
+            val cfg = EngineConfig(http = false, url = "https://reader.example/say")
+            phone.engine.save(cfg, "reader-saved-key", emptyList())
+            phone.vault.save(Options(llm = "saved-deepseek-key"))
+            val portable = db.backup(ArchiveSpec(), phone)
+            val local =
+                Options(
+                    moss = "local-moss-key",
+                    llm = "local-chat-key",
+                    openAi =
+                        ChatEndpoint(ApiAccess("https://new.example", "local-open-key"), "new"),
+                )
+            val book = db.backup(ArchiveSpec(false, true, false), phone)
+            val disabled = db.backup(ArchiveSpec(keys = false), phone)
+            val legacy = disabled.entries().toMutableMap()
+            legacy["manifest.json"] =
+                JSONObject(legacy.getValue("manifest.json").decodeToString())
+                    .apply { remove("keys") }
+                    .toString()
+                    .toByteArray()
+            phone.engine.save(cfg, "", emptyList())
+            phone.vault.save(local)
+            for (empty in listOf(book, disabled, legacy.pack())) {
+                assertFalse(LocalArchive.inspect(empty.inputStream()).spec.keys)
+                assertFalse("services.json" in empty.entries())
+                LocalArchive.restore(app, db, empty.inputStream(), services = phone)
+                assertEquals(local.llm, phone.vault.read().llm)
+                assertEquals(local.moss, phone.vault.read().moss)
+                assertEquals(local.openAi, phone.vault.read().openAi)
+                assertFalse(phone.engine.hasKey(cfg))
+            }
+            LocalArchive.restore(app, db, portable.inputStream(), services = phone)
+            assertEquals("saved-deepseek-key", phone.vault.read().llm)
+            assertEquals(local.moss, phone.vault.read().moss)
+            assertEquals(local.openAi, phone.vault.read().openAi)
+            assertFalse(phone.engine.load().http)
+            assertEquals("reader-saved-key", phone.engine.token(cfg.copy(http = true)))
+        }
+    }
+
+    @Test
+    fun incompleteOrMalformedCredentialsDoNotChangeLibraryOrLocalSecrets() {
+        Library(app).use { db ->
+            val phone = device()
+            phone.vault.save(Options(moss = "incoming-moss-key"))
+            val copy = db.backup(services = phone)
+            val entries = copy.entries()
+            val manifest = JSONObject(entries.getValue("manifest.json").decodeToString())
+            val before = db.add(Importer.text("本机书籍", "冬日暖阳。"))
+            val local = Options(moss = "original-moss-key")
+            phone.vault.save(local)
+            val bad = entries.toMutableMap()
+            bad["services.json"] =
+                """{"moss":"incoming-moss-key","openAi":{"url":"https://other.example"}}"""
+                    .toByteArray()
+            val hidden = entries.toMutableMap()
+            hidden["manifest.json"] = manifest.put("keys", false).toString().toByteArray()
+            for (data in
+                listOf(entries - "complete.json", entries - "services.json", bad, hidden)) {
+                assertTrue(
+                    runCatching {
+                        LocalArchive.restore(
+                            app,
+                            db,
+                            data.pack().inputStream(),
+                            services = phone,
+                        )
+                    }
+                        .isFailure
+                )
+                assertEquals(before, db.books().single().id)
+                assertEquals(local, phone.vault.read())
+            }
+        }
+    }
+
+    @Test
+    fun interruptedRestoreRollsBackBothCredentialStoresWithoutPlaintextInJournal() {
+        Library(app).use { db ->
+            val phone = device()
+            val original = Options(moss = "before-moss-key")
+            val reader = EngineConfig(http = true, url = "https://read.example/say", speed = 1.5f)
+            phone.vault.save(original)
+            phone.engine.save(reader, "before-reader-key", emptyList())
+            val spec = ArchiveSpec(true, false, false)
+            val header = ArchiveHeader(spec, Library.VERSION, 0, false, false)
+            val state =
+                JSONObject()
+                    .put("token", "not-committed")
+                    .put("header", header.encode())
+                    .put("before", JSONObject().apply { spec.paths.forEach { put(it, false) } })
+                    .put("prefs", ArchiveSettings.collect(app, spec, journal = true))
+            assertFalse(state.toString().contains("before-moss-key"))
+            assertFalse(state.toString().contains("before-reader-key"))
+            val stage = File(app.filesDir, "archive-stage")
+            assertTrue(stage.mkdir())
+            File(stage, "restore.json").writeText(state.toString())
+            phone.vault.save(Options(llm = "after-chat-key"))
+            phone.engine.save(reader.copy(speed = 1f), "after-reader-key", emptyList())
+            LocalArchive.recover(app, db)
+            assertEquals(original, phone.vault.read())
+            assertEquals(reader, phone.engine.load())
+            assertEquals("before-reader-key", phone.engine.token(reader))
+            assertFalse(stage.exists())
+        }
+    }
+
     @Test
     fun translationRoundTripKeepsOriginalAndRecordedMode() {
         Library(app).use { db ->
@@ -106,7 +322,7 @@ class ArchiveTest {
     }
 
     @Test
-    fun fullRoundTripAndNoCredentials() {
+    fun fullRoundTripWithCredentialsDisabled() {
         Library(app).use { db ->
             val ch = db.prepare()
             val prefs = app.getSharedPreferences("options", 0)
@@ -142,7 +358,8 @@ class ArchiveTest {
                 .commit()
             db.saveVoices(listOf(Voice("test", "晴", sample = "https://local.invalid/dummy-voice")))
             db.enqueue(listOf(ch.id), 2)
-            val copy = db.backup()
+            val copy = db.backup(ArchiveSpec(keys = false))
+            assertFalse(LocalArchive.inspect(copy.inputStream()).spec.keys)
             assertEquals(1, LocalArchive.inspect(copy.inputStream()).books)
             for (entry in copy.entries().values) assertFalse(
                 entry.decodeToString().contains("dummy-")

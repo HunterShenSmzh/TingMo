@@ -112,6 +112,7 @@ internal suspend fun Library.revoicePlan(book: Long, role: String, cfg: Options)
     var count = 0
     var characters = 0L
     var estimate = 0.0
+    val cache = EstimatedCache(this)
     val fingerprint = java.security.MessageDigest.getInstance("SHA-256")
     fun include(s: String) {
         fingerprint.update(s.toByteArray())
@@ -131,6 +132,7 @@ internal suspend fun Library.revoicePlan(book: Long, role: String, cfg: Options)
         for (take in Takes.plan(lines, mapOf(role to voice), cfg)) {
             val req = take.request
             include(req.cacheKey)
+            if (cache.hit(take)) continue
             characters += req.characters
             estimate +=
                 cfg.speechCharge(

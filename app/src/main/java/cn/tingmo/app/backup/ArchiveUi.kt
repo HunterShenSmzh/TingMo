@@ -66,6 +66,7 @@ private fun ArchiveTask.Status(label: String) {
 @Composable
 fun ArchivePanel(vm: Reader) {
     var settings by rememberSaveable { mutableStateOf(true) }
+    var keys by rememberSaveable { mutableStateOf(true) }
     var library by rememberSaveable { mutableStateOf(true) }
     var audio by rememberSaveable { mutableStateOf(false) }
     var source by rememberSaveable { mutableStateOf("") }
@@ -84,11 +85,19 @@ fun ArchivePanel(vm: Reader) {
                 else
                     vm.run("创建本地备份") {
                         task.start()
-                        val spec = ArchiveSpec(settings, library, library && audio)
+                        val spec =
+                            ArchiveSpec(settings, library, library && audio, settings && keys)
                         val secrets = vm.apiSecrets
                         vm.io {
                             resolver.openOutputStream(uri, "wt")?.use { out ->
-                                LocalArchive.write(vm.app, vm.db, spec, out, secrets, task::update)
+                                LocalArchive.write(
+                                    vm.app,
+                                    vm.db,
+                                    spec,
+                                    out,
+                                    secrets,
+                                    report = task::update,
+                                )
                             } ?: error("无法写入备份文件")
                         }
                         vm.say("已保存本地备份")
@@ -117,7 +126,9 @@ fun ArchivePanel(vm: Reader) {
                 append(if (h.spec.audio) "现有音频会被备份中的音频替换。" else "此备份不含音频。恢复会清空本机所有书籍的音频，之后需要重新合成。")
             }
             if (h.spec.settings) append("\n阅读、播放、语音和模型设置会被替换。")
-            append("\n\n将停止播放。本机 API Key 保留，私有音色仍需原账号权限。请先备份当前数据，仅恢复本人信任的文件。")
+            if (h.spec.keys) append("\n备份中的 API 密钥和对应接口将覆盖本机同项，其他服务保留。")
+            else append("\n此备份不含密钥，本机密钥保留。")
+            append("\n\n将停止播放。请先备份当前数据，仅恢复本人信任的文件。")
         }
         Confirm("确认覆盖本机数据？", details, "确认恢复", { preview = "" }) {
             preview = ""
@@ -129,7 +140,7 @@ fun ArchivePanel(vm: Reader) {
                     vm.speech.stop()
                     vm.io {
                         resolver.openInputStream(Uri.parse(source))?.use { stream ->
-                            LocalArchive.restore(vm.app, vm.db, stream, h, task::update)
+                            LocalArchive.restore(vm.app, vm.db, stream, h, report = task::update)
                         } ?: error("无法打开备份文件")
                     }
                     vm.preferences = ReadingSettings(vm.app)
@@ -148,7 +159,9 @@ fun ArchivePanel(vm: Reader) {
         Toggle("书架、正文、插图和听读数据", library) { library = it }
         if (library) Toggle("包含已合成的音频", audio) { audio = it }
         Toggle("阅读样式、字体、背景和应用设置", settings) { settings = it }
-        Hint("保存为未加密 ZIP。仅包含已保存的设置，不含 API Key、云端试听链接或文件夹权限。请妥善保管。")
+        if (settings) Toggle("包含已保存的 API 密钥和对应接口", keys) { keys = it }
+        if (settings && keys) Hint("换机恢复后无需重填。ZIP 内的密钥为明文，请勿分享。", tint = colors.error)
+        else Hint("保存为未加密 ZIP，不含 API 密钥。请妥善保管。")
         if (vm.options != vm.draft) Hint("当前还有未保存的设置，请先保存或撤销。")
         if (active != null) Hint("请等制作任务结束后再备份或恢复。")
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {

@@ -49,6 +49,126 @@ class BookToolsUiTest {
     }
 
     @Test
+    fun backupIncludesKeysByDefaultAndAllowsBookOnlyExports() {
+        waitFor("导入第一本书")
+        val db = ViewModelProvider(ui.activity)[Reader::class.java].db
+        try {
+            ui.onNodeWithText("设置").performClick()
+            waitFor("本机")
+            ui.onNodeWithText("本机").performClick()
+            val label = "包含已保存的 API 密钥和对应接口"
+            ui.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("创建备份"))
+            ui.onNodeWithText(label).assertIsOn()
+            ui.onNodeWithText("ZIP 内的密钥为明文", substring = true).assertExists()
+            capture("24")
+            ui.onNodeWithText(label).performScrollTo().performClick().assertIsOff()
+            ui.onNodeWithText("不含 API 密钥", substring = true).assertExists()
+            ui.onNodeWithText("阅读样式、字体、背景和应用设置").performScrollTo().performClick()
+            ui.onNodeWithText(label).assertDoesNotExist()
+            ui.onNodeWithText("创建备份").assertIsEnabled()
+        } finally {
+            ui.activityRule.scenario.close()
+            db.close()
+        }
+    }
+
+    @Test
+    fun appendAndSwitchBooksWithoutStarting() {
+        waitFor("导入第一本书")
+        val vm = ViewModelProvider(ui.activity)[Reader::class.java]
+        val db = vm.db
+        try {
+            val first = db.add(Importer.text("江南", "第一章\n风起。\n第二章\n雨落。"))
+            val second = db.add(Importer.text("塞北", "雪停了。"))
+            val ids = db.chapters(first).map { it.id }.reversed()
+            db.enqueue(ids, 2)
+            db.pauseAll()
+            val tasks = db.chapters(second)
+            ui.runOnIdle {
+                vm.options = Options(moss = "offline", llm = "offline")
+                vm.go(Screen.Book, second)
+            }
+            waitFor("批量制作")
+            ui.runOnIdle { vm.prepare(tasks) }
+            waitFor("仅追加到待办，不启动")
+            ui.onNodeWithText("仅追加到待办，不启动").performScrollTo().performClick()
+            waitFor("切换待办（2 组）")
+            waitFor("继续制作")
+            ui.onNodeWithText("塞北 · 合成音频 · 1 章").assertExists()
+            ui.onNodeWithText("切换待办（2 组）").performClick()
+            ui.onNodeWithText("江南 · 合成音频 · 2 章").performClick()
+            waitFor("第二章")
+            capture("22")
+            ui.onNodeWithText("继续制作").performScrollTo().performClick()
+            waitFor("生成 2 章音频")
+            Assert.assertEquals(ids, vm.confirm.map { it.id })
+            ui.onNodeWithText("取消").performClick()
+            Assert.assertNull(db.pending())
+            Assert.assertNull(vm.app.active.value)
+            Assert.assertEquals(2, db.jobGroups().size)
+        } finally {
+            ui.activityRule.scenario.close()
+            db.close()
+        }
+    }
+
+    @Test
+    fun cancelBeforeBillingPreservesRecordingAndText() {
+        waitFor("导入第一本书")
+        val vm = ViewModelProvider(ui.activity)[Reader::class.java]
+        val db = vm.db
+        try {
+            val book = db.add(Importer.text("重配", "小雨。"))
+            val ch = db.chapters(book).single()
+            db.append(ch, Page(listOf(Actor(NARRATOR, voice = "v")), listOf(Cue(1, "小雨。"))), 1)
+            val hash = "first".digest()
+            db.file(hash).parentFile!!.mkdirs()
+            db.file(hash).writeBytes(ByteArray(250))
+            db.clip(ch.id, 1, hash, 900, 250)
+            val original = db.lines(ch.id)
+            ui.runOnIdle {
+                vm.options = Options(moss = "offline")
+                vm.go(Screen.Chapter, book, ch.id)
+            }
+            waitFor("小雨。")
+            ui.onNodeWithText("小雨。").performClick()
+            ui.onNodeWithText("手工朗读稿 · 留空读原文").performTextReplacement("阵雨。")
+            ui.onNodeWithText("保存并配音").performClick()
+            waitFor("生成本句音频")
+            ui.onNodeWithText("预计合成 1 句 · 3 字符", substring = true).assertExists()
+            ui.onNodeWithText("取消").performClick()
+            Assert.assertEquals(original, db.lines(ch.id))
+            Assert.assertTrue(db.file(hash).exists())
+            Assert.assertNull(db.pending())
+            val next = "second".digest()
+            db.file(next).writeBytes(ByteArray(180))
+            val cue = original.single()
+            db.commitClips(
+                ch.id,
+                listOf(Library.Saved(1, next, 1300, 180)),
+                revision = CueRevision(cue, cue.copy(speech = "小阵雨。")),
+            )
+            waitFor("00:01")
+            Assert.assertEquals(next, vm.data.lines.single().clip)
+            ui.onNodeWithText("小雨。").performClick()
+            waitFor("试听上版")
+            ui.onNodeWithText("试听当前").assertExists()
+            capture("23")
+            ui.onNodeWithText("恢复上版").performScrollTo().performClick()
+            ui.onNodeWithText("恢复").performClick()
+            waitFor("00:00")
+            ui.waitUntil(7000) { ui.onAllNodesWithText("恢复上版").fetchSemanticsNodes().isEmpty() }
+            Assert.assertEquals(original, db.lines(ch.id))
+            Assert.assertEquals(original, vm.data.lines)
+            Assert.assertTrue(db.file(hash).exists())
+            Assert.assertFalse(db.file(next).exists())
+        } finally {
+            ui.activityRule.scenario.close()
+            db.close()
+        }
+    }
+
+    @Test
     fun pasteSourceWithoutNetworkAndChooseLanguageForOneBook() {
         waitFor("导入第一本书")
         val vm = ViewModelProvider(ui.activity)[Reader::class.java]

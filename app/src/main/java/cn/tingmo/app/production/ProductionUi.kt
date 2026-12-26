@@ -124,29 +124,71 @@ internal fun ProductionPanel(vm: Reader) {
 internal fun JobsDialog(vm: Reader) {
     val revision by vm.db.changes.collectAsState()
     val progress by vm.app.active.collectAsState()
-    val snapshot by
-        produceState<Pair<Waiting, List<Chapter>>?>(null, revision) {
-            value = vm.io {
-                val waiting = vm.db.jobs()
-                val first = waiting.ids.firstOrNull()?.let { vm.db.chapter(it) }
-                val all = first?.let { vm.db.chapters(it.book).associateBy(Chapter::id) }.orEmpty()
-                waiting to waiting.ids.mapNotNull { all[it] }
-            }
+    val groups by
+        produceState<List<Waiting>?>(null, revision) {
+            value = vm.io { vm.db.jobGroups() }
         }
+    var chosen by remember { mutableStateOf<Waiting?>(null) }
+    val queues = groups.orEmpty()
+    val wait =
+        queues.firstOrNull { progress?.ch in it.ids && progress?.queueMode == it.mode }
+            ?: queues.firstOrNull {
+                it.book == chosen?.book && it.mode == chosen?.mode && it.cue == chosen?.cue
+            }
+            ?: queues.firstOrNull { it.book == vm.route.book }
+            ?: queues.firstOrNull()
     Modal("制作队列", { vm.showJobs = false }) {
         progress?.let { p ->
             Hint(p.name + " · " + p.label)
             MainButton("暂停并保留进度", Modifier.fillMaxWidth()) { vm.pause() }
         }
-        if (progress?.let { it.revoiceBook > 0 || it.pageFirst > 0 } == true) return@Modal
-        val (wait, items) = snapshot ?: return@Modal
-        if (items.isEmpty()) {
+        if (progress?.let { it.revoiceBook > 0 || it.pageFirst > 0 || it.onlyCue > 0 } == true)
+            return@Modal
+        if (groups == null) return@Modal
+        if (wait == null) {
             Hint("没有待制作章节")
             return@Modal
         }
-        Hint("剩余 ${items.size} 章 · " + (if (wait.mode == 1) "拆分台本" else "合成音频"))
+        fun title(group: Waiting): String {
+            val book = vm.data.books.firstOrNull { it.id == group.book }?.name ?: "书籍"
+            val mode =
+                when {
+                    group.cue > 0 -> "第 ${group.cue} 句"
+                    group.mode == 1 -> "台本与译稿"
+                    else -> "合成音频"
+                }
+            return "$book · $mode · ${group.ids.size} 章"
+        }
+        Heading(title(wait), size = 16)
+        if (queues.size > 1 && progress == null) {
+            var open by remember { mutableStateOf(false) }
+            Box {
+                TextButton({ open = true }) { Text("切换待办（${queues.size} 组）") }
+                DropdownMenu(open, { open = false }) {
+                    queues.forEach { group ->
+                        DropdownMenuItem(
+                            { Text(title(group)) },
+                            {
+                                chosen = group
+                                open = false
+                            },
+                        )
+                    }
+                }
+            }
+        }
+        val items by
+            key(wait) {
+                produceState<List<Chapter>?>(null, revision) {
+                    value = vm.io {
+                        val all = vm.db.chapters(wait.book).associateBy(Chapter::id)
+                        wait.ids.mapNotNull { all[it] }
+                    }
+                }
+            }
+        val ordered = items ?: return@Modal
         if (progress == null) {
-            val failed = items.firstOrNull {
+            val failed = ordered.firstOrNull {
                 it.error.isNotBlank() && !it.error.startsWith("队列暂停") && it.error != "用户暂停"
             }
             if (failed != null) {
@@ -156,15 +198,15 @@ internal fun JobsDialog(vm: Reader) {
             }
         }
         fun change(ids: List<Long>) {
-            vm.run("更新队列") { vm.io { vm.db.reorderJobs(ids) } }
+            vm.run("更新队列") { vm.io { vm.db.reorderJobs(ids, wait) } }
         }
-        OrderList(items, progress == null, ::change)
+        OrderList(ordered, progress == null, ::change)
         if (progress == null) {
             MainButton("继续制作", Modifier.fillMaxWidth(), !vm.working) {
                 vm.showJobs = false
-                vm.prepare(items, wait.mode, only = wait.cue, expand = false)
+                vm.prepare(ordered, wait.mode, only = wait.cue, expand = false)
             }
-            TextButton({ change(emptyList()) }, enabled = !vm.working) { Text("清空待办，保留已完成内容") }
+            TextButton({ change(emptyList()) }, enabled = !vm.working) { Text("清空本组待办，保留已完成内容") }
         } else Hint("暂停后可调整顺序或移出章节。")
     }
 }

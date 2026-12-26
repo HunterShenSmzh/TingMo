@@ -91,6 +91,7 @@ class VoiceCastingTest {
         )
         val mark = body("/chat/completions")
         assertTrue(mark.toString().contains("第六项"))
+        db.finish(first.id)
         db.enqueue(listOf(first.id, second.id), 2)
         model("""{"voices":[[1,"$warm"]]}""")
         saved("private-1")

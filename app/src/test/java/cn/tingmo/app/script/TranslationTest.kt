@@ -82,6 +82,65 @@ class TranslationTest {
     }
 
     @Test
+    fun savedRevisionSnapshotsDubAndReadingsBeforeInvalidation() {
+        val book = script()
+        val id = db.chapters(book).single().id
+        val language = ListeningLanguage("Chinese", "Japanese")
+        db.setListeningLanguage(book, language)
+        db.startLanguage(db.chapter(id)!!)
+        val line = db.lines(id).last()
+        db.edit(id, line.copy(hints = LineHints(readings = listOf("走" to "zou3"))))
+        db.saveDubs(id, mapOf(line.id to Dub("Japanese", "行こう！", "v1".digest())))
+        val hash = "original".digest()
+        db.file(hash).parentFile!!.mkdirs()
+        db.file(hash).writeBytes(ByteArray(170))
+        db.clip(id, line.id, hash, 1200, 170)
+        val old = db.lines(id).last()
+        db.edit(id, old.copy(speech = "走吧。", role = NARRATOR, hints = LineHints()))
+        db.recover()
+        assertNull(db.lines(id).last().dub)
+        assertEquals(old, db.previousRecording(id, line.id))
+        db.restoreRecording(id, old)
+        assertEquals(old, db.lines(id).last())
+        assertNull(db.previousRecording(id, line.id))
+        assertEquals(170L, db.audioBytes(book))
+    }
+
+    @Test
+    fun editedRoleDefersTranslationUntilAudioIsValid() = runBlocking {
+        val book = script()
+        db.setListeningLanguage(book, ListeningLanguage("Chinese", "Japanese"))
+        val ch = db.chapters(book).single()
+        reply("""{"lines":[[1,"下雨了。"],[2,"行こう！"]]}""")
+        wav()
+        wav()
+        studio.produce(ch, cfg) {}
+        val original = db.lines(ch.id)
+        val first = original.first()
+        val edit = CueRevision(first, first.copy(role = "小雨", dub = null))
+        val plan = db.estimateSpeech(listOf(db.chapter(ch.id)!!), cfg, only = 1, revision = edit)
+        assertTrue(plan.unpriced)
+        assertTrue(plan.translating)
+        val translated = """{"lines":[[1,"雨だ。"]]}"""
+        reply(translated)
+        server.enqueue(MockResponse().setResponseCode(402))
+        suspend fun update() =
+            studio.produce(db.chapter(ch.id)!!, cfg, only = 1, revision = edit) {}
+        assertTrue(runCatching { update() }.isFailure)
+        assertEquals(original, db.lines(ch.id))
+        assertTrue(db.hasClip(first))
+        reply(translated)
+        wav()
+        update()
+        val replaced = db.lines(ch.id).first()
+        assertEquals("小雨", replaced.role)
+        assertEquals("雨だ。", replaced.transcript)
+        assertEquals("Japanese", replaced.dub?.target)
+        db.restoreRecording(ch.id, first)
+        assertEquals(original, db.lines(ch.id))
+    }
+
+    @Test
     fun bilingualDraftKeepsSourceAndReusesTranslatedWordsForAudioAndRevoice() = runBlocking {
         val book = script()
         val id = db.chapters(book).single().id
@@ -102,6 +161,14 @@ class TranslationTest {
         assertEquals(listOf("下雨了。", "行こう！"), drafts.map { it.transcript })
         assertEquals(11, drafts.last().start)
         assertTrue(drafts.all { it.clip.isEmpty() && it.speech.isEmpty() })
+        val quote =
+            db.estimateSpeech(
+                listOf(db.chapter(id)!!),
+                cfg.copy(custom = cfg.custom.copy(price = "2.5")),
+            )
+        assertEquals("下雨了。行こう！".characters().toLong(), quote.characters)
+        assertFalse(quote.translating)
+        assertEquals(quote.characters * 2.5 / 10000, quote.price, 1e-9)
         wav()
         wav()
         studio.produce(db.chapter(id)!!, cfg.copy(llm = "")) {}

@@ -13,6 +13,8 @@ data class Progress(
     val total: Int = 0,
     val revoiceBook: Long = 0,
     val pageFirst: Int = 0,
+    val queueMode: Int = 0,
+    val onlyCue: Int = 0,
 ) {
     val label
         get() = if (total == 0) step else "$step · $done/$total"
@@ -93,6 +95,7 @@ class Studio(
         cfg: Options,
         only: Int = 0,
         fromCue: Int = 0,
+        revision: CueRevision? = null,
         report: (Progress) -> Unit,
     ) {
         if (ch.queue != 1) cfg.checkLanguage(ch.listeningLanguage)
@@ -102,6 +105,15 @@ class Studio(
                 (cfg.singleVoice.isNotBlank() || db.soloInfo(ch.id)?.second == true)
         )
             error("旁白和对白分语种需要多角色台本，请切换多角色模式，已有单音色台本请先重置")
+        if (revision != null) {
+            check(
+                only == revision.before.id &&
+                    ch.queue != 1 &&
+                    db.lines(ch.id).singleOrNull { it.id == only } == revision.before
+            ) {
+                "台本已变化，请重新确认"
+            }
+        }
         db.startLanguage(ch)
         val lines = db.lines(ch.id).toMutableList()
         val complete = ch.total > 0 && lines.size == ch.total
@@ -120,9 +132,30 @@ class Studio(
             report(Progress(ch.id, ch.title, label, n, units.size))
         ChapterMarking(db, api, ch, cfg, rules, units, lines, ::reportStep).finish(complete)
         if (ch.queue == 1 && !ch.listeningLanguage.enabled) return
+        val retake =
+            if (only == 0) null
+            else {
+                val original = lines.single { it.id == only }
+                val next = revision?.after ?: original
+                val target = ch.listeningLanguage.target(next.role)
+                CueRevision(
+                    original,
+                    next.copy(
+                        clip = "",
+                        size = 0,
+                        duration = 0,
+                        dub =
+                            original.dub?.takeIf {
+                                it.target == target &&
+                                    original.role == next.role &&
+                                    original.speech == next.speech
+                            },
+                    ),
+                )
+            }
         val selected =
             when {
-                only != 0 -> listOf(lines.single { it.id == only }.copy(clip = "", size = 0))
+                retake != null -> listOf(retake.after)
                 fromCue > 0 -> lines.drop(fromCue - 1)
                 else -> lines
             }
@@ -131,7 +164,7 @@ class Studio(
             Translation.prepare(db, api, ch, cfg, lines, reads, rules) { reportStep(it, 0) }
             return
         }
-        if (silent.isNotEmpty()) audio.silence(ch, silent)
+        if (silent.isNotEmpty()) audio.silence(ch, silent, retake)
         if (reads.isEmpty()) return
         val forCast = reads.map {
             it.copy(
@@ -145,9 +178,7 @@ class Studio(
         val roles =
             when {
                 cfg.singleVoice.isNotBlank() -> {
-                    val voice =
-                        if (cfg.usesCustom) cfg.custom.solo().encode()
-                        else if (cfg.usesHub) cfg.hub.solo().encode() else cfg.singleVoice
+                    val voice = cfg.soloBinding()
                     reads.associate { it.role to Actor(it.role, voice = voice) }
                 }
                 cfg.usesCustom -> customCast(db, api, ch, forCast, cfg) { reportStep(it, ch.ready) }
@@ -156,9 +187,7 @@ class Studio(
             }
         var completed = 0
         // The first page can start playing before the rest of the translated chapter arrives.
-        val chunks =
-            if (ch.listeningLanguage.enabled) reads.chunked(if (fromCue > 0) 8 else 32)
-            else listOf(reads)
+        val chunks = ch.speechChunks(reads, fromCue)
         for (part in chunks) {
             fun progress(label: String, n: Int) {
                 if (fromCue == 0) reportStep(label, completed + n + silent.size)
@@ -175,13 +204,24 @@ class Studio(
                     )
             }
             val spoken =
-                Translation.prepare(db, api, ch, cfg, lines, part, rules) { progress(it, 0) }
+                Translation.prepare(
+                    db,
+                    api,
+                    ch,
+                    cfg,
+                    lines,
+                    part,
+                    rules,
+                    persist = retake == null,
+                ) {
+                    progress(it, 0)
+                }
             audio.run(
                 ch,
                 spoken.map { rules.forSpeech(it) },
                 roles,
                 settings,
-                fresh = only != 0,
+                revision = retake?.copy(after = spoken.single()),
                 report = ::progress,
             )
             completed += part.size

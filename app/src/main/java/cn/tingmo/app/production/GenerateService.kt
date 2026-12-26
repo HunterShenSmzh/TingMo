@@ -69,6 +69,7 @@ class GenerateService : Service() {
                 .apply { acquire(60 * 60 * 1000L) }
         val owner = app
         val redub = intent?.action == "revoice"
+        val only = intent?.getIntExtra("only", 0) ?: 0
         val page = intent?.takeIf { it.action == "page" }?.getLongExtra("ch", 0) ?: 0L
         val first = if (page > 0) intent?.getIntExtra("line", 0) ?: 0 else 0
         // Enter try before a rapid pause can cancel the job, then dispatch IO off main.
@@ -91,7 +92,9 @@ class GenerateService : Service() {
                             settings.copy(streaming = true)
                         else settings
                     fun progress(p: Progress) {
-                        owner.active.value = if (page > 0) p.copy(pageFirst = first) else p
+                        owner.active.value =
+                            if (page > 0) p.copy(pageFirst = first)
+                            else p.copy(queueMode = current?.queue ?: 0, onlyCue = only)
                         val now = SystemClock.elapsedRealtime()
                         if (now - seen > 900 || "秒后重试" in p.label) {
                             seen = now
@@ -122,10 +125,18 @@ class GenerateService : Service() {
                     while (isActive) {
                         val ch = owner.db.pending() ?: break
                         current = ch
+                        val edit =
+                            intent?.getBundleExtra("edit")?.let { args ->
+                                CueRevision.read(
+                                    owner.db.lines(ch.id).single { it.id == only },
+                                    args,
+                                )
+                            }
                         studio.produce(
                             ch,
                             cfg,
-                            intent?.getIntExtra("only", 0) ?: 0,
+                            only,
+                            revision = edit,
                             report = ::progress,
                         )
                         owner.db.finish(ch.id)
@@ -146,7 +157,7 @@ class GenerateService : Service() {
                         owner.db.pauseAll("队列暂停，请处理上一个错误后继续")
                     }
                 } finally {
-                    if (redub) runCatching { owner.db.prune() }
+                    if (redub || only > 0) runCatching { owner.db.prune() }
                     withContext(NonCancellable + Dispatchers.Main) {
                         owner.active.value = null
                         stopForeground(STOP_FOREGROUND_REMOVE)
