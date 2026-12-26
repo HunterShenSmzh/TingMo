@@ -29,10 +29,20 @@ jobs:
         run: echo 'b3a875ddc1f044746e1b1a55f645584505f4a10438c1afea9f15e92a7c42ec13  gradle/wrapper/gradle-wrapper.jar' | sha256sum --check
       - name: Prepare Android SDK
         run: '"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;36.0.0"'
+      - name: Prepare Robolectric Android 35 runtime
+        shell: bash
+        run: |
+          # app/build.gradle.kts uses this directory instead of downloading during tests.
+          mkdir -p .local/robolectric
+          cd .local/robolectric
+          version=15-robolectric-12650502-i7
+          jar="android-all-instrumented-$version.jar"
+          artifact="org/robolectric/android-all-instrumented/$version/$jar"
+          curl -fsSL --retry 2 --max-time 120 "https://repo.maven.apache.org/maven2/$artifact" -o "$jar" ||
+            curl -fsSL --retry 2 --max-time 120 "https://maven-central.storage-download.googleapis.com/maven2/$artifact" -o "$jar"
+          echo "87bdd0341838f5f630e1ff412ab29cb2f06e0f8cb7751f14679d11b4ee6084873001f8f6a8581ae6e139fa7c9a654b632412827430f984ebecc3c2588674f7e7  $jar" | sha512sum --check
       - name: Compile and run focused unit tests
         run: |
-          # Robolectric creates its download lock in the test JVM's project-local user.home.
-          mkdir -p .local
           ./gradlew --no-daemon --max-workers=2 :app:testDebugUnitTest \
             --tests cn.tingmo.app.EngineTest \
             --tests cn.tingmo.app.FirstTest \
