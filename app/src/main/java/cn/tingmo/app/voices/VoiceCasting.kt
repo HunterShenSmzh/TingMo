@@ -21,7 +21,7 @@ class VoiceCasting(private val db: Library, private val api: Cloud, private val 
         val spoken =
             lines
                 .filterNot {
-                    it.clip.isNotEmpty() && it.size > 0 && db.file(it.clip).length() == it.size
+                    db.hasClip(it)
                 }
                 .mapTo(mutableSetOf()) { it.role }
         val missing = cast.filter { it.name in spoken && it.voice.isBlank() }.sortedWith(voiceOrder)
@@ -116,7 +116,7 @@ class VoiceCasting(private val db: Library, private val api: Cloud, private val 
                         report("同步公用音色")
                         cfg.provider.voices(api, cfg).also { db.saveVoices(it) }
                     }
-            cast = Casting.assign(db.cast(ch.book), pool, public)
+            cast = Casting.assign(db.cast(ch.book), pool, public, db.seriesVoiceIds(ch.book))
             db.actors(ch.book, cast.filter { it.name in public })
         }
         return cast.associateBy { it.name }

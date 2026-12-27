@@ -866,6 +866,18 @@ class DesignReviewTest {
         val versionLabel = "听墨  ${BuildConfig.VERSION_NAME}"
         ui.onNode(hasScrollToIndexAction()).performScrollToNode(hasText(versionLabel))
         ui.onNodeWithText(versionLabel).assertIsDisplayed()
+        ui.onNodeWithText("GitHub 仓库").performScrollTo().assertIsDisplayed()
+        capture("device-links-night")
+        val app = org.robolectric.Shadows.shadowOf(vm.app as android.app.Application)
+        for ((label, expected) in listOf(
+            "软件更新" to "https://github.com/HunterShenSmzh/TingMo/releases/latest",
+            "GitHub 仓库" to "https://github.com/HunterShenSmzh/TingMo",
+        )) {
+            ui.onNodeWithText(label).performScrollTo().assertIsDisplayed().performClick()
+            val intent = checkNotNull(app.nextStartedActivity) { label }
+            Assert.assertEquals(android.content.Intent.ACTION_VIEW, intent.action)
+            Assert.assertEquals(expected, intent.dataString)
+        }
         ui.runOnIdle { vm.go(Screen.Home) }
         ui.waitForIdle()
     }

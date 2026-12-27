@@ -23,12 +23,21 @@ internal fun EngineChapter(vm: Reader, ch: Chapter, primary: Boolean = ch.ready 
         }
 }
 
+internal fun List<Chapter>.firstNarration(reading: Long): Chapter? =
+    firstOrNull { it.id == reading && it.chars > 0 } ?: firstOrNull { it.chars > 0 }
+
 @Composable
-internal fun chapterNarration(vm: Reader, ch: Chapter): () -> Unit {
+internal fun chapterNarration(vm: Reader, ch: Chapter, fromBook: Book? = null): () -> Unit {
     var text by remember(ch.id) { mutableStateOf<Filtered?>(null) }
     var continuous by remember(ch.id) { mutableStateOf(false) }
-    if (continuous) ContinuousDialog(vm, ch.book, { text = null; vm.autoListen(ch) }) {
-        continuous = false
+    if (continuous) {
+        ContinuousDialog(vm, ch.book, { skip ->
+            text = null
+            val first = if (fromBook == null) ch
+                else vm.data.chapters.automaticScope(skip).firstNarration(fromBook.reading)
+            if (first != null) vm.autoListen(first)
+            else vm.say("本书没有可自动收听的章节，可在目录中手动选章。")
+        }) { continuous = false }
     } else text?.let {
         EngineDialog(vm, it, ch.id, ch.title, continuous = { continuous = true }) { text = null }
     }
@@ -65,6 +74,7 @@ internal fun ProductionPanel(vm: Reader) {
         MainButton("制作模式、费用和预制", Modifier.fillMaxWidth()) { setup = true }
         OutlinedButton({ engine = true }, Modifier.fillMaxWidth()) { Text("系统朗读与 HTTP 引擎") }
         TextButton({ vm.showJobs = true }) { Text("管理制作队列") }
+        ProductionGuide(vm)
     }
     if (engine) EngineSettings(vm) { engine = false }
     if (setup)
@@ -167,6 +177,7 @@ internal fun JobsDialog(vm: Reader) {
             Hint(p.name + " · " + p.label)
             MainButton("暂停并保留进度", Modifier.fillMaxWidth()) { vm.pause() }
         }
+        ProductionGuide(vm)
         if (progress?.let { it.revoiceBook > 0 || it.pageFirst > 0 || it.onlyCue > 0 } == true)
             return@Modal
         if (groups == null) return@Modal

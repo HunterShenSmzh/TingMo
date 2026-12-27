@@ -80,6 +80,7 @@ internal object ExtraFormats {
         selected: Set<Int>? = null,
         cancel: () -> Boolean = { false },
         fail: ((String, Exception) -> Unit)? = null,
+        includeParent: Boolean = false,
         consume: (File, String) -> Unit,
     ): Boolean {
         if (name.ext() != "zip") return false
@@ -108,7 +109,8 @@ internal object ExtraFormats {
                         }
                     }
                     require(bytes == entry.size && entry.crc == crc.value) { "压缩包内文件校验失败" }
-                    consume(temp, entry.name.replace('\\', '/').substringAfterLast('/'))
+                    val path = entry.name.replace('\\', '/')
+                    consume(temp, if (includeParent) path else path.substringAfterLast('/'))
                 } catch (e: java.util.concurrent.CancellationException) {
                     throw e
                 } catch (e: Exception) {

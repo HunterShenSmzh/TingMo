@@ -217,6 +217,7 @@ internal fun Library.storeSourceEntry(
                         "chars" to part.body.length,
                     ),
                 )
+            classifyChapter(this, ch, part.copy(name = title))
             insertOrThrow("source_entries", null, contentValuesOf("ch" to ch, "link" to entry.url))
         }
         book

@@ -144,6 +144,6 @@ object SpeechStream {
                     if ("error" in type || "failed" in type) throw IOException("MOSS 流式合成失败，可继续合成")
             }
         }
-        throw IOException("流式音频中断，已保留完整句，请继续合成")
+        throw java.io.EOFException("流式音频中断，已保留完整句，请继续合成")
     }
 }

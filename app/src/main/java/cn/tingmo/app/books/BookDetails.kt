@@ -67,15 +67,16 @@ fun BookScreen(vm: Reader) {
     var edit by rememberSaveable { mutableStateOf(false) }
     var groups by remember { mutableStateOf(false) }
     var manage by remember { mutableStateOf(false) }
-    var del by remember { mutableIntStateOf(0) }
+    var remove by remember { mutableStateOf(false) }
     var query by rememberSaveable { mutableStateOf("") }
     var searching by rememberSaveable(b.id) { mutableStateOf(false) }
     var only by rememberSaveable { mutableIntStateOf(0) }
     val scope = rememberCoroutineScope()
     val list = rememberLazyListState()
+    val automatic = chapters.automaticScope(vm.data.skipExtras)
     val resume =
-        chapters.firstOrNull { it.id == b.chapter && it.ready > 0 }
-            ?: chapters.firstOrNull { it.done }
+        chapters.firstOrNull { it.id == b.chapter }
+            ?: automatic.firstOrNull { it.done }
     val shown = chapters.filter {
         (query.isBlank() || it.title.contains(query, true) || query == it.no.toString()) &&
             when (only) {
@@ -85,11 +86,9 @@ fun BookScreen(vm: Reader) {
                 else -> true
             }
     }
-    val spoken =
-        chapters.firstOrNull { it.id == b.reading && it.chars > 0 }
-            ?: chapters.firstOrNull { it.chars > 0 }
-    val narrate = spoken?.let { chapterNarration(vm, it) }
-    val reading = spoken?.takeIf { it.id == b.reading }
+    val reading = chapters.firstOrNull { it.id == b.reading && it.chars > 0 }
+    val spoken = automatic.firstNarration(b.reading)
+    val narrate = spoken?.let { chapterNarration(vm, it, b) }
     var playlist by remember { mutableStateOf(false) }
     if (playlist) PlayQueue(vm, b.id) { playlist = false }
     var queues by remember { mutableStateOf(false) }
@@ -139,19 +138,9 @@ fun BookScreen(vm: Reader) {
             close = { manage = false },
             editBook = { edit = true },
             editGroups = { groups = true },
-            requestRemoval = { del = it },
+            requestRemoval = { remove = true },
         )
-    if (del == 2) RemoveBooksDialog(vm, listOf(b), { del = 0 }) { vm.go(Screen.Home) }
-    if (del == 1)
-        Confirm(
-            "清空音频？",
-            "保留原文、台本和角色。再次生成可能产生费用。",
-            "确认",
-            { del = 0 },
-        ) {
-            vm.change(b.id, { vm.db.clear(b.id) })
-            del = 0
-        }
+    if (remove) RemoveBooksDialog(vm, listOf(b), { remove = false }) { vm.go(Screen.Home) }
 
     LazyColumn(
         state = list,
@@ -198,7 +187,11 @@ fun BookScreen(vm: Reader) {
                 }
                 FilledTonalButton(
                     {
-                        if (resume != null) vm.play(resume.id) else narrate?.invoke()
+                        when {
+                            resume == null -> narrate?.invoke()
+                            resume.id == b.chapter -> vm.resumeListening(b)
+                            else -> vm.play(resume.id)
+                        }
                     },
                     Modifier.weight(1f).heightIn(min = 48.dp),
                     shape = RoundedCornerShape(15.dp),
@@ -219,7 +212,7 @@ fun BookScreen(vm: Reader) {
                 }
             }
             Spacer(Modifier.height(10.dp))
-            if (spoken != null) {
+            if (chapters.any { it.chars > 0 }) {
                 Surface(shape = small, color = colors.surface) {
                     FlowRow(
                         Modifier.fillMaxWidth(),

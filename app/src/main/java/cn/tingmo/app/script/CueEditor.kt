@@ -365,7 +365,8 @@ internal fun RecordingVersions(vm: Reader, chapter: Chapter, current: Cue, close
                 true
             }
             p.setOnPreparedListener { if (playing === it) it.start() }
-            p.setDataSource(vm.db.file(cue.clip).path)
+            val source = vm.db.recording(cue.clip)
+            source.file.inputStream().use { p.setDataSource(it.fd, source.start, source.size) }
             p.prepareAsync()
         } catch (_: Exception) {
             stop()

@@ -1,6 +1,9 @@
 package cn.tingmo.app
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Segment
+import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -110,9 +113,9 @@ internal fun ExtraShelfActions(vm: Reader) {
 @Composable
 internal fun BookTools(vm: Reader, book: Book) {
     var opened by remember { mutableStateOf("") }
-    TextButton({ opened = "rules" }) { Text("本书与全局净化规则") }
+    BookOption("本书与全局净化规则", Icons.Rounded.AutoFixHigh) { opened = "rules" }
     if (book.format.startsWith("TXT") || book.format.startsWith("粘贴"))
-        TextButton({ opened = "chapters" }) { Text("重新分章与编码纠正") }
+        BookOption("重新分章与编码纠正", Icons.AutoMirrored.Rounded.Segment) { opened = "chapters" }
     if (opened == "rules") RuleList(vm, book.id) { opened = "" }
     if (opened == "chapters") Rechapter(vm, book) { opened = "" }
 }
@@ -133,16 +136,18 @@ private fun Rechapter(vm: Reader, book: Book, close: () -> Unit) {
                     val tmp = File.createTempFile("refine", ".txt", vm.app.cacheDir)
                     try {
                         val m = vm.db.refine(book, tmp, encodings[enc], p)
-                        if (save)
-                            vm.db.add(m, if (tmp.length() > 0) tmp.readBytes() else null) to ""
-                        else
-                            0L to
-                                ("共 ${m.parts.size} 章\n" +
-                                    m.parts.take(6).joinToString("\n") {
-                                        it.name + "  ·  " + it.body.length + " 字"
-                                    } +
-                                    "\n\n" +
-                                    m.parts.first().body.take(140))
+                        if (save) vm.db.add(m) to ""
+                        else {
+                            var count = 0
+                            val titles = mutableListOf<String>()
+                            var start = ""
+                            m.forEachPart {
+                                if (count == 0) start = it.body.take(140)
+                                if (count < 6) titles.add("${it.name}  ·  ${it.body.length} 字")
+                                count++
+                            }
+                            0L to ("共 $count 章\n" + titles.joinToString("\n") + "\n\n" + start)
+                        }
                     } finally {
                         tmp.delete()
                     }

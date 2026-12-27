@@ -176,7 +176,9 @@ internal fun Library.saveSeries(value: Series): Long {
                 check(update("series", row, "id=?", arrayOf(value.id.toString())) == 1) { "系列不存在" }
                 // Keep membership rows for retained books, including their local voice overrides.
                 val old = all.single { it.id == value.id }
-                for (book in old.books - books.toSet()) delete(
+                val removed = old.books - books.toSet()
+                rememberDetached(removed)
+                for (book in removed) delete(
                     "series_books",
                     "book=?",
                     arrayOf(book.toString()),
@@ -226,6 +228,7 @@ private fun Library.storeVolumeOrder(original: Series, order: List<Long>, detach
             "系列已变化，请重新排列"
         }
         if (detached != null) {
+            rememberDetached(listOf(detached))
             check(
                 delete(
                     "series_books",
@@ -311,7 +314,10 @@ internal fun Library.moveVolume(move: VolumeMove): Series {
 }
 
 internal fun Library.dissolveSeries(id: Long) {
-    writableDatabase.delete("series", "id=?", arrayOf(id.toString()))
+    writableDatabase.transaction {
+        rememberDetached(allSeries().find { it.id == id }?.books.orEmpty())
+        delete("series", "id=?", arrayOf(id.toString()))
+    }
     changed()
 }
 

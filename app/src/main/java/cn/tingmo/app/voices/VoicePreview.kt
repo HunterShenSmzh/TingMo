@@ -7,7 +7,6 @@ import androidx.media3.datasource.ByteArrayDataSource
 import androidx.media3.datasource.DataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
-import java.io.File
 import kotlinx.coroutines.*
 
 // Never re-design a voice to audition it. Refresh only its signed resources, and ignore
@@ -81,10 +80,11 @@ internal class VoicePreview(private val vm: Reader, private val scope: Coroutine
         }
     }
 
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
     private suspend fun play(
         url: String = "",
         bytes: ByteArray? = null,
-        local: File? = null,
+        local: Recording? = null,
     ): Boolean {
         val data =
             if (url.startsWith("https://")) {
@@ -133,7 +133,10 @@ internal class VoicePreview(private val vm: Reader, private val scope: Coroutine
                             .createMediaSource(MediaItem.fromUri("memory:///voice-sample"))
                     player.setMediaSource(source)
                 }
-                local != null -> player.setMediaItem(MediaItem.fromUri(Uri.fromFile(local)))
+                local != null -> player.setMediaSource(
+                    ProgressiveMediaSource.Factory(DataSource.Factory { RecordingSource(local) })
+                        .createMediaSource(MediaItem.fromUri(Uri.fromFile(local.file)))
+                )
                 url.startsWith("content://") ->
                     player.setMediaItem(MediaItem.fromUri(Uri.parse(url)))
                 else -> return false

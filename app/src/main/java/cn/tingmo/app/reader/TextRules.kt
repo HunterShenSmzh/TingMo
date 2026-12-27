@@ -2,7 +2,12 @@ package cn.tingmo.app
 
 import android.database.sqlite.SQLiteDatabase
 import java.io.File
+import java.io.InputStream
 import java.util.Base64
+import java.util.concurrent.CancellationException
+
+// Each full chunk fits one 64 KiB Base64 field in existing backups.
+internal const val TEXT_CHUNK = 49152
 
 internal fun createTextTables(db: SQLiteDatabase) {
     db.execSQL(
@@ -16,30 +21,44 @@ internal fun createTextTables(db: SQLiteDatabase) {
     )
 }
 
-internal fun storeSource(db: SQLiteDatabase, id: Long, bytes: ByteArray) {
-    require(bytes.size <= 36 * 1024 * 1024)
+internal fun storeSource(
+    db: SQLiteDatabase,
+    id: Long,
+    source: () -> InputStream,
+    cancel: () -> Boolean,
+) {
     if (
         db.rawQuery("SELECT 1 FROM text_sources WHERE book=? LIMIT 1", arrayOf(id.toString())).use {
             it.moveToFirst()
         }
     )
         return
-    db.compileStatement("INSERT INTO text_sources VALUES(?,?,?)").use { st ->
-        val chunk = 49152
-        for (pos in bytes.indices step chunk) {
-            st.bindLong(1, id)
-            st.bindLong(2, (pos / chunk).toLong())
-            st.bindString(
-                3,
-                Base64.getEncoder()
-                    .encodeToString(bytes.copyOfRange(pos, minOf(pos + chunk, bytes.size))),
-            )
-            st.executeInsert()
+    source().use { input ->
+        val buffer = ByteArray(TEXT_CHUNK)
+        val encoder = Base64.getEncoder()
+        var size = 0L
+        db.compileStatement("INSERT INTO text_sources VALUES(?,?,?)").use { st ->
+            while (true) {
+                if (cancel()) throw CancellationException("已停止导入")
+                var n = 0
+                while (n < buffer.size) {
+                    val read = input.read(buffer, n, buffer.size - n)
+                    if (read < 0) break
+                    n += read
+                }
+                if (n == 0) break
+                require(size + n <= MAX_BOOK_BYTES) { "文件超过 64 MB" }
+                st.bindLong(1, id)
+                st.bindLong(2, size / TEXT_CHUNK)
+                st.bindString(3, encoder.encodeToString(if (n == buffer.size) buffer else buffer.copyOf(n)))
+                st.executeInsert()
+                size += n
+            }
         }
     }
 }
 
-internal fun Library.refine(book: Book, temp: File, encoding: String, pattern: String): Manuscript {
+internal fun Library.refine(book: Book, temp: File, encoding: String, pattern: String): BookInput {
     val custom = pattern.takeIf { it.isNotBlank() }?.let { safePattern(it) }
     temp.outputStream().buffered().use { out ->
         readableDatabase
@@ -52,7 +71,7 @@ internal fun Library.refine(book: Book, temp: File, encoding: String, pattern: S
                 while (c.moveToNext()) {
                     val bytes = Base64.getDecoder().decode(c.getString(0))
                     size += bytes.size
-                    require(size <= 36 * 1024 * 1024)
+                    require(size <= MAX_BOOK_BYTES)
                     out.write(bytes)
                 }
             }
@@ -61,15 +80,17 @@ internal fun Library.refine(book: Book, temp: File, encoding: String, pattern: S
         when {
             temp.length() == 0L -> {
                 require(encoding == "自动") { "旧书没有原始文件，请重新选择 TXT 文件以更改编码" }
-                val raw =
-                    chapters(book.id).joinToString("\n") { chapter ->
-                        chapter.title + "\n" + body(chapter.id)
+                temp.bufferedWriter().use { writer ->
+                    for (chapter in chapters(book.id)) {
+                        writer.appendLine(chapter.title)
+                        writer.appendLine(body(chapter.id))
                     }
-                Importer.text(book.name, raw, book.format, custom)
+                }
+                openText(temp, book.name, "UTF-8", custom).copy(format = book.format, source = null)
             }
             book.format.startsWith("粘贴") ->
-                Importer.text(book.name, temp.readText(), book.format, custom)
-            else -> Importer.fromFile(temp, book.name + ".txt", encoding, custom)
+                openText(temp, book.name, "UTF-8", custom).copy(format = book.format)
+            else -> openText(temp, book.name, encoding, custom)
         }
     return result.copy(title = book.name + " · 重排", author = book.author)
 }

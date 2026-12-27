@@ -219,7 +219,7 @@ internal suspend fun hubCast(
     val cast = db.cast(ch.book)
     val needs =
         lines
-            .filter { it.clip.isBlank() || it.size == 0L || db.file(it.clip).length() != it.size }
+            .filterNot { db.hasClip(it) }
             .map { it.role }
             .toSet()
     val model = cfg.hub.model

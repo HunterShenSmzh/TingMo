@@ -91,7 +91,7 @@ object Takes {
 
 internal fun Library.cachedClip(id: Int, hash: String): Library.Saved? {
     val (ms, size) = cached(hash) ?: return null
-    return if (ms > 0 && size > 0 && file(hash).length() == size) Library.Saved(id, hash, ms, size)
+    return if (ms > 0 && size > 0 && recording(hash).size == size) Library.Saved(id, hash, ms, size)
     else null
 }
 
@@ -223,6 +223,9 @@ class AudioQueue(
                                 write(t.cues.first().id, t.hashes.first(), pcm?.wav() ?: data, pcm)
                             )
                         }
+                    } catch (e: NetworkDrop) {
+                        if (!e.uncertain && hold != null) cfg.allowance?.settle(hold, 0.0)
+                        throw e
                     } catch (e: ServiceError) {
                         // A gateway error does not establish whether MOSS charged the call.
                         // Keep the reservation, but only successful audio enters the ledger.

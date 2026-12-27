@@ -5,6 +5,7 @@ import java.io.IOException
 import java.util.Base64
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.MutableStateFlow
 import okhttp3.ResponseBody.Companion.toResponseBody
 import okhttp3.mockwebserver.*
 import okio.Buffer
@@ -870,6 +871,106 @@ class PipelineTest {
         studio.produce(db.chapter(c.id)!!, options.copy(prices = PriceBook.defaults)) {}
         assertEquals(1, server.requestCount)
         assertEquals(.0008, db.bill().high, 1e-12)
+        Unit
+    }
+
+    @Test
+    fun offlineQueueResumesOnlyMissingTakesAndKeepsItsBudget() = runBlocking {
+        val ch = ready(listOf("第一句。", "第二句。", "第三句。"))
+        val online = MutableStateFlow(true)
+        val notices = mutableListOf<String?>()
+        val events = mutableListOf<String>()
+        val paused = CompletableDeferred<Unit>()
+        val network = ProductionNetwork(online, {
+            notices += it
+            if (it != null) paused.complete(Unit)
+        }, events::add)
+        val budget = Allowance(1.0)
+        val studio = Studio(db, cloud, { 710 }, 0, listOf(1L, 1L, 1L))
+        repeat(3) { answer("ID3" + "a".repeat(140)) }
+        val run = launch(network) {
+            db.processQueue { chapter ->
+                studio.produce(chapter, cfg.copy(parallelism = 1, allowance = budget)) {
+                    if (it.step == "已保存音频" && it.done == 1) online.value = false
+                }
+            }
+        }
+        withTimeout(6000) { paused.await() }
+        val first = db.lines(ch.id).first().clip
+        assertTrue(first.isNotBlank())
+        assertEquals(1, server.requestCount)
+        assertNotNull(db.pending())
+        online.value = true
+        withTimeout(6000) { run.join() }
+        assertEquals(first, db.lines(ch.id).first().clip)
+        assertTrue(db.chapter(ch.id)!!.done)
+        assertNull(db.pending())
+        assertEquals(3, server.requestCount)
+        assertEquals(2, notices.size)
+        assertNull(notices.last())
+        assertEquals(db.bill().high, budget.total, 1e-10)
+        Unit
+    }
+
+    @Test
+    fun interruptedStreamRetriesOnceWithoutCommittingPartialPcm() = runBlocking {
+        val ch = ready(listOf("等一下。", "继续。"))
+        val budget = Allowance(1.0)
+        val session = ProductionNetwork(MutableStateFlow(true), {}, {})
+        val studio = Studio(db, cloud, { 0 }, 0, listOf(1L, 1L, 1L))
+        answer(stream(false))
+        answer(stream())
+        withContext(session) {
+            studio.produce(ch, cfg.copy(merge = true, allowance = budget)) {}
+        }
+        assertTrue(db.chapter(ch.id)!!.done)
+        assertEquals(2, server.requestCount)
+        assertEquals(server.takeRequest().body.readUtf8(), server.takeRequest().body.readUtf8())
+        assertEquals(1, db.charges().size)
+        assertTrue(budget.total > db.bill().high)
+        Unit
+    }
+
+    @Test
+    fun secondUncertainSubmissionStopsAndNeverReplaysVoiceCreation() = runBlocking {
+        val ch = ready(listOf("你好。"))
+        val session = ProductionNetwork(MutableStateFlow(true), {}, {})
+        repeat(3) { server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST)) }
+        val studio = Studio(db, cloud, { 0 }, 0, listOf(1L, 1L, 1L))
+        withContext(session) {
+            val fail = runCatching { studio.produce(ch, cfg) {} }.exceptionOrNull()
+            assertTrue(fail is IOException && "可能重复计费" in fail.userMessage())
+            assertEquals(2, server.requestCount)
+            assertEquals(0, db.chapter(ch.id)!!.ready)
+            assertTrue(runCatching { cloud.design("test", "声音", "测试", true) }.isFailure)
+            assertEquals(3, server.requestCount)
+        }
+        Unit
+    }
+
+    @Test
+    fun disconnectedBeforeSendReleasesReservationAndCredentialsNeverRetry() = runBlocking {
+        val ch = ready(listOf("请继续。"))
+        val seen = AtomicInteger()
+        val client = okhttp3.OkHttpClient.Builder().addInterceptor { chain ->
+            if (seen.incrementAndGet() == 1) throw java.net.UnknownHostException()
+            chain.proceed(chain.request())
+        }.build()
+        val api = Cloud(client, moss = server.url("/").toString().trimEnd('/'))
+        val session = ProductionNetwork(MutableStateFlow(true), {}, {})
+        val studio = Studio(db, api, { 600 }, 0, listOf(1L, 1L, 1L))
+        val cost = cfg.speechCharge(4, MODEL).high
+        val budget = Allowance(cost)
+        answer("ID3" + "m".repeat(160))
+        withContext(session) {
+            studio.produce(ch, cfg.copy(allowance = budget)) {}
+            assertEquals(2, seen.get())
+            assertEquals(db.bill().high, budget.total, 1e-10)
+            server.enqueue(MockResponse().setResponseCode(401))
+            val error = runCatching { api.audio(JSONObject(), "test") }.exceptionOrNull()
+            assertEquals(401, (error as ServiceError).code)
+            assertEquals(3, seen.get())
+        }
         Unit
     }
 

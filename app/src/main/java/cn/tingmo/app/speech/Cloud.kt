@@ -41,6 +41,7 @@ class Cloud(
         pipe: ((Response) -> ByteArray)? = null,
         retryRateLimit: Boolean = true,
         onSent: ((Long) -> Unit)? = null,
+        reserveAgain: (() -> Unit)? = null,
     ): ByteArray {
         require(key.isNotBlank()) { "请先在设置中填写 API Key" }
         val builder = Request.Builder().url(url).header("Authorization", "Bearer $key")
@@ -52,7 +53,9 @@ class Cloud(
         multipart?.let { builder.post(it) }
         val request = builder.build()
         val provider = if (url.startsWith(moss)) "MOSS" else "DeepSeek"
-        for (retry in 0..2) {
+        val network = currentCoroutineContext()[ProductionNetwork]
+        suspend fun attempt(): ByteArray {
+            network?.awaitReady()
             try {
                 return suspendCancellableCoroutine { cont ->
                     val attemptAt = System.currentTimeMillis()
@@ -61,9 +64,7 @@ class Cloud(
                     call.enqueue(
                         object : Callback {
                             override fun onFailure(call: Call, e: IOException) {
-                                cont.resumeWithException(
-                                    IOException("$provider 连接失败或超时，请检查网络后续做", e)
-                                )
+                                cont.resumeWithException(NetworkDrop(provider, e))
                             }
 
                             override fun onResponse(call: Call, response: Response) {
@@ -117,19 +118,44 @@ class Cloud(
                                     }
                                     cont.resume(data)
                                 } catch (e: Exception) {
-                                    cont.resumeWithException(e)
+                                    val error =
+                                        when (e) {
+                                            is java.io.EOFException,
+                                            is java.io.InterruptedIOException,
+                                            is java.net.ProtocolException,
+                                            is java.net.SocketException -> NetworkDrop(provider, e as IOException)
+                                            else -> e
+                                        }
+                                    cont.resumeWithException(error)
                                 }
                             }
                         }
                     )
                 }
+            } catch (e: NetworkDrop) {
+                network?.event("$provider · " + if (e.uncertain) "连接中断，提交结果未知" else "未连接到服务")
+                throw e
             } catch (e: ServiceError) {
-                if (!retryRateLimit || retry == 2 || e.code != 429) throw e
-                val wait = if (retry == 0) 3000L else 10000L
-                delay(wait)
+                network?.event("$provider · HTTP ${e.code}")
+                throw e
             }
         }
-        error("请求失败")
+        var rateRetries = 0
+        suspend fun limited(): ByteArray {
+            while (true) {
+                try {
+                    return attempt()
+                } catch (e: ServiceError) {
+                    if (!retryRateLimit || rateRetries == 2 || e.code != 429) throw e
+                    delay(if (rateRetries++ == 0) 3000L else 10000L)
+                }
+            }
+        }
+        // Keep both counters for the entire request, even across mixed HTTP/network errors.
+        // A lost response to voice creation is never replayed.
+        return if (network != null && (reserveAgain != null || request.method == "GET"))
+            network.textOrLookup(reserveAgain, ::limited)
+        else limited()
     }
 
     // A signed asset URL authenticates itself. Never forward API credentials to the CDN.
@@ -330,7 +356,15 @@ class Cloud(
         var sentAt = 0L
         val result =
             JSONObject(
-                String(fetch("$ds/chat/completions", cfg.llm, request, onSent = { sentAt = it }))
+                String(
+                    fetch(
+                        "$ds/chat/completions",
+                        cfg.llm,
+                        request,
+                        onSent = { sentAt = it },
+                        reserveAgain = { cfg.allowance?.reserve(limit) },
+                    )
+                )
             )
         // Bill a response with usage even when its content needs another pass.
         val receipt = billing.receipt(cfg.model, cfg.prices, result, sentAt)

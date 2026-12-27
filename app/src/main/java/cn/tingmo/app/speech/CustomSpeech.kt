@@ -171,7 +171,7 @@ internal suspend fun customCast(
     val cast = db.cast(ch.book)
     val needs =
         lines
-            .filter { it.clip.isBlank() || it.size == 0L || db.file(it.clip).length() != it.size }
+            .filterNot { db.hasClip(it) }
             .map { it.role }
             .toSet()
     val missing = cast.filter { it.name in needs && it.hubBinding(cfg.voiceScope).isBlank() }

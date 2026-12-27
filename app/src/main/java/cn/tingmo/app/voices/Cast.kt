@@ -159,7 +159,9 @@ fun CastScreen(vm: Reader) {
                             vm.change(
                                 book.id,
                                 {
-                                    val assigned = Casting.assign(data.people, data.voices, public)
+                                    val assigned = Casting.assign(
+                                        data.people, data.voices, public, vm.db.seriesVoiceIds(book.id)
+                                    )
                                     vm.db.actors(book.id, assigned.filter { it.name in public })
                                 },
                             )

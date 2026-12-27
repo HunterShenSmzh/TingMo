@@ -48,8 +48,8 @@ class TextRulesTest {
                 tmp.writeBytes(src)
                 val id = db.add(Importer.fromFile(tmp, "分卷.txt", "GB18030"), src)
                 val m = db.refine(db.books().single(), tmp, "GB18030", "[甲乙]卷")
-                assertEquals(listOf("甲卷", "乙卷"), m.parts.map { it.name })
-                val other = db.add(m, tmp.readBytes())
+                assertEquals(listOf("甲卷", "乙卷"), m.materialize().parts.map { it.name })
+                val other = db.add(m)
                 assertNotEquals(id, other)
                 db.saveRule(TextRule(0, "到", "去", ANALYSIS))
                 db.saveRule(TextRule(id, "去", "来", ANALYSIS))
@@ -61,6 +61,39 @@ class TextRulesTest {
             }
         } finally {
             tmp.delete()
+        }
+    }
+
+    @Test
+    fun streamingStoresRawBytesOnceAndRollsBackCancelledWrites() {
+        val file = File.createTempFile("raw", ".txt", context.cacheDir)
+        try {
+            val first = "第三章 雨\n" + "屋檐。".repeat(9000)
+            val raw = first + "\n第三章 雨\n风声。\n第一章 天晴\n回家。"
+            file.writeText(raw, charset("GB18030"))
+            Library(context).use { db ->
+                val input = Importer.open(file, file.name)
+                var chunks = 0
+                assertThrows(java.util.concurrent.CancellationException::class.java) {
+                    db.add(input) { ++chunks == 2 }
+                }
+                assertTrue(db.books().isEmpty())
+                val id = db.add(input)
+                val chapters = db.chapters(id)
+                assertEquals((1..chapters.size).toList(), chapters.map { it.no })
+                assertEquals(listOf("第三章 雨", "第一章 天晴"), chapters.takeLast(2).map { it.title })
+                db.readPosition(id, chapters.last().id, 1)
+                file.writeText(raw)
+                assertEquals(id, db.add(Importer.open(file, "另一个版本.txt")))
+                val book = db.books().single()
+                assertEquals(chapters.last().id, book.reading)
+                val again = db.refine(book, file, "自动", "")
+                assertEquals(raw, file.readText(charset("GB18030")))
+                assertEquals(id, db.add(again))
+                assertEquals(chapters, db.chapters(id))
+            }
+        } finally {
+            file.delete()
         }
     }
 

@@ -15,8 +15,20 @@ class GenerateService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val nm by lazy { getSystemService(NotificationManager::class.java) }
     private var work: Job? = null
-    private var wake: PowerManager.WakeLock? = null
+    private var runtime: ProductionRuntime? = null
     private var seen = 0L
+    private var last = Progress(0, "听墨", "正在准备")
+    private var waiting: String? = null
+
+    private fun publish(force: Boolean = false) {
+        val shown = waiting?.let { last.copy(step = it) } ?: last
+        app.active.value = shown
+        val now = SystemClock.elapsedRealtime()
+        if (force || now - seen > 900 || "秒后重试" in shown.label) {
+            seen = now
+            nm.notify(38, notification(shown))
+        }
+    }
 
     override fun onBind(intent: Intent?) = null
 
@@ -49,6 +61,7 @@ class GenerateService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == "pause") {
+            app.productionLog.record("收到暂停操作")
             work?.cancel()
             if (work == null) stopSelf()
             return START_NOT_STICKY
@@ -63,11 +76,17 @@ class GenerateService : Service() {
             if (Build.VERSION.SDK_INT >= 29) ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC else 0,
         )
         if (work?.isCompleted == false) return START_NOT_STICKY
-        wake =
-            getSystemService(PowerManager::class.java)
-                .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "tingmo:studio")
-                .apply { acquire(60 * 60 * 1000L) }
         val owner = app
+        last = Progress(0, "听墨", "正在准备")
+        waiting = null
+        val log = owner.productionLog
+        val session = ProductionRuntime(this, log) { status ->
+            synchronized(this) {
+                waiting = status
+                publish(force = true)
+            }
+        }
+        runtime = session
         val selected = intent?.action == "retakes"
         val redub = selected || intent?.action == "revoice"
         val only = intent?.getIntExtra("only", 0) ?: 0
@@ -76,9 +95,10 @@ class GenerateService : Service() {
         val sampleEnd = if (page > 0) intent?.getIntExtra("sampleEnd", 0) ?: 0 else 0
         // Enter try before a rapid pause can cancel the job, then dispatch IO off main.
         work =
-            scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            scope.launch(session.network, start = CoroutineStart.UNDISPATCHED) {
                 var current: Chapter? = null
                 try {
+                    session.start()
                     yield()
                     owner.startup.await()
                     val studio = Studio(owner.db, owner.api)
@@ -94,13 +114,11 @@ class GenerateService : Service() {
                             settings.copy(streaming = true)
                         else settings
                     fun progress(p: Progress) {
-                        owner.active.value =
-                            if (page > 0) p.copy(pageFirst = first, sampleEnd = sampleEnd)
-                            else p.copy(queueMode = current?.queue ?: 0, onlyCue = only)
-                        val now = SystemClock.elapsedRealtime()
-                        if (now - seen > 900 || "秒后重试" in p.label) {
-                            seen = now
-                            nm.notify(38, notification(p))
+                        synchronized(this@GenerateService) {
+                            last =
+                                if (page > 0) p.copy(pageFirst = first, sampleEnd = sampleEnd)
+                                else p.copy(queueMode = current?.queue ?: 0, onlyCue = only)
+                            publish()
                         }
                     }
                     if (selected) {
@@ -139,6 +157,7 @@ class GenerateService : Service() {
                     val skipped =
                         owner.db.processQueue { ch ->
                             current = ch
+                            log.record("开始第 ${ch.no} 章")
                             val edit =
                                 intent?.getBundleExtra("edit")?.let { args ->
                                     CueRevision.read(
@@ -153,14 +172,17 @@ class GenerateService : Service() {
                                 revision = edit,
                                 report = ::progress,
                             )
+                            log.record("完成第 ${ch.no} 章")
                         }
                     current = null
+                    log.record(if (skipped == 0) "队列制作完成" else "队列结束 · $skipped 章待重试")
                     if (isActive)
                         owner.notice.value =
                             if (skipped > 0) "有 $skipped 章分析失败，已保留进度，可在制作队列中重试"
                             else if (intent?.getIntExtra("mode", 2) == 1) "分析完成，可在「制作有声书」中校对，尚未启动配音"
                             else "制作完成，已保存到本机"
                 } catch (e: CancellationException) {
+                    log.record("任务暂停 · 保留进度")
                     when {
                         selected -> owner.notice.value = "重配已暂停，可在「制作有声书」中核对剩余录音"
                         redub -> owner.notice.value = "重配已暂停，可在角色卡片继续"
@@ -172,6 +194,7 @@ class GenerateService : Service() {
                         else -> owner.db.pauseAll()
                     }
                 } catch (e: Exception) {
+                    log.record("制作暂停 · " + e.productionReason())
                     owner.notice.value = if (redub) "重配中断 · " + e.userMessage() else e.userMessage()
                     if (page > 0) owner.db.endPage(page, e.userMessage())
                     else if (!redub) {
@@ -183,8 +206,9 @@ class GenerateService : Service() {
                     if (redub || only > 0) runCatching { owner.db.prune() }
                     withContext(NonCancellable + Dispatchers.Main) {
                         owner.active.value = null
+                        session.close()
+                        runtime = null
                         stopForeground(STOP_FOREGROUND_REMOVE)
-                        if (wake?.isHeld == true) wake?.release()
                         stopSelf()
                     }
                 }
@@ -193,13 +217,14 @@ class GenerateService : Service() {
     }
 
     override fun onTimeout(startId: Int, fgsType: Int) {
+        app.productionLog.record("系统限制前台服务时长")
         work?.cancel()
         stopSelf()
     }
 
     override fun onDestroy() {
         scope.cancel()
-        if (wake?.isHeld == true) wake?.release()
+        runtime?.close()
         super.onDestroy()
     }
 }

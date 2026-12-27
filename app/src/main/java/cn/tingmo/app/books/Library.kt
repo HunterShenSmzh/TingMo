@@ -6,6 +6,7 @@ import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import androidx.core.content.contentValuesOf
 import java.io.File
+import java.io.InputStream
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import org.json.JSONArray
@@ -13,7 +14,7 @@ import org.json.JSONArray
 class Library(private val context: Context) :
     SQLiteOpenHelper(context, "tingmo.db", null, VERSION) {
     companion object {
-        const val VERSION = 20
+        const val VERSION = 22
     }
 
     internal fun hubSession(settings: HubSettings) = HubSession(context, settings)
@@ -80,6 +81,8 @@ class Library(private val context: Context) :
         createSeriesTables(db)
         createProofTables(db)
         createVoiceLabels(db)
+        createShelfAutomation(db)
+        createMp3Parts(db)
     }
 
     private fun addHubModel(db: SQLiteDatabase) {
@@ -181,9 +184,14 @@ class Library(private val context: Context) :
             createVoiceLabels(db)
             backfillVoiceLabels(db)
         }
+        if (oldVersion < 21) {
+            createShelfAutomation(db)
+            classifyExistingChapters(db)
+        }
+        if (oldVersion < 22) createMp3Parts(db)
     }
 
-    private fun <T> write(block: SQLiteDatabase.() -> T): T {
+    internal fun <T> write(block: SQLiteDatabase.() -> T): T {
         val db = writableDatabase
         db.beginTransaction()
         return try {
@@ -194,14 +202,26 @@ class Library(private val context: Context) :
         }
     }
 
-    private fun <T> query(sql: String, vararg args: Any, read: Cursor.() -> T): List<T> =
+    internal fun <T> query(sql: String, vararg args: Any, read: Cursor.() -> T): List<T> =
         readableDatabase.rawQuery(sql, args.map { it.toString() }.toTypedArray()).use { c ->
             buildList { while (c.moveToNext()) add(c.read()) }
         }
 
-    fun add(m: Manuscript, source: ByteArray? = null): Long {
+    fun add(m: Manuscript, source: ByteArray? = null): Long =
+        insertBook(m.asInput(), source?.let { bytes -> { bytes.inputStream() } })
+
+    internal fun add(m: BookInput, cancel: () -> Boolean = { false }): Long =
+        insertBook(m, m.source?.let { file -> { file.inputStream() } }, cancel)
+
+    private fun insertBook(
+        m: BookInput,
+        source: (() -> InputStream)?,
+        cancel: () -> Boolean = { false },
+    ): Long {
+        // Compute the existing content identity before locking SQLite. Replay the same private
+        // file only for a new book, so a duplicate never rewrites chapters or their progress.
         val checksum = java.security.MessageDigest.getInstance("SHA-256")
-        m.parts.forEach {
+        m.forEachPart {
             checksum.update(it.name.toByteArray())
             checksum.update(0.toByte())
             checksum.update(it.body.toByteArray())
@@ -214,8 +234,8 @@ class Library(private val context: Context) :
             query("SELECT id FROM books WHERE identity=?", fingerprint) { getLong(0) }
                 .firstOrNull()
                 ?.let {
-                    saveBookArt(context, this, it, m)
-                    if (source != null) storeSource(this, it, source)
+                    saveBookArt(context, this, it, m.art)
+                    if (source != null) storeSource(this, it, source, cancel)
                     return@write it
                 }
             val id =
@@ -232,18 +252,20 @@ class Library(private val context: Context) :
                 )
             compileStatement("INSERT INTO chapters(book,num,title,body,chars) VALUES(?,?,?,?,?)")
                 .use { st ->
-                    m.parts.forEachIndexed { i, part ->
+                    var position = 0L
+                    m.forEachPart { part ->
                         st.bindLong(1, id)
-                        st.bindLong(2, i + 1L)
+                        st.bindLong(2, ++position)
                         st.bindString(3, part.name)
                         st.bindString(4, part.body)
                         st.bindLong(5, part.body.length.toLong())
-                        st.executeInsert()
+                        val chapter = st.executeInsert()
+                        classifyChapter(this, chapter, part)
                     }
                 }
             putActor(id, Actor(NARRATOR, style = "沉稳"))
-            saveBookArt(context, this, id, m)
-            if (source != null) storeSource(this, id, source)
+            saveBookArt(context, this, id, m.art)
+            if (source != null) storeSource(this, id, source, cancel)
             id
         }
     }
@@ -349,7 +371,8 @@ class Library(private val context: Context) :
     private val chapterSql =
         """SELECT id,book,num,title,chars,total,marked,ready,duration,queue,error,breeze,hub_model,
         coalesce((SELECT mode FROM dub_books WHERE dub_books.book=chapters.book),''),
-        coalesce((SELECT mode FROM dub_chapters WHERE ch=chapters.id),'') FROM chapters """
+        coalesce((SELECT mode FROM dub_chapters WHERE ch=chapters.id),''),
+        coalesce((SELECT reason FROM chapter_extras WHERE ch=chapters.id),'') FROM chapters """
 
     private fun Cursor.toChapter() =
         Chapter(
@@ -368,6 +391,7 @@ class Library(private val context: Context) :
             getString(12),
             ListeningLanguage.read(getString(13)),
             ListeningLanguage.read(getString(14)),
+            getString(15),
         )
 
     fun chapters(book: Long) = query(chapterSql + "WHERE book=? ORDER BY num", book) { toChapter() }
@@ -861,7 +885,7 @@ class Library(private val context: Context) :
         )
     }
 
-    private fun SQLiteDatabase.recount(ch: Long) {
+    internal fun SQLiteDatabase.recount(ch: Long) {
         execSQL(
             """UPDATE chapters SET ready=(SELECT count(*) FROM lines WHERE ch=? AND clip!=''),
             duration=coalesce((SELECT sum(duration) FROM lines WHERE ch=?),0) WHERE id=?""",
@@ -1075,16 +1099,8 @@ class Library(private val context: Context) :
         if (!db.inTransaction()) changed()
     }
 
-    fun audioBytes(book: Long = 0): Long {
-        val where = if (book == 0L) "" else " WHERE book=$book"
-        return query(
-                """SELECT sum(size) FROM (SELECT clip,size FROM lines JOIN chapters ON ch=chapters.id$where
-                UNION SELECT clip,size FROM cue_history JOIN chapters ON ch=chapters.id$where)"""
-            ) {
-                getLong(0)
-            }
-            .single()
-    }
+    fun audioBytes(book: Long = 0): Long =
+        recordingBytes(if (book == 0L) null else listOf(book))
 
     fun bill(book: Long = 0): Bill {
         val where = if (book == 0L) "" else " WHERE book=$book"
@@ -1111,13 +1127,7 @@ class Library(private val context: Context) :
 
     internal fun cacheBytes(bookIds: List<Long>, range: IntRange, history: Boolean = false): Long {
         require(bookIds.isNotEmpty() && !range.isEmpty())
-        val where = " WHERE book IN (${bookIds.joinToString(",")}) AND chapters.num BETWEEN ? AND ?"
-        fun clips(table: String) =
-            "SELECT DISTINCT clip,size FROM $table JOIN chapters ON ch=chapters.id$where AND clip!=''"
-        val sql = if (history) clips("cue_history") else clips("lines") + " UNION " + clips("cue_history")
-        val args = if (history) arrayOf(range.first, range.last)
-            else arrayOf(range.first, range.last, range.first, range.last)
-        return query("SELECT sum(size) FROM ($sql)", *args) { getLong(0) }.single()
+        return recordingBytes(bookIds, range, history)
     }
 
     internal fun clearAudioRange(book: Long, range: IntRange, history: Boolean) = write {
@@ -1161,7 +1171,7 @@ class Library(private val context: Context) :
                 ) {
                     getString(0) to getLong(1)
                 }
-                .filter { (hash, size) -> size <= 0L || file(hash).length() != size }
+                .filter { (hash, size) -> size <= 0L || recording(hash).size != size }
         if (bad.isNotEmpty())
             write {
                 val affected = mutableSetOf<Long>()
@@ -1185,14 +1195,17 @@ class Library(private val context: Context) :
         prune()
     }
 
+    @Synchronized
     fun prune() {
+        val packs = livePacks()
         val valid =
             query("SELECT clip FROM lines WHERE clip!='' UNION SELECT clip FROM cue_history") {
                     getString(0)
                 }
                 .toSet()
         directory.listFiles()?.forEach {
-            if (it.extension == "part" || it.nameWithoutExtension !in valid) it.delete()
+            if (it.extension == "part" ||
+                it.nameWithoutExtension !in valid && it.nameWithoutExtension !in packs) it.delete()
         }
         pruneBookArt(context, readableDatabase)
     }

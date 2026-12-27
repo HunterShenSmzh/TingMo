@@ -65,7 +65,7 @@ class SeriesTest {
             "key",
             listOf(Voice("auto", "默认", personal = true), Voice("mine", "许舟", personal = true)),
         )
-        assertEquals(db.file(clip), db.privateVoiceClip("key", "auto"))
+        assertEquals(db.file(clip), db.privateVoiceClip("key", "auto")?.file)
         assertNull(db.privateVoiceClip("other", "auto"))
         val chosen = Actor("船长", voice = "mine", locked = true)
         db.changeActor(b, chosen)
@@ -74,7 +74,7 @@ class SeriesTest {
         fun voice(book: Long) = db.cast(book).single { it.name != NARRATOR }.voice
         assertEquals("mine", voice(a))
         assertNull(db.privateVoiceClip("key", "mine"))
-        assertEquals(db.file(clip), db.privateVoiceClip("key", "auto"))
+        assertEquals(db.file(clip), db.privateVoiceClip("key", "auto")?.file)
         assertEquals("unrelated", voice(c))
         db.chooseMossVoice(b, chosen.copy(voice = "better"), sid, true)
         assertEquals("better", voice(a))

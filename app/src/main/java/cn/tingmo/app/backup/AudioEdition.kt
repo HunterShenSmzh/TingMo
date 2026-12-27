@@ -138,12 +138,21 @@ internal object AudioEdition {
                                 marks += ChapterTime(ch.title, 0)
                                 zip.entry("$file.mp3") {
                                     val copy = Mp3Copies(zip, tags)
-                                    for (c in db.lines(ch.id)) {
-                                        progress(ch)
-                                        require(db.hasClip(c)) { "第 ${ch.no} 章录音缺失" }
-                                        val start = copy.elapsed
-                                        copy.append(db.file(c.clip))
-                                        timing(c, start, copy.elapsed)
+                                    val clips = db.exportClips(ch)
+                                    val direct = clips.count { !it.packed && it.file.extension == "mp3" }
+                                    if (direct in 1 until clips.size) {
+                                        // Provider MP3s can have a different sample rate from the packs.
+                                        ArchiveAudio.render(db, ch, 0, wave, false, ::timing) { _, _ ->
+                                            progress(ch)
+                                        }
+                                        ChapterMp3.encode(wave, zip)
+                                    } else {
+                                        for ((c, clip) in db.lines(ch.id).zip(clips)) {
+                                            progress(ch)
+                                            val start = copy.elapsed
+                                            copy.append(clip)
+                                            timing(c, start, copy.elapsed)
+                                        }
                                     }
                                 }
                             } else {

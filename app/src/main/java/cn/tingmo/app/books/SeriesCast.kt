@@ -49,6 +49,14 @@ internal fun Library.seriesPeople(sid: Long): List<SeriesPerson> =
             }
         }
 
+internal fun Library.seriesVoiceIds(book: Long): Set<String> {
+    val sid = seriesId(book) ?: return emptySet()
+    return seriesPeople(sid).mapNotNullTo(mutableSetOf()) {
+        val a = it.actor
+        a.voice.takeIf { id -> id.isNotBlank() && (a.locked || a.rank <= 1) }
+    }
+}
+
 private fun Library.storePerson(sid: Long, person: SeriesPerson) {
     val a = person.actor
     require(listOf(person.traits, person.relations, person.habits).all { it.length <= 120 }) {

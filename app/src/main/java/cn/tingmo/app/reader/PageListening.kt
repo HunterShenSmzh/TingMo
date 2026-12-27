@@ -42,7 +42,7 @@ internal data class PageListenPlan(
 }
 
 internal fun Library.hasClip(c: Cue) =
-    c.clip.isNotBlank() && c.size > 0 && file(c.clip).length() == c.size
+    c.clip.isNotBlank() && c.size > 0 && recording(c.clip).size == c.size
 
 /** A later worker may finish first. Only the requested line can release the player. */
 internal suspend fun Library.awaitPlayable(id: Long, line: Int) {

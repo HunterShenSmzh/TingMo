@@ -9,8 +9,8 @@ android {
         applicationId = "cn.tingmo.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 10400
-        versionName = "1.4.0"
+        versionCode = 10500
+        versionName = "1.5.0"
     }
     buildTypes {
         release {
@@ -56,6 +56,7 @@ dependencies {
     implementation("androidx.media3:media3-session:1.8.0")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("org.jsoup:jsoup:1.18.3")
+    implementation("de.sciss:jump3r:1.0.5")
     testImplementation("androidx.compose.ui:ui-test-junit4")
     debugImplementation("androidx.compose.ui:ui-test-manifest")
     testImplementation("junit:junit:4.13.2")

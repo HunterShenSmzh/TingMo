@@ -112,11 +112,29 @@ internal class SpeechLevel {
  * so even a killed player leaves no persistent audio copy.
  */
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+internal class RecordingSource(
+    private val clip: Recording,
+    private val source: FileDataSource = FileDataSource(),
+) : DataSource by source {
+    override fun open(dataSpec: DataSpec): Long {
+        val left = clip.size - dataSpec.position
+        if (left < 0) throw java.io.EOFException("超出本句长度")
+        val length = if (dataSpec.length < 0) left else minOf(left, dataSpec.length)
+        if (length == 0L) return 0L
+        return source.open(
+            dataSpec.buildUpon().setUri(Uri.fromFile(clip.file))
+                .setPosition(clip.start + dataSpec.position).setLength(length).build()
+        )
+    }
+}
+
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 internal class LevelSource(
-    private val original: File,
+    private val original: Recording,
     private val cache: File,
     private val source: FileDataSource = FileDataSource(),
 ) : DataSource by source {
+    constructor(original: File, cache: File) : this(Recording(original), cache)
     private var temp: File? = null
 
     override fun open(dataSpec: DataSpec): Long {
@@ -128,7 +146,7 @@ internal class LevelSource(
                 }
             } catch (_: Exception) {
                 discard()
-                return source.open(dataSpec.withUri(Uri.fromFile(original)))
+                return RecordingSource(original, source).open(dataSpec)
             }
         return try {
             source.open(dataSpec.withUri(Uri.fromFile(f)))

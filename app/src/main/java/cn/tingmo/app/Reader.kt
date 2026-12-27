@@ -36,6 +36,7 @@ data class PageData(
     val bill: Bill = Bill(),
     val loaded: Boolean = false,
     val series: Series? = null,
+    val skipExtras: Boolean = true,
 )
 
 data class Route(
@@ -234,6 +235,7 @@ class Reader(application: Application) : AndroidViewModel(application) {
                                 if (r.page == Screen.Book) db.bill(r.book) else Bill(),
                                 true,
                                 if (book != null) db.seriesFor(book.id) else null,
+                                book == null || db.skipExtras(book.id),
                             )
                         }
                         if (r == route) data = result
@@ -338,7 +340,7 @@ class Reader(application: Application) : AndroidViewModel(application) {
                         val n = source.read(buf)
                         if (n < 0) break
                         total += n
-                        require(total <= 64L * 1024 * 1024) { "文件超过 64 MB" }
+                        require(total <= MAX_BOOK_BYTES) { "文件超过 64 MB" }
                         digest.update(buf, 0, n)
                         target.write(buf, 0, n)
                     }
@@ -357,6 +359,8 @@ class Reader(application: Application) : AndroidViewModel(application) {
         fail: ((String, Exception) -> Unit)? = null,
         selection: ZipChoice? = null,
         review: Boolean = false,
+        folders: FolderImport? = null,
+        folder: ShelfFolder? = null,
     ): List<Long> {
         var pending: ZipChoice? = null
         val result =
@@ -368,14 +372,25 @@ class Reader(application: Application) : AndroidViewModel(application) {
                     return@withImportFile emptyList<Long>()
                 }
                 val books = mutableListOf<Long>()
-                fun add(part: File, title: String) {
+                fun add(part: File, title: String, parent: ShelfFolder?) {
                     if (cancel()) return
-                    val m = Importer.fromFile(part, title, encoding)
-                    books += db.add(m, if (m.format.startsWith("TXT")) part.readBytes() else null)
+                    val id = try {
+                        val m = Importer.open(part, title, encoding, cancel = cancel)
+                        db.add(m, cancel)
+                    } catch (e: CancellationException) {
+                        if (cancel()) return
+                        throw e
+                    }
+                    books += id
+                    folders?.add(parent, title, id)
                 }
                 // A ZIP can contain other people's books and arbitrary unrelated files.
-                if (!ExtraFormats.expand(file, name, selection?.chosen, cancel, fail, ::add)) {
-                    add(file, name)
+                val zip = ExtraFormats.expand(file, name, selection?.chosen, cancel, fail,
+                    includeParent = true) { part, path ->
+                    add(part, path.substringAfterLast('/'), ShelfFolder.zip(uri, name, path))
+                }
+                if (!zip) {
+                    add(file, name, folder)
                     books.singleOrNull()?.let { db.rememberOriginal(app, it, uri, name, hash) }
                 }
                 books.toList()
@@ -462,7 +477,8 @@ class Reader(application: Application) : AndroidViewModel(application) {
             if (mode == 1) production.copy(voice = "", ahead = 0)
             else production.forPlayback(options)
         val selected =
-            if (mode == 2 && expand && only == 0) planned.expand(chapters, data.chapters)
+            if (mode == 2 && expand && only == 0)
+                planned.expand(chapters, data.chapters.automaticScope(data.skipExtras))
             else chapters
         val target =
             if (only != 0 || page != null) listOf(chapters.single())

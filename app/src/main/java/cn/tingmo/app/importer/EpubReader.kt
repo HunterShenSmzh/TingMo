@@ -35,6 +35,7 @@ private class EpubReader(private val zip: ZipFile) {
     private val parts = mutableListOf<Part>()
     private val body = StringBuilder()
     private var label = ""
+    private var pageType = ""
     private val pending = mutableListOf<ArtMark>()
     private val chapters = mutableMapOf<Int, MutableList<ArtMark>>()
     private val anchors = mutableMapOf<String, String>()
@@ -56,11 +57,14 @@ private class EpubReader(private val zip: ZipFile) {
 
         readContents(opf, items)
         cover = coverPath(info, items, opf)
+        val guide = info.select("guide > reference").associate {
+            resolve(opf, it.attr("href"))?.path to it.attr("type")
+        }
         for (ref in info.select("spine > itemref")) {
             val item = items[ref.attr("idref")] ?: error("EPUB 章节索引缺失")
             if (!item.attr("media-type").contains("html")) continue
             val path = resolve(opf, item.attr("href"))?.path ?: continue
-            readPage(path, title)
+            readPage(path, title, guide[path].orEmpty())
         }
         flush()
         require(parts.isNotEmpty()) { "未找到可读章节，请使用无 DRM 的文字版 EPUB" }
@@ -168,6 +172,9 @@ private class EpubReader(private val zip: ZipFile) {
         val raw = body.toString()
         val first = parts.size
         Importer.appendChapterParts(label, raw, parts)
+        if (pageType.isNotEmpty() && parts.size == first + 1)
+            parts[first] = parts[first].copy(epubType = pageType)
+        pageType = ""
         body.setLength(0)
         if (first == parts.size) return
         // Match the same character ranges after trimming and splitting long chapters.
@@ -211,7 +218,7 @@ private class EpubReader(private val zip: ZipFile) {
         return resolve(path, src)?.path?.takeIf { zip.getEntry(it) != null }
     }
 
-    private fun readPage(path: String, title: String) {
+    private fun readPage(path: String, title: String, guideType: String) {
         val page = doc(path, true)
         page.select("script,style,noscript,rt,rp,[hidden],nav,[aria-hidden=true]").remove()
         val images = page.body().select("img,image,object[type^=image/]")
@@ -234,6 +241,12 @@ private class EpubReader(private val zip: ZipFile) {
         }
 
         startPage(path, title, heading, page.title())
+        // Do not let a heading or an embedded section classify a whole multi-page chapter.
+        pageType =
+            if (body.isNotBlank()) ""
+            else page.body().attr("epub:type").ifBlank {
+                page.body().children().singleOrNull()?.attr("epub:type").orEmpty().ifBlank { guideType }
+            }
         mark(ArtMark(body.length, 0, "anchor", Ref(path).key()))
         NodeTraversor.traverse(PageVisitor(path), page.body())
         body.append('\n')

@@ -85,7 +85,7 @@ internal fun AudioEditionDialog(vm: Reader, book: Book) {
             when (format) {
                 EditionFormat.M4B -> "带章节、作者与封面的有声书。按卷导出，超过 255 章或约 12 小时自动分册。"
                 EditionFormat.AAC -> "逐章输出 AAC，使用手机编码器，48 kHz 单声道。"
-                EditionFormat.MP3 -> "直接拼接原始 MP3，不调整停顿与响度。原录音必须都是相同采样率和声道的 MP3。"
+                EditionFormat.MP3 -> "每章一个 MP3，保留原有停顿与响度。优先复用兼容录音，WAV 和混合格式在本机转码。"
             }
         )
         Hint("ZIP 包含音频、逐句 SRT 字幕、章节时间表和书籍资料。仅导出有权使用的内容。")

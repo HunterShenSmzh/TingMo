@@ -39,7 +39,8 @@ internal object ArchiveRows {
             "journal_day",
             "source_books",
             "source_entries",
-        ) + languageTables + seriesTables + listOf("proofs", "render_keys", "voice_labels")
+        ) + languageTables + seriesTables + listOf("proofs", "render_keys", "voice_labels") +
+            automationTables
     private const val MAX_TEXT = 1536 * 1024
     private const val MAX_ROWS = 10_000_000
     private val hash = Regex("[a-f0-9]{64}")
@@ -110,7 +111,9 @@ internal object ArchiveRows {
         check(db.inTransaction())
         val input = DataInputStream(stream.buffered(64 * 1024))
         val audio = header.spec.audio
-        val restoredTables = tables.filterNot { header.schema < 20 && it == "voice_labels" }
+        val restoredTables = tables.filterNot {
+            header.schema < 20 && it == "voice_labels" || header.schema < 21 && it in automationTables
+        }
         restoredTables.asReversed().forEach { db.delete(it, null, null) }
         var count = 0
         var bytes = 0L
@@ -237,6 +240,7 @@ internal object ArchiveRows {
                 }
         }
         require(input.read() == -1) { "备份附有多余数据" }
+        if (header.schema < 21) classifyExistingChapters(db)
         require(
             db.compileStatement("SELECT count(*) FROM books").use { it.simpleQueryForLong() } ==
                 header.books.toLong()
@@ -294,7 +298,12 @@ internal object ArchiveRows {
         reject(
             "SELECT 1 FROM text_rules WHERE book!=0 AND book NOT IN (SELECT id FROM books) LIMIT 1"
         )
-        reject("SELECT 1 FROM text_sources WHERE part NOT BETWEEN 0 AND 767 LIMIT 1")
+        val lastPart = (MAX_BOOK_BYTES - 1) / TEXT_CHUNK
+        reject(
+            """SELECT 1 FROM text_sources WHERE part NOT BETWEEN 0 AND $lastPart
+            OR (part=$lastPart AND length(rtrim(raw,'='))*3/4 > ${MAX_BOOK_BYTES - lastPart * TEXT_CHUNK})
+            LIMIT 1"""
+        )
         db.rawQuery("SELECT book,pattern,replacement,flags FROM text_rules", null).use { c ->
             while (c.moveToNext()) TextRule(
                     c.getLong(0),

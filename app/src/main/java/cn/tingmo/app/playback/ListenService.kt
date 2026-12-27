@@ -460,7 +460,7 @@ class ListenService : MediaSessionService() {
 
     private fun measure(lines: List<Cue>): List<Edges?> {
         val deadline = System.nanoTime() + 350_000_000L
-        return lines.map { AudioEdges.read(app.db.file(it.clip), deadline) }
+        return lines.map { app.db.recording(it.clip).edges(deadline) }
     }
 
     private fun pacing() = prefs.getInt("pacing", Pacing.NORMAL).coerceIn(Pacing.labels.indices)
@@ -472,17 +472,20 @@ class ListenService : MediaSessionService() {
                 .setTitle(s.ch.title)
                 .setArtist("${s.book.name} · ${c.role}")
                 .build()
-        val file = app.db.file(c.clip)
+        val clip = app.db.recording(c.clip)
         val item =
             MediaItem.Builder()
-                .setUri(Uri.fromFile(file))
+                .setUri(Uri.fromFile(clip.file))
                 .setMediaId("${s.ch.id}:${c.id}")
                 .setMediaMetadata(meta)
                 .build()
         val audio =
             if (prefs.getBoolean("align", true)) {
                 val dir = cacheDir
-                ProgressiveMediaSource.Factory(DataSource.Factory { LevelSource(file, dir) })
+                ProgressiveMediaSource.Factory(DataSource.Factory { LevelSource(clip, dir) })
+                    .createMediaSource(item)
+            } else if (clip.packed) {
+                ProgressiveMediaSource.Factory(DataSource.Factory { RecordingSource(clip) })
                     .createMediaSource(item)
             } else sources.createMediaSource(item)
         val gap = s.lead(index)
@@ -616,6 +619,7 @@ class ListenService : MediaSessionService() {
                             else offset
                         val ended =
                             line == 0 &&
+                                ch.done &&
                                 index - first == play.lastIndex &&
                                 seek >= play.last().duration - 100
                         val edges = measure(play)

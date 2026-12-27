@@ -19,7 +19,8 @@ internal object ArchiveAudio {
 
     fun title(name: String) = name.replace(illegal, "_").trim(' ', '.').take(58).ifBlank { "听墨" }
 
-    fun filename(ch: Chapter) = ch.no.toString().padStart(5, '0') + " - " + title(ch.title) + ".wav"
+    fun filename(ch: Chapter, mp3: Boolean = false) =
+        ch.no.toString().padStart(5, '0') + " - " + title(ch.title) + if (mp3) ".mp3" else ".wav"
 
     fun export(
         context: Context,
@@ -28,31 +29,47 @@ internal object ArchiveAudio {
         mode: Int,
         out: OutputStream,
         align: Boolean = context.getSharedPreferences("listen", 0).getBoolean("align", true),
+        mp3: Boolean = false,
         report: (String) -> Unit = {},
     ) {
         require(chapters.isNotEmpty() && chapters.all { it.done }) { "请选择已经合成完整的章节" }
         val temp = File.createTempFile("chapter-", ".wav", context.cacheDir)
         try {
-            fun chapter(i: Int, ch: Chapter) {
+            fun chapter(i: Int, ch: Chapter, target: OutputStream) {
                 val line = "第 ${i+1}/${chapters.size} 章"
                 report("正在导出 $line")
-                render(db, ch, mode, temp, align) { at, n ->
+                fun progress(at: Int, n: Int) {
                     if (at % 5 == 0 || at == n) report("$line · $at/$n 句")
                 }
-            }
-            if (chapters.size == 1) {
-                chapter(0, chapters.single())
-                temp.inputStream().use { it.copyTo(out, 65536) }
-            } else
-                ZipOutputStream(out.buffered(65536)).use { zip ->
-                    zip.setLevel(1)
-                    chapters.forEachIndexed { i, ch ->
-                        chapter(i, ch)
-                        zip.putNextEntry(ZipEntry(filename(ch)))
-                        temp.inputStream().use { it.copyTo(zip, 65536) }
-                        zip.closeEntry()
+                // Reuse compressed frames in script order, including after a single-sentence retake.
+                if (mp3 && mode == 0 && !align) {
+                    val clips = db.exportClips(ch)
+                    if (clips.all { it.packed || it.file.extension == "wav" }) {
+                        clips.forEachIndexed { n, clip ->
+                            if (clip.packed) clip.copyTo(target)
+                            else ChapterMp3.encode(clip.file, target)
+                            progress(n + 1, clips.size)
+                        }
+                        return
                     }
                 }
+                render(db, ch, mode, temp, align, report = ::progress)
+                if (mp3) {
+                    var blocks = 0
+                    ChapterMp3.encode(temp, target) {
+                        if (blocks++ % 48 == 0) report("$line · 正在编码 MP3")
+                    }
+                } else temp.inputStream().use { it.copyTo(target, 65536) }
+            }
+            if (chapters.size == 1) chapter(0, chapters.single(), out)
+            else ZipOutputStream(out.buffered(65536)).use { zip ->
+                zip.setLevel(if (mp3) 0 else 1)
+                chapters.forEachIndexed { i, ch ->
+                    zip.putNextEntry(ZipEntry(filename(ch, mp3)))
+                    chapter(i, ch, zip)
+                    zip.closeEntry()
+                }
+            }
         } finally {
             temp.delete()
         }
@@ -74,11 +91,11 @@ internal object ArchiveAudio {
             val zeros = ByteArray(65536)
             for ((i, cue) in lines.withIndex()) {
                 require(cue.clip.isNotBlank()) { "第 ${i+1} 句尚未合成" }
-                val file = db.file(cue.clip)
-                require(file.length() > 0 && file.length() == cue.size) { "第 ${i+1} 句音频缺失，请重新合成" }
+                val file = db.recording(cue.clip)
+                require(file.size > 0 && file.size == cue.size) { "第 ${i+1} 句音频缺失，请重新合成" }
                 val edges =
                     if (mode == 0) null
-                    else AudioEdges.read(file, System.nanoTime() + 1_500_000_000L)
+                    else file.edges(System.nanoTime() + 1_500_000_000L)
                 if (i > 0) {
                     val pause = Pacing.padding(lines[i - 1], cue, previous, edges, mode)
                     var bytes = (pause * RATE / 1000L * 2).toInt()
@@ -101,9 +118,12 @@ internal object ArchiveAudio {
         }
     }
 
-    fun levelClip(file: File, destination: File) = output(destination) { append(file, it, true) }
+    fun levelClip(file: File, destination: File) = levelClip(Recording(file), destination)
 
-    private fun append(file: File, f: RandomAccessFile, align: Boolean) {
+    fun levelClip(clip: Recording, destination: File) = output(destination) { append(clip, it, true) }
+
+    private fun append(clip: Recording, f: RandomAccessFile, align: Boolean) {
+        val file = clip.file
         val start = f.filePointer
         val meter = if (align) SpeechLevel() else null
         val sink = Sink(f, meter)
@@ -112,7 +132,7 @@ internal object ArchiveAudio {
             file.extension == "wav" ||
                 file.extension == "clip" &&
                     DataInputStream(file.inputStream()).use { it.readInt() == 0x52494646 }
-        if (wave) wav(file, sink) else compressed(file, sink)
+        if (wave) wav(file, sink) else compressed(clip, sink)
         sink.finish()
         if (meter != null) SpeechLevel.apply(f, start, f.filePointer, meter.gain())
     }
@@ -207,10 +227,13 @@ internal object ArchiveAudio {
         }
     }
 
-    private fun compressed(file: File, sink: Sink) {
+    private fun compressed(clip: Recording, sink: Sink) {
+        val file = clip.file
         val source = MediaExtractor()
         try {
-            source.setDataSource(file.path)
+            if (clip.packed)
+                file.inputStream().use { source.setDataSource(it.fd, clip.start, clip.size) }
+            else source.setDataSource(file.path)
             require(source.trackCount > 0)
             val format = source.getTrackFormat(0)
             val mime = format.getString(MediaFormat.KEY_MIME)

@@ -50,21 +50,24 @@ internal fun WorkshopProduction(
     summary: ProofList?,
     work: Progress?,
 ) {
+    val skip = vm.data.skipExtras
+    val automatic = chapters.automaticScope(skip)
     val focus =
-        chapters.find { it.id == book.reading }
-            ?: chapters.firstOrNull { !it.done }
+        automatic.find { it.id == book.reading }
+            ?: automatic.firstOrNull { !it.done }
+            ?: automatic.firstOrNull()
             ?: chapters.firstOrNull()
             ?: return
     val linked = vm.route.chapter.takeIf { it != 0L && it == book.reading }
     var scope by rememberSaveable { mutableIntStateOf(if (linked != null) 1 else 0) }
-    var selection by rememberSaveable { mutableStateOf(listOf(focus.id)) }
+    var selection by rememberSaveable { mutableStateOf(listOf(linked ?: focus.id)) }
     var choosing by rememberSaveable { mutableStateOf(false) }
     var direct by rememberSaveable { mutableStateOf(linked != null || vm.production.solo) }
     var listen by rememberSaveable { mutableStateOf(linked != null) }
     var dict by rememberSaveable { mutableStateOf(false) }
     val ids = remember(selection) { selection.toSet() }
     val chosen = chapters.filter { it.id in ids }
-    val range = if (scope == 1) chosen else chapters
+    val range = if (scope == 1) chosen else automatic
     val plan = workshopPlan(range, summary, direct)
     val running = work != null || vm.working
     val reading = range.singleOrNull()?.takeIf { it.id == book.reading }
@@ -87,6 +90,14 @@ internal fun WorkshopProduction(
                 val scopes = if (large) listOf("全书", "选章", "试配") else listOf("整本书", "选章节", "试配一段")
                 Sections(scopes, scope, compact = true) {
                     if (it == 1) choosing = true else scope = it
+                }
+                if (scope == 0) {
+                    ChapterScopeSwitch(chapters, vm.data.series != null, skip) { enabled ->
+                        vm.run("更新章节范围") {
+                            vm.saveListeningScope(book.id, enabled)
+                        }
+                    }
+                    if (range.isEmpty()) Hint("没有可自动制作的章节。可以关闭跳过或手动选章。")
                 }
                 if (scope == 2) {
                     VoiceSamplePicker(vm, focus, chapters)

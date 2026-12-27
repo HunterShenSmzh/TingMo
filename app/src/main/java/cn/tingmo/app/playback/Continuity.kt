@@ -109,11 +109,17 @@ internal fun Library.following(ch: Chapter, plan: ListeningPlan, delta: Int = 1)
         return NextChapters(ids.mapNotNull(ready::get), custom = true)
     }
     val rest = if (delta > 0) all.filter { it.no > ch.no } else all.filter { it.no < ch.no }.asReversed()
-    val playable = rest.filter { it.chars > 0 || it.done }
+    val skip = skipExtras(ch.book)
+    val playable = rest.automaticScope(skip).filter { it.chars > 0 || it.done }
     if (playable.isNotEmpty() || !plan.volumes) return NextChapters(playable)
-    val other = seriesFor(ch.book)?.neighbor(ch.book, delta) ?: return NextChapters(emptyList())
-    val volumes = chapters(other).filter { it.chars > 0 || it.done }
-    return NextChapters(if (delta > 0) volumes else volumes.asReversed(), nextVolume = true)
+    val series = seriesFor(ch.book) ?: return NextChapters(emptyList())
+    val order = if (delta > 0) series.books else series.books.asReversed()
+    for (other in order.drop(order.indexOf(ch.book) + 1)) {
+        val volumes = chapters(other).automaticScope(skip).filter { it.chars > 0 || it.done }
+        if (volumes.isNotEmpty())
+            return NextChapters(if (delta > 0) volumes else volumes.asReversed(), nextVolume = true)
+    }
+    return NextChapters(emptyList())
 }
 
 internal data class AutoCursor(val chapter: Long, val first: Int = 1, val limit: Int = Int.MAX_VALUE)
@@ -134,9 +140,10 @@ internal fun Library.bufferTarget(cursor: AutoCursor, plan: ListeningPlan): Auto
     if (left <= 0) return null
     val series = if (plan.across) seriesFor(current.book) else null
     val books = series?.books?.dropWhile { it != current.book } ?: listOf(current.book)
+    val skip = skipExtras(current.book)
     for (id in books) {
         val order = if (id == current.book) queue else playlist(id).toSet()
-        for (ch in chapters(id)) {
+        for (ch in chapters(id).automaticScope(skip)) {
             if (id == current.book && ch.no <= current.no || ch.chars <= 0 && !ch.done) continue
             if (left-- <= 0) return null
             if (!ch.done) return AutoTarget(ch, 1)

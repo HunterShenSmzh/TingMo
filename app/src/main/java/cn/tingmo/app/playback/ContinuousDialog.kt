@@ -31,21 +31,107 @@ private fun Modifier.toggleableSwitch(checked: Boolean, change: (Boolean) -> Uni
         .heightIn(min = 48.dp)
 
 @Composable
+internal fun ChapterScopeSwitch(
+    chapters: List<Chapter>,
+    series: Boolean,
+    skip: Boolean,
+    change: (Boolean) -> Unit,
+) {
+    val extras = chapters.filter { it.extraReason.isNotEmpty() }
+    var details by remember { mutableStateOf(false) }
+    Column {
+        ListenSwitch("自动跳过非正文", skip, change)
+        val scope = if (series) "本系列" else "本书"
+        val note = when {
+            !skip -> "按完整目录制作与连播"
+            extras.isEmpty() -> "本地识别，本卷未跳过章节"
+            else -> "本卷跳过 ${extras.size} 章 · 查看"
+        }
+        if (skip && extras.isNotEmpty()) {
+            TextButton(onClick = { details = true }) { Text("$scope · $note") }
+        } else Hint("$scope · $note")
+    }
+    if (details) Modal("跳过的章节", { details = false }) {
+        Hint("仅根据本地书籍信息判断。原文和录音保留，手动选章与自选队列照常生效。")
+        extras.forEach { ch ->
+            Text("第 ${ch.no} 章 · ${ch.title}")
+            if (ch.extraReason != ch.title) Hint(ch.extraReason)
+        }
+    }
+}
+
+private data class ListenSetup(
+    val plan: ListeningPlan,
+    val series: String?,
+    val skip: Boolean,
+    val chapters: List<Chapter>,
+)
+
+/** Stop speculative requests before changing the chapter set, even from another volume. */
+internal suspend fun Reader.saveListeningScope(book: Long, skip: Boolean?, update: () -> Unit = {}) {
+    val playing = app.listening.value?.book?.id
+    val affected = playing == book || (playing != null && io {
+        db.seriesId(book)?.let { it == db.seriesId(playing) } == true
+    })
+    val deck = app.deck?.takeIf { affected }
+    deck?.stopForSettings()
+    try {
+        io {
+            if (skip != null) db.setSkipExtras(book, skip)
+            update()
+        }
+    } finally {
+        deck?.settingsChanged()
+    }
+}
+
+@Composable
 internal fun ContinuousDialog(
     vm: Reader,
     book: Long,
-    start: (() -> Unit)? = null,
+    start: ((Boolean) -> Unit)? = null,
     close: () -> Unit,
 ) {
-    val initial by produceState<Pair<ListeningPlan, String?>?>(null, book) {
-        value = vm.io { vm.app.plans.read(book) to vm.db.seriesFor(book)?.title }
+    val initial by produceState<ListenSetup?>(null, book) {
+        value = vm.io {
+            ListenSetup(vm.app.plans.read(book), vm.db.seriesFor(book)?.title,
+                vm.db.skipExtras(book), vm.db.chapters(book))
+        }
     }
-    val (saved, series) = initial ?: return
+    val (saved, series, originalSkip, chapters) = initial ?: return
+    var skip by remember(book) { mutableStateOf(originalSkip) }
     var plan by remember(book) { mutableStateOf(saved) }
     var amount by remember(book) { mutableStateOf(saved.cap.takeIf { it > 0 }?.toString().orEmpty()) }
     var reset by remember { mutableStateOf(false) }
     val cap = if (amount.isBlank()) 0.0 else amount.toDoubleOrNull()
-    Modal("连续收听", close) {
+    SeriesForm("连续收听", close, save = {
+        val startNow = start != null && plan.enabled
+        val updated = plan.copy(cap = cap ?: saved.cap)
+        val changed = reset || updated != saved
+        MainButton(
+            when {
+                !plan.enabled || !changed && !startNow -> "保存"
+                else -> {
+                    val scope = if (plan.across) "全系列" else "本书"
+                    val budget = if (cap == 0.0) "不限额" else "限额"
+                    val action = if (startNow) "开启并收听" else "开启自动合成"
+                    "$scope$budget · $action"
+                }
+            },
+            Modifier.fillMaxWidth(),
+            !plan.enabled || cap != null && cap in 0.0..10000.0,
+        ) {
+            vm.run("保存连续收听设置") {
+                if (changed || skip != originalSkip) {
+                    vm.saveListeningScope(book, skip.takeIf { it != originalSkip }) {
+                        if (changed) vm.app.plans.save(book, updated, reset)
+                    }
+                }
+                close()
+                if (startNow) start?.invoke(skip)
+            }
+        }
+    }) {
         ListenSwitch("自动播放下一章", plan.advance) {
             plan = plan.copy(advance = it, generate = it && plan.generate)
         }
@@ -54,6 +140,7 @@ internal fun ContinuousDialog(
                 plan = plan.copy(volumes = it, series = it && plan.series)
             }
         }
+        ChapterScopeSwitch(chapters, series != null, skip) { skip = it }
         HorizontalDivider()
         ListenSwitch("自动合成后续章节", plan.generate) {
             plan = plan.copy(generate = it, advance = plan.advance || it, series = it && plan.series)
@@ -79,38 +166,38 @@ internal fun ContinuousDialog(
                 ListenSwitch("重置已计入的 ${saved.spent.yuan()}", reset) { reset = it }
             Hint("沿用校对和选声，自动补齐台本、音色与录音。正文发给所选服务，按用量计费，无需逐章确认。暂停或达到上限后停止追加。")
         } else Hint("只播放已有或正在制作的录音。开启自动合成后，可在没有缓存时继续听。")
-        val startNow = start != null && plan.enabled
-        MainButton(
-            when {
-                !plan.enabled -> "保存"
-                else -> {
-                    val scope = if (plan.across) "全系列" else "本书"
-                    val budget = if (cap == 0.0) "不限额" else "限额"
-                    val action = if (startNow) "开启并收听" else "开启自动合成"
-                    "$scope$budget · $action"
-                }
-            },
-            Modifier.fillMaxWidth(),
-            !plan.enabled || cap != null && cap in 0.0..10000.0,
-        ) {
-            vm.run("保存连续收听设置") {
-                val deck = vm.app.deck?.takeIf { vm.app.listening.value?.book?.id == book }
-                deck?.stopForSettings()
-                vm.io { vm.app.plans.save(book, plan.copy(cap = cap ?: saved.cap), reset) }
-                deck?.settingsChanged()
-                close()
-                if (startNow) start?.invoke()
+    }
+}
+
+internal fun Reader.resumeListening(book: Book) {
+    if (app.listening.value?.let { it.ch.id == book.chapter && it.sampleEnd == 0 } == true) {
+        play(book.chapter)
+        return
+    }
+    run("读取收听进度") {
+        val (ch, cached, enabled) = io {
+            val chapter = db.chapter(book.chapter)?.takeIf { it.book == book.id }
+                ?: error("收听章节已移除")
+            Triple(chapter, db.playableCue(book.chapter, book.line), app.plans.read(book.id).enabled)
+        }
+        when {
+            cached -> play(ch.id)
+            enabled -> autoListen(ch, book.line, book.offset)
+            else -> {
+                if (route.page != Screen.Book) go(Screen.Book, book.id)
+                say("第 ${ch.no} 章第 ${book.line} 句尚未缓存，进度已保留。可在制作有声书中补配。")
             }
         }
     }
 }
 
-internal fun Reader.autoListen(ch: Chapter, first: Int = 1) {
+internal fun Reader.autoListen(ch: Chapter, first: Int = 1, offset: Long = 0) {
     speech.pause()
     follow = true
     app.startService(
         Intent(app, ListenService::class.java).setAction("listen")
             .putExtra("ch", ch.id).putExtra("line", first).putExtra("autoStart", true)
+            .putExtra("offset", offset)
     )
     go(Screen.Play)
 }

@@ -6,6 +6,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -204,26 +205,27 @@ fun ChapterExport(vm: Reader, book: Book) {
         Modifier.fillMaxWidth(),
         enabled = idle && chapters.isNotEmpty(),
     ) {
-        Text(if (chapters.isEmpty()) "合成完整章节后可导出音频" else "按章导出音频 · ${chapters.size} 章可选")
+        Text(if (chapters.isEmpty()) "合成完整章节后可导出音频" else "按章导出与分享 · ${chapters.size} 章可选")
     }
     val task = remember { ArchiveTask() }
-    var selected by rememberSaveable(book.id) { mutableStateOf(longArrayOf()) }
-    var mode by rememberSaveable {
-        mutableIntStateOf(vm.app.getSharedPreferences("listen", 0).getInt("pacing", Pacing.NORMAL))
+    var selected by rememberSaveable(book.id) {
+        val first = chapters.firstOrNull { it.id == book.chapter } ?: chapters.firstOrNull()
+        mutableStateOf(first?.let { longArrayOf(it.id) } ?: longArrayOf())
     }
+    var mode by rememberSaveable(book.id) { mutableIntStateOf(0) }
+    var mp3 by rememberSaveable(book.id) { mutableStateOf(true) }
+    var exportMp3 by rememberSaveable(book.id) { mutableStateOf(true) }
+    var exportAlign by rememberSaveable(book.id) { mutableStateOf(false) }
     val selection = remember(selected) { selected.toSet() }
     val picked = remember(chapters, selection) { chapters.filter { it.id in selection } }
     // Activity results can arrive after recomposition or recreation. Keep only the exact
     // request in saved state and resolve it against the live database on return.
     var exportIds by rememberSaveable(book.id) { mutableStateOf(longArrayOf()) }
     var exportMode by rememberSaveable(book.id) { mutableIntStateOf(Pacing.NORMAL) }
-    var align by
-        rememberSaveable(book.id) {
-            mutableStateOf(vm.app.getSharedPreferences("listen", 0).getBoolean("align", true))
-        }
+    var align by rememberSaveable(book.id) { mutableStateOf(false) }
     var status by rememberSaveable(book.id) { mutableStateOf("") }
     if (status.isNotEmpty()) Hint(status)
-    if (vm.busy == "导出章节音频") task.Status(vm.busy)
+    if (vm.busy == "导出章节音频" || vm.busy == "准备分享") task.Status(vm.busy)
     fun save(uri: Uri?) {
         val ids = exportIds.toList()
         val pacing = exportMode
@@ -250,7 +252,8 @@ fun ChapterExport(vm: Reader, book: Book) {
                             requested,
                             pacing,
                             out,
-                            align,
+                            exportAlign,
+                            exportMp3,
                             task::update,
                         )
                     } ?: error("无法写入目标文件")
@@ -273,66 +276,120 @@ fun ChapterExport(vm: Reader, book: Book) {
         ) {
             save(it)
         }
+    val music = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("audio/mpeg")) {
+        save(it)
+    }
+    val context = androidx.compose.ui.platform.LocalContext.current
     if (show)
-        Modal("按章导出音频", { show = false }) {
-            Hint("单章 WAV，多章 ZIP · 48 kHz 单声道")
-            Toggle("响度对齐", align) { align = it }
-            Heading("句间停顿", size = 15)
-            Chips(Pacing.labels, mode) { mode = it }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Heading("选择章节", Modifier.weight(1f), 16)
-                TextButton({ selected = chapters.map { it.id }.toLongArray() }) { Text("全选") }
-                TextButton({ selected = longArrayOf() }) { Text("清空") }
+        Modal("导出与分享", { show = false }) {
+            Chips(listOf("MP3 · 96 kbps", "WAV · 48 kHz"), if (mp3) 0 else 1) { mp3 = it == 0 }
+            ChapterPicker(chapters, selection) { selected = it.toLongArray() }
+            var advanced by rememberSaveable { mutableStateOf(false) }
+            TextButton({ advanced = !advanced }) {
+                Text("声音设置 · " + Pacing.labels[mode] + if (align) " · 响度对齐" else "")
             }
-            var query by rememberSaveable { mutableStateOf("") }
-            if (chapters.size > 8)
-                OutlinedTextField(
-                    query,
-                    { query = it },
-                    Modifier.fillMaxWidth(),
-                    label = { Text("查找章名或章号") },
-                    singleLine = true,
-                )
-            LazyColumn(Modifier.fillMaxWidth().heightIn(max = 280.dp)) {
-                items(
-                    chapters.filter {
-                        query.isBlank() ||
-                            it.title.contains(query, true) ||
-                            it.no.toString() == query
-                    },
-                    key = { it.id },
-                ) { ch ->
-                    val checked = ch.id in selection
-                    Row(
-                        Modifier.fillMaxWidth()
-                            .toggleable(checked, role = Role.Checkbox) {
-                                selected =
-                                    (if (it) selection + ch.id else selection - ch.id).toLongArray()
-                            }
-                            .heightIn(min = 48.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Checkbox(checked, null)
-                        Text(ch.title, Modifier.weight(1f).padding(horizontal = 8.dp), maxLines = 2)
-                        Hint(ch.duration.clock())
-                    }
+            if (advanced) {
+                Toggle("响度对齐", align) { align = it }
+                WrappedChips(Pacing.labels, mode) { mode = it }
+            }
+            val sizes by produceState(emptyMap<Long, CompressionChoice>(), book.id, chapters) {
+                value = vm.io { vm.db.compressionChoices(book.id).associateBy { it.chapter.id } }
+            }
+            val estimate = picked.sumOf { chapter ->
+                val choice = sizes[chapter.id]
+                when {
+                    !mp3 -> chapter.duration * 96L
+                    choice == null || align || mode != 0 -> chapter.duration * 12L
+                    else -> choice.mp3 + (chapter.duration - choice.wavMs) * 12L
                 }
             }
-            val mb = picked.sumOf { it.duration } * 96L / (1024 * 1024)
-            Hint(
-                "已选 ${picked.size} 章 · WAV 约 ${mb.coerceAtLeast(if(picked.isEmpty()) 0 else 1)} MB，不含额外停顿。需要单章大小的临时空间。"
-            )
-            MainButton(
-                if (picked.size <= 1) "导出 WAV" else "导出 ZIP",
-                Modifier.fillMaxWidth(),
-                idle && picked.isNotEmpty(),
-            ) {
-                val title = ArchiveAudio.title(book.name)
-                exportIds = picked.map { it.id }.toLongArray()
-                exportMode = mode
-                if (picked.size == 1)
-                    wav.launch("$title - ${ArchiveAudio.filename(picked.single())}")
-                else zip.launch("$title - ${picked.size} 章.zip")
+            val type = if (mp3) "MP3" else "WAV"
+            val one = picked.singleOrNull()
+            if (!mp3) Hint("将现有录音转为 WAV。已删除的原始音质无法还原。")
+            if (one != null) Heading("第 ${one.no} 章 · ${one.title}", size = 16)
+            Hint(when {
+                picked.isEmpty() -> "选择一章可直接分享，多章将打包为 ZIP。"
+                one != null -> "约 ${estimate.storageLabel()} · 保留本机录音"
+                else -> "已选 ${picked.size} 章 · 约 ${estimate.storageLabel()}\n单章可分享，多章将导出 ZIP。"
+            })
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (one != null)
+                    OutlinedButton({
+                        val format = mp3
+                        val pacing = mode
+                        val level = align
+                        show = false
+                        vm.run("准备分享") {
+                            task.start()
+                            val chooser = vm.io {
+                                val live = checkNotNull(vm.db.chapter(one.id)?.takeIf {
+                                    it.done && it.book == book.id
+                                }) { "章节已变化，请重新选择" }
+                                shareChapter(vm.app, vm.db, live, format, pacing, level, task::update)
+                            }
+                            context.startActivity(chooser)
+                        }
+                    }, Modifier.weight(1f).heightIn(min = 48.dp), idle) { Text("分享所选章") }
+                MainButton(
+                    if (picked.size <= 1) "导出 $type" else "导出 ZIP",
+                    Modifier.weight(1f),
+                    idle && picked.isNotEmpty(),
+                ) {
+                    // Stay within the filesystem component limit even with a long CJK title.
+                    val title = ArchiveAudio.title(book.name).take(20)
+                    exportIds = picked.map { it.id }.toLongArray()
+                    exportMode = mode
+                    exportMp3 = mp3
+                    exportAlign = align
+                    if (one != null)
+                        (if (mp3) music else wav).launch("$title - ${ArchiveAudio.filename(one, mp3)}")
+                    else zip.launch("$title - ${picked.size} 章.zip")
+                }
             }
         }
+}
+
+@Composable
+internal fun ChapterPicker(chapters: List<Chapter>, selection: Set<Long>, choose: (Set<Long>) -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Heading("选择章节", Modifier.weight(1f), 16)
+        TextButton({ choose(chapters.map { it.id }.toSet()) }) { Text("全选") }
+        TextButton({ choose(emptySet()) }) { Text("取消全选") }
+    }
+    var query by rememberSaveable { mutableStateOf("") }
+    if (chapters.size > 8)
+        OutlinedTextField(
+            query,
+            { query = it },
+            Modifier.fillMaxWidth(),
+            label = { Text("查找章名或章号") },
+            singleLine = true,
+        )
+    val state = rememberLazyListState(chapters.indexOfFirst { it.id in selection }.coerceAtLeast(0))
+    LaunchedEffect(query) { if (query.isNotBlank()) state.scrollToItem(0) }
+    LazyColumn(Modifier.fillMaxWidth().heightIn(max = 192.dp), state = state) {
+        items(
+            chapters.filter {
+                query.isBlank() ||
+                    it.title.contains(query, true) ||
+                    it.no.toString() == query
+            },
+            key = { it.id },
+        ) { ch ->
+            val checked = ch.id in selection
+            Row(
+                Modifier.fillMaxWidth()
+                    .toggleable(checked, role = Role.Checkbox) {
+                        choose(if (it) selection + ch.id else selection - ch.id)
+                    }
+                    .heightIn(min = 48.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Checkbox(checked, null)
+                Text("${ch.no} · ${ch.title}", Modifier.weight(1f).padding(horizontal = 8.dp),
+                    maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                Hint(ch.duration.clock())
+            }
+        }
+    }
 }

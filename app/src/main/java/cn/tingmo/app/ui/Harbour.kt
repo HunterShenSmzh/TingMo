@@ -272,7 +272,7 @@ internal fun ShortAction(
 @Composable
 internal fun LastBook(vm: Reader, book: Book, reading: Boolean, listen: Boolean) {
     fun resume() {
-        if (reading) vm.read(book, book.reading) else vm.play(book.chapter)
+        if (reading) vm.read(book, book.reading) else vm.resumeListening(book)
     }
     Box(Modifier.fillMaxWidth().clip(regular).clickable { resume() }) {
         val separate = reading && listen && book.reading != book.chapter
@@ -316,7 +316,7 @@ internal fun LastBook(vm: Reader, book: Book, reading: Boolean, listen: Boolean)
                 }
                 if (reading && listen && book.reading == book.chapter)
                     FilledIconButton(
-                        { vm.play(book.chapter) },
+                        { vm.resumeListening(book) },
                         colors =
                             IconButtonDefaults.filledIconButtonColors(
                                 containerColor = Color(0xFF423340),
@@ -332,7 +332,7 @@ internal fun LastBook(vm: Reader, book: Book, reading: Boolean, listen: Boolean)
                     Modifier.fillMaxWidth()
                         .clip(small)
                         .background(Color(0xCC292538))
-                        .clickable { vm.play(book.chapter) }
+                        .clickable { vm.resumeListening(book) }
                         .heightIn(min = 48.dp)
                         .padding(horizontal = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,

@@ -7,7 +7,9 @@ import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.*
-import androidx.compose.material.icons.rounded.*
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -312,7 +314,57 @@ private fun LazyListScope.deviceSettings(vm: Reader) {
     item { ReaderThemeTools(vm) }
     item { ArchivePanel(vm) }
     item { PrivacyPanel(vm) }
-    item { Hint("听墨  ${BuildConfig.VERSION_NAME}") }
+    item { AboutTingMo() }
+}
+
+private const val REPOSITORY = "https://github.com/HunterShenSmzh/TingMo"
+
+@Composable
+private fun AboutTingMo() {
+    val handler = LocalUriHandler.current
+    var failed by remember { mutableStateOf<String?>(null) }
+    fun open(link: String) {
+        try {
+            handler.openUri(link)
+        } catch (_: IllegalArgumentException) {
+            failed = link
+        } catch (_: SecurityException) {
+            failed = link
+        }
+    }
+    Panel {
+        Heading("听墨  ${BuildConfig.VERSION_NAME}")
+        ProjectLink("软件更新", "在 GitHub 查看最新正式版") { open("$REPOSITORY/releases/latest") }
+        HorizontalDivider()
+        ProjectLink("GitHub 仓库", REPOSITORY.substringAfter("github.com/")) { open(REPOSITORY) }
+    }
+    failed?.let { link ->
+        Modal("无法打开链接", { failed = null }) {
+            Hint("长按复制下面的地址，在浏览器中打开。")
+            SelectionContainer { Text(link) }
+        }
+    }
+}
+
+@Composable
+private fun ProjectLink(title: String, detail: String, open: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clip(small)
+            .clickable(role = Role.Button, onClick = open)
+            .heightIn(min = 56.dp).padding(vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f).padding(end = 12.dp)) {
+            Text(title, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+            Hint(detail)
+        }
+        Icon(
+            Icons.AutoMirrored.Rounded.OpenInNew,
+            contentDescription = null,
+            modifier = Modifier.size(20.dp),
+            tint = colors.primary,
+        )
+    }
 }
 
 @Composable

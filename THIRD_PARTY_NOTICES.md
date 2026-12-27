@@ -11,6 +11,7 @@
 | [AndroidX](https://github.com/androidx/androidx)、[Media3](https://github.com/androidx/media) | Compose、Material、Activity、Lifecycle 和播放 | [Apache-2.0](licenses/Apache-2.0.txt) |
 | [OkHttp](https://github.com/square/okhttp) | HTTP 客户端 | [Apache-2.0](licenses/Apache-2.0.txt) |
 | [jsoup](https://jsoup.org/) | HTML、XML 与书源解析 | [MIT](licenses/jsoup-MIT.txt)，Jonathan Hedley |
+| [jump3r 1.0.5](https://repo.maven.apache.org/maven2/de/sciss/jump3r/1.0.5/jump3r-1.0.5-sources.jar) | 离线 MP3 编码，LAME 的 Java 移植，未修改上游代码 | [LGPL-2.1-or-later](app/src/main/assets/LGPL-2.1.txt)，LAME Project、Ken Händel、Vadym Vikulin、Hanns Holger Rutz |
 
 OkHttp 包内的 `publicsuffixes.gz` 根据 [Public Suffix List](https://publicsuffix.org/list/public_suffix_list.dat) 编译，其上游 NOTICE 指明该数据使用 [MPL 2.0](https://mozilla.org/MPL/2.0/)。
 

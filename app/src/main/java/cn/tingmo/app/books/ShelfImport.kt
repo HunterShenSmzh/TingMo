@@ -18,6 +18,7 @@ internal data class ShelfSource(
     val name: String,
     val modified: Long = 0,
     val bytes: Long = 0,
+    val folder: ShelfFolder? = null,
 ) {
     val key: String
         get() = uri.toString().digest()
@@ -125,11 +126,18 @@ private suspend fun walkTree(
     val queue = ArrayDeque<Pair<String, String>>()
     val seen = mutableSetOf<String>()
     val root = DocumentsContract.getTreeDocumentId(tree)
-    queue.add(root to root.substringAfterLast('/'))
+    val rootUri = DocumentsContract.buildDocumentUriUsingTree(tree, root)
+    val rootName = runCatching {
+        context.contentResolver.query(rootUri, arrayOf(Document.COLUMN_DISPLAY_NAME), null, null, null)
+            ?.use { if (it.moveToFirst()) it.getString(0) else null }
+    }.getOrNull() ?: if (tree.authority == "com.android.externalstorage.documents")
+        root.substringAfterLast('/').substringAfterLast(':') else ""
+    queue.add(root to rootName)
     seen += root
     while (queue.isNotEmpty() && !cancel.get()) {
         currentCoroutineContext().ensureActive()
         val (parent, folder) = queue.removeFirst()
+        val source = ShelfFolder.document(tree, parent, folder)
         onDir(folder)
         try {
             context.childrenOf(tree, parent) { id, name, isDir, modified, bytes ->
@@ -143,6 +151,7 @@ private suspend fun walkTree(
                             name,
                             modified,
                             bytes,
+                            source,
                         )
                     if (files.size % 100 == 0) onDir(folder)
                 }
@@ -238,9 +247,10 @@ class ShelfImport {
                                         }
                                 }
                                     .getOrNull() ?: uri.lastPathSegment.orEmpty()
-                            files += ShelfSource(uri, name)
+                            files += ShelfSource(uri, name, folder = ShelfFolder.selected(uri))
                         }
                     val existing = vm.db.books().mapTo(mutableSetOf()) { it.id }
+                    val folders = FolderImport()
                     result = result.copy(finding = false, found = files.size)
                     for (file in files) {
                         if (stop.get()) break
@@ -249,11 +259,13 @@ class ShelfImport {
                         try {
                             val previous = if (force) null else vm.db.scanMatch(file, encoding)
                             if (previous != null) {
+                                folders.add(file.folder, file.name, previous)
                                 if (group > 0) vm.db.assignGroup(setOf(previous), group, true)
                                 result = result.copy(skipped = result.skipped + 1)
                             } else {
                                 val books =
-                                    vm.importBooks(file.uri, encoding, stop::get, ::fail, selection)
+                                    vm.importBooks(file.uri, encoding, stop::get, ::fail, selection,
+                                        folders = folders, folder = file.folder)
                                 if (group > 0 && books.isNotEmpty())
                                     vm.db.assignGroup(books.toSet(), group, true)
                                 if (books.size == 1 && !file.name.endsWith(".zip", true))
@@ -271,6 +283,13 @@ class ShelfImport {
                             fail(file.name, e)
                         }
                         result = result.copy(done = result.done + 1)
+                    }
+                    if (!stop.get()) {
+                        val count = folders.apply(vm.db)
+                        if (count > 0) result = result.copy(
+                            note = listOf(result.note, "已将 $count 本书归入系列。")
+                                .filter { it.isNotBlank() }.joinToString(" ")
+                        )
                     }
                     state = result.copy(running = false, stopped = stop.get())
                 }

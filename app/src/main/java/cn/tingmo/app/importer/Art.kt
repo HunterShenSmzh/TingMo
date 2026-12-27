@@ -78,8 +78,8 @@ internal fun storeBookImage(
     }
 }
 
-fun saveBookArt(context: Context, db: SQLiteDatabase, id: Long, m: Manuscript) {
-    val art = m.art ?: return
+internal fun saveBookArt(context: Context, db: SQLiteDatabase, id: Long, art: BookArt?) {
+    if (art == null) return
     if (art.cover == null && art.chapters.isEmpty()) return
     val chapters = mutableMapOf<Int, Long>()
     db.rawQuery("SELECT num,id FROM chapters WHERE book=?", arrayOf(id.toString())).use {

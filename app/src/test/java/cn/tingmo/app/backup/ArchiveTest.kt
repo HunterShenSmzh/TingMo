@@ -303,6 +303,7 @@ class ArchiveTest {
             val ch = db.prepare()
             val side = db.add(Importer.text("外传", "晴推开窗。"))
             val sid = db.saveSeries(Series(0, "月光", listOf(side, ch.book)))
+            db.setSkipExtras(side, false)
             val p =
                 db.seriesPeople(sid)
                     .single { it.actor.name == "晴" }
@@ -314,6 +315,7 @@ class ArchiveTest {
             db.dissolveSeries(sid)
             LocalArchive.restore(app, db, backup.inputStream())
             assertEquals(listOf(side, ch.book), db.seriesFor(side)?.books)
+            assertFalse(db.skipExtras(ch.book))
             assertEquals(p, db.seriesPeople(sid).single { it.actor.name == "晴" })
             assertEquals(setOf("晴"), db.localVoices(ch.book))
             assertEquals(words, db.pronunciation(ch.book))

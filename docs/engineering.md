@@ -1,5 +1,20 @@
 # 实现与校验规则
 
+## 1.5.0 息屏制作
+
+- [ProductionRuntime](../app/src/main/java/cn/tingmo/app/production/ProductionRuntime.kt) 只在前台制作服务存续时监听默认网络、系统阻止事件和屏幕变化。使用带 10 分钟超时的非计数唤醒锁，每 4 分钟续期。取消、完成、异常和销毁均收尾。系统对 [dataSync 前台服务的时长限制](https://developer.android.com/develop/background-work/services/fgs/timeout)仍生效。
+- [ProductionNetwork](../app/src/main/java/cn/tingmo/app/production/ProductionNetwork.kt) 按任务共享联网状态。MOSS 配音由 RequestGate 控制重试间隔与并发，DeepSeek 在请求边界恢复，程序不重跑整章。网关状态和提交不明的请求保留预算预留，明确未连通或限流会释放对应语音预留。音色创建、无效数据、存储问题与权限错误不执行自动补发。
+- 制作记录仅存于本机，消息使用固定字段，禁止写入异常原文、链接、音色 ID、书名和正文。查看路径和恢复条件见[息屏制作与诊断](guide.md#息屏制作与诊断)。
+
+## 1.5.0 目录和听书范围
+
+- TXT 与单文件共用 64 MiB 上限。先按块校验编码并统计标题规则，再按文件顺序逐节计算原有内容指纹。只对新书重读本地临时文件，在同一事务里写入章节及原始字节。章节序号来自写入顺序，标题中的数字不参与排序和去重。重排预览只保留前六个标题和一小段正文。
+- TXT 原始数据每块 48 KiB，按旧格式写入 `text_sources`，备份恢复和重新分章沿用相同的文件上限。即使原文没有换行，导入时也只缓存当前小节和读取缓冲区。
+- 数据库版本 21。导入和旧库升级时按整章建立 `chapter_extras`，不改原文、分章、定位或音频键。独立书和系列的完整目录偏好分别保存在 `book_unfiltered` 和 `series_unfiltered`。这些表和手动移出的记录 `shelf_detached` 随书库备份，旧备份恢复时从原文补建识别结果。
+- 目录扫描把父目录的文件提供方和文档标识一起计算摘要，ZIP 则按归档文件和内部相对目录区分。目录映射 `shelf_folders` 和增量扫描缓存只留在本机。按正文去重后再归档，增量扫描命中的书仍参与匹配。已归档的书不会被移动，手动移出或解散系列时记录例外。
+- `automaticScope` 只过滤自动选择的后续章节和整书制作范围。手动选章、指定句、已入队任务、当前收听断点和自选播放队列保留。上下卷共用开关，跨卷合成仍受用户原有授权和限额控制。
+- 最近收听根据有收听记录的书的 `used` 时间选择。读取保存的原句和偏移后按实际文件判断可播性，不依赖整章完成数。选公用音色时将跨卷保留声作为排序因素，候选池不够时允许复用。
+
 [源码导航](code-map.md)按功能列出了入口文件和测试。
 
 ## 原文和标记分离
@@ -84,7 +99,9 @@
 
 ## 有声书导出
 
-- [整书导出](../app/src/main/java/cn/tingmo/app/backup/AudioEdition.kt)沿用逐句解码、48 kHz 单声道 PCM16、响度与停顿处理，按写入样本位置生成 SRT。[Android 平台编码器](https://developer.android.com/media/platform/supported-formats)提供 AAC-LC，逐章 ADTS 或按册连续编码为 M4B。M4B 使用 `chpl` 章节表，按[格式的 255 条标记上限](https://www.ffmpeg.org/doxygen/trunk/movenc_8c_source.html)和 12 小时估算分册，索引落盘。MP3 走兼容帧直接拼接，移除原 ID3 和 Xing/Info 头，按帧累计时间。不附带外部编解码器。
+- [整书导出](../app/src/main/java/cn/tingmo/app/backup/AudioEdition.kt)沿用逐句解码、48 kHz 单声道 PCM16、响度与停顿处理，按写入样本位置生成 SRT。[Android 平台编码器](https://developer.android.com/media/platform/supported-formats)提供 AAC-LC，逐章 ADTS 或按册连续编码为 M4B。M4B 使用 `chpl` 章节表，按[格式的 255 条标记上限](https://www.ffmpeg.org/doxygen/trunk/movenc_8c_source.html)和 12 小时估算分册，索引落盘。MP3 走兼容帧直接拼接，移除原 ID3 和 Xing/Info 头，按帧累计时间。WAV 使用 jump3r 进行本地 MP3 编码。
+- 数据库版本 22 增加 `mp3_parts`。每章的 WAV 分句独立编码为 48 kHz、96 kbps 单声道帧，依次写入同一文件。索引记录每句的偏移、长度、校验值和首尾静音。重新读取文件核对帧与校验值后，按章原子提交，保留原音时不切换播放引用。删除原音前检查其他台词和重配历史的引用。
+- 播放、试听和导出仅访问该句的字节范围。备份把当前压缩录音按句写入，恢复时无需原来的索引。分享仅授权临时目录中的单个文件，启动或再次分享时清理超过一天的分享副本。
 
 ## 备份、录音历史与费用估算
 

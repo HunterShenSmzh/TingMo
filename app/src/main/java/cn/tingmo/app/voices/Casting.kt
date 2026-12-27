@@ -24,7 +24,12 @@ object Casting {
     fun tags(s: String) =
         groups.indices.filterTo(mutableSetOf()) { i -> groups[i].any { s.contains(it, true) } }
 
-    fun assign(actors: List<Actor>, all: List<Voice>, only: Set<String>? = null): List<Actor> {
+    fun assign(
+        actors: List<Actor>,
+        all: List<Voice>,
+        only: Set<String>? = null,
+        reserved: Set<String> = emptySet(),
+    ): List<Actor> {
         fun eligible(a: Actor) =
             a.voice.isBlank() && !a.designPending && (only == null || a.name in only)
         if (actors.none(::eligible)) return actors
@@ -73,6 +78,8 @@ object Casting {
                 if (a.style.isNotBlank() && (a.style in v.tags || a.style in v.name)) s += 28
                 if (a.name == NARRATOR && 10 in style) s += 100
                 if (a.name != NARRATOR && 11 in style) s += 20
+                // Only break close matches. An unsuitable voice is worse than reuse.
+                if (v.id in reserved && v.id !in used) s -= 32
                 if (v.id in leads) s -= 290
                 if (a.rank <= 1 && style.isNotEmpty() && leads.any { profiles[it] == style })
                     s -= 35

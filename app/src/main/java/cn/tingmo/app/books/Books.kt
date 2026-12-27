@@ -434,7 +434,7 @@ private fun ShelfHome(vm: Reader) {
                 }
             } else {
                 val lastRead = all.filter { it.reading != 0L }.maxByOrNull { it.opened }
-                val latest = all.firstOrNull { it.chapter != 0L && it.ready > 0 }
+                val latest = all.lastListened()
                 val recent = lastRead ?: latest
                 val showRecent = !filter && group == 0L
                 if (showRecent && recent != null)
@@ -454,7 +454,7 @@ private fun ShelfHome(vm: Reader) {
                 )
                     item(span = { GridItemSpan(maxLineSpan) }) {
                         Surface(
-                            onClick = { vm.play(latest.chapter) },
+                            onClick = { vm.resumeListening(latest) },
                             shape = regular,
                             color = colors.surface,
                         ) {

@@ -142,7 +142,7 @@ internal fun Voice.matchesVoice(query: String): Boolean {
  * A role can be rebound while its old recording is still playable. In that case only the stored
  * prior voice fingerprint identifies the sound in the file.
  */
-internal fun Library.privateVoiceClip(key: String, id: String): File? {
+internal fun Library.privateVoiceClip(key: String, id: String): Recording? {
     if (id.isBlank() || key.isBlank()) return null
     return readableDatabase
         .rawQuery(
@@ -158,8 +158,8 @@ internal fun Library.privateVoiceClip(key: String, id: String): File? {
         )
         .use { c ->
             while (c.moveToNext()) {
-                val file = file(c.getString(0))
-                if (file.length() == c.getLong(1)) return@use file
+                val clip = recording(c.getString(0))
+                if (clip.size == c.getLong(1)) return@use clip
             }
             null
         }

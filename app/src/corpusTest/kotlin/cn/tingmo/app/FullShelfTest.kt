@@ -66,13 +66,8 @@ class FullShelfTest {
                 .map {
                     it.substringBefore('\t') to File(it.substringAfter('\t'))
                 }
-        val largest =
-            rows
-                .filter { it.first != "-" }
-                .groupingBy { it.first }
-                .eachCount()
-                .maxBy { it.value }
-                .key
+        val sizes = rows.filter { it.first != "-" }.groupingBy { it.first }.eachCount()
+        val largest = sizes.maxBy { it.value }.key
         val db = ViewModelProvider(ui.activity)[Reader::class.java].db
         val groups = linkedMapOf<String, MutableList<Long>>()
         val errors = mutableListOf<Int>()
@@ -80,18 +75,17 @@ class FullShelfTest {
         try {
             waitFor("导入第一本书")
             log?.writeText("inputs=${rows.size}\n")
-            for ((i, row) in
-                rows.withIndex().sortedBy { if (it.value.first == largest) 1 else 0 }) {
+            // Import the two drag targets last so both remain visible with a large standalone shelf.
+            for ((i, row) in rows.withIndex().sortedBy { sizes[it.value.first] ?: 0 }) {
                 val (group, file) = row
-                val manuscript =
+                val id =
                     try {
-                        Importer.fromFile(file, file.name)
+                        db.add(Importer.open(file, file.name))
                     } catch (e: Exception) {
                         errors.add(i + 1)
                         log?.appendText("error=${i+1} ${e.javaClass.simpleName}\n")
                         continue
                     }
-                val id = db.add(manuscript)
                 groups.getOrPut(group) { mutableListOf() }.add(id)
                 if (i % 10 == 0) log?.appendText("processed=${groups.values.sumOf { it.size }}\n")
             }
@@ -222,6 +216,10 @@ class FullShelfTest {
             log?.appendText(
                 "manual=ok series-voice=ok private=ok independent=ok alias=ok archived-audio=ok\n"
             )
+            // The last-volume test leaves this series empty. Restore its real order to
+            // exercise the shared production and listening preference on the first volume.
+            val empty = db.allSeries().single { it.title == largest }
+            db.saveSeries(empty.copy(books = original))
             checkProduction(db, original.first())
             log?.appendText(
                 "details=ok read-anchor=ok sample=ok select=ok direct=ok analyze=ok proof=ok reviewed=ok play=ok\n"
@@ -307,11 +305,54 @@ class FullShelfTest {
         tap("制作有声书")
         waitFor("分析整本书")
         capture("make")
+        val scope = "自动跳过非正文"
+        ui.onNodeWithText(scope).assertIsOn()
+        val automatic = chapters.automaticScope(true)
+        if (automatic.size < chapters.size) {
+            tap("本系列 · 本卷跳过 ${chapters.size - automatic.size} 章 · 查看")
+            waitFor("跳过的章节")
+            capture("skipped")
+            icon("关闭")
+        }
         tap("分析整本书")
         waitFor("立即生成台本")
         Assert.assertEquals(1, vm.action)
+        Assert.assertEquals(automatic.map { it.id }, vm.confirm.map { it.id })
+        cancel()
+        tap(scope)
+        ui.waitUntil(7000) {
+            ui.onAllNodes(hasText(scope) and isOff()).fetchSemanticsNodes().isNotEmpty() &&
+                !vm.working
+        }
+        Assert.assertFalse(db.skipExtras(id))
+        Assert.assertFalse(vm.data.skipExtras)
+        tap("分析整本书")
+        waitFor("立即生成台本")
         Assert.assertEquals(chapters.map { it.id }, vm.confirm.map { it.id })
         cancel()
+        ui.runOnIdle { vm.back() }
+        waitFor("书籍详情")
+        icon("管理书籍")
+        tap("连续收听")
+        waitFor(scope)
+        ui.onNodeWithText(scope).assertIsOff()
+        tap(scope)
+        capture("continuous-scope")
+        tap("自动合成后续章节")
+        ui.onAllNodesWithContentDescription("关闭").onLast().assertIsDisplayed()
+        ui.onNodeWithText("本书不限额 · 开启自动合成").assertIsDisplayed()
+        capture("continuous-options")
+        ui.onNodeWithText("自动合成后续章节").performScrollTo().performClick()
+        ui.onNodeWithText("保存").assertIsDisplayed().performClick()
+        ui.waitUntil(7000) {
+            ui.onAllNodesWithText(scope).fetchSemanticsNodes().isEmpty() &&
+                vm.data.skipExtras && !vm.working
+        }
+        Assert.assertTrue(db.skipExtras(id))
+        icon("关闭")
+        tap("制作有声书")
+        waitFor("分析整本书")
+        ui.onNodeWithText(scope).assertIsOn()
         tap("试配一段")
         waitFor("查看试配用量")
         capture("sample")
@@ -769,8 +810,11 @@ class FullShelfTest {
         val panel = ui.onNodeWithTag("series-panel").fetchSemanticsNode().boundsInRoot
         val grid = pages.fetchSemanticsNode().boundsInRoot
         val start = Offset(grid.width / 6f, grid.height / 6f)
-        val top = Offset(grid.width / 2, panel.top - grid.top - 10f)
-        val bottom = Offset(grid.width / 2, panel.bottom - grid.top + 10f)
+        // Stay in the shelf margin. The center may cover a real destination folder, whose
+        // hover preview correctly supersedes the return-to-shelf hint.
+        val margin = panel.left - grid.left + 2f
+        val top = Offset(margin, panel.top - grid.top - 10f)
+        val bottom = Offset(margin, panel.bottom - grid.top + 10f)
         val left = Offset(panel.left - grid.left - 10f, grid.height / 2)
         val right = Offset(panel.right - grid.left + 10f, grid.height / 2)
         fun pickUp() {
@@ -786,7 +830,7 @@ class FullShelfTest {
             down(2, top)
             up(2)
             down(2, center)
-            moveTo(2, bottom, 100)
+            moveTo(2, bottom.copy(x = center.x), 100)
             up(2)
             moveTo(7, Offset(start.x, -8f), 64)
         }
@@ -858,12 +902,12 @@ class FullShelfTest {
         singlePage.performTouchInput {
             down(Offset(width / 6f, height / 2f))
             advanceEventTime(700)
-            moveTo(Offset(width / 6f, frame.bottom - area.top + 12f), 80)
+            moveTo(Offset(frame.left - area.left + 2f, frame.bottom - area.top + 12f), 80)
             up()
         }
         ui.waitUntil(7000) { ui.onAllNodesWithTag("folder-pages").fetchSemanticsNodes().isEmpty() }
-        ui.onNodeWithText(db.books().first { it.id == last }.name).assertIsDisplayed()
         capture("last-volume")
+        ui.onNodeWithText(db.books().first { it.id == last }.name).assertIsDisplayed()
         val empty = db.allSeries().single { it.id == series.id }
         Assert.assertTrue(empty.books.isEmpty())
         Assert.assertEquals(people, db.seriesPeople(series.id))

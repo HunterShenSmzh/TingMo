@@ -19,6 +19,10 @@ data class Book(
     val opened: Long = 0,
 )
 
+// A read updates opened, but only audio playback updates used on a book with a saved cue.
+internal fun List<Book>.lastListened(): Book? =
+    filter { it.chapter > 0 }.maxByOrNull { it.used }
+
 data class Passage(
     val chapter: Long,
     val title: String,
@@ -44,6 +48,7 @@ data class Chapter(
     val hubModel: String = if (usesHub) BREEZE_MODEL else "",
     val listeningLanguage: ListeningLanguage = ListeningLanguage(),
     val recordedLanguage: ListeningLanguage = ListeningLanguage(),
+    val extraReason: String = "",
 ) {
     val makingAudio
         get() = queue == 2 || queue == REVIEWED_AUDIO

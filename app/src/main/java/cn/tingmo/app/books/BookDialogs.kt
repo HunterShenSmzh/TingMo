@@ -9,6 +9,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.*
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -16,6 +17,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.*
 import androidx.compose.ui.geometry.*
 import androidx.compose.ui.graphics.*
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.*
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.*
@@ -33,78 +35,125 @@ internal fun BookManagement(
     close: () -> Unit,
     editBook: () -> Unit,
     editGroups: () -> Unit,
-    requestRemoval: (Int) -> Unit,
+    requestRemoval: () -> Unit,
 ) {
+    var panel by remember(b.id) { mutableIntStateOf(0) }
+    if (panel == 1) return ContinuousDialog(vm, b.id) { panel = 0 }
+    if (panel == 2) return CacheManager(vm, b) { panel = 0 }
     Modal("管理书籍", { close() }) {
-        Heading(b.name)
-        var panel by remember { mutableIntStateOf(0) }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton({ panel = 1 }, Modifier.weight(1f)) { Text("连续收听") }
-            OutlinedButton({ panel = 2 }, Modifier.weight(1f)) { Text("缓存管理") }
+        val bill = vm.data.bill
+        val large = LocalDensity.current.fontScale > 1.25f
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = gap) {
+            Cover(b, 54)
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Heading(b.name, size = 16, limit = 3)
+                Hint("${b.format} · ${b.chars} 字 · ${b.count} 章")
+            }
         }
-        if (panel == 1) ContinuousDialog(vm, b.id) { panel = 0 }
-        if (panel == 2) CacheManager(vm, b) { panel = 0 }
-        Hint("${b.format} · ${b.chars} 字 · ${b.count} 章")
-        if (!description.isNullOrBlank()) Text(description.orEmpty())
-        OutlinedButton(
-            {
-                close()
-                editBook()
-            },
-            Modifier.fillMaxWidth(),
-            enabled = description != null,
+        FlowRow(
+            Modifier.fillMaxWidth().background(colors.surfaceContainerLow, small).padding(12.dp),
+            maxItemsInEachRow = if (large) 1 else 2,
+            horizontalArrangement = gap,
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Text("编辑书籍资料")
+            Column(Modifier.weight(1f)) {
+                Hint("音频占用")
+                Heading(bill.bytes.storageLabel(), size = 16)
+            }
+            Column(Modifier.weight(1f)) {
+                Hint("本书估算费用")
+                Heading(bill.range, size = 16, limit = 4)
+            }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(
-                {
-                    close()
-                    editGroups()
-                },
-                Modifier.weight(1f),
-            ) {
-                Text("设置分组")
-            }
-            val pinned = b.id in shelf.pinned
-            OutlinedButton(
-                {
-                    vm.run("更新置顶") {
-                        vm.io { vm.db.pinBooks(setOf(b.id), !pinned) }
-                        close()
-                    }
-                },
-                Modifier.weight(1f),
-            ) {
-                Text(if (pinned) "取消置顶" else "置顶")
-            }
+        FlowRow(
+            Modifier.fillMaxWidth(),
+            maxItemsInEachRow = if (large) 1 else 2,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            BookShortcut("连续收听", Icons.Rounded.Headphones, Modifier.weight(1f),
+                colors.primary, colors.onPrimary) { panel = 1 }
+            BookShortcut("缓存管理", Icons.Rounded.Folder, Modifier.weight(1f),
+                colors.secondary.copy(alpha = .14f), colors.secondary) { panel = 2 }
         }
         var pronunciation by remember { mutableStateOf(false) }
         if (pronunciation) PronunciationDialog(vm, b, vm.data.series) { pronunciation = false }
-        OutlinedButton({ pronunciation = true }, Modifier.fillMaxWidth()) { Text("读音词典") }
-        BookTools(vm, b)
-        SourceRefresh(vm, b)
-        ChapterExport(vm, b)
-        SizeLabel(vm.data.bill)
-        Hint("本书估算费用  ${vm.data.bill.range}")
-        OutlinedButton(
-            {
+        Column {
+            val pinned = b.id in shelf.pinned
+            Row(
+                Modifier.fillMaxWidth().background(
+                    if (pinned) colors.primaryContainer else Color.Transparent, small
+                ).toggleable(pinned, enabled = vm.busy.isBlank(), role = Role.Switch) { value ->
+                    vm.run("更新置顶") {
+                        vm.io { vm.db.pinBooks(setOf(b.id), value) }
+                    }
+                }.padding(horizontal = 10.dp).heightIn(min = 48.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = gap,
+            ) {
+                val tint = if (pinned) colors.primary else colors.onSurface
+                Icon(Icons.Rounded.PushPin, null, Modifier.size(20.dp), tint)
+                Text(if (pinned) "已置顶" else "置顶", Modifier.weight(1f), color = tint, fontSize = 15.sp)
+                Switch(pinned, null)
+            }
+            BookOption("编辑书籍资料", Icons.Rounded.Edit, enabled = description != null) {
                 close()
-                requestRemoval(1)
-            },
-            Modifier.fillMaxWidth(),
-        ) {
-            Text("清空本书音频")
-        }
-        TextButton(
-            {
+                editBook()
+            }
+            BookOption("设置分组", Icons.Rounded.Category) {
                 close()
-                requestRemoval(2)
-            },
-            Modifier.fillMaxWidth(),
-        ) {
-            Text("移出书架", color = colors.error)
+                editGroups()
+            }
+            if (!description.isNullOrBlank()) Hint(description, Modifier.padding(10.dp))
+            HorizontalDivider(Modifier.padding(vertical = 4.dp))
+            BookOption("读音词典", Icons.Rounded.RecordVoiceOver) { pronunciation = true }
+            BookTools(vm, b)
+            SourceRefresh(vm, b)
         }
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            ChapterExport(vm, b)
+            TextButton(
+                {
+                    close()
+                    requestRemoval()
+                },
+                Modifier.fillMaxWidth(),
+            ) {
+                Text("移出书架", color = colors.error)
+            }
+        }
+    }
+}
+
+@Composable
+private fun BookShortcut(
+    label: String, icon: ImageVector, modifier: Modifier,
+    background: Color, foreground: Color, click: () -> Unit,
+) {
+    Surface(onClick = click, modifier = modifier, shape = small, color = background, contentColor = foreground) {
+        Row(
+            Modifier.heightIn(min = 52.dp).padding(horizontal = 6.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(icon, null, Modifier.size(21.dp))
+            Text(label, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+        }
+    }
+}
+
+@Composable
+internal fun BookOption(label: String, icon: ImageVector, enabled: Boolean = true, click: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clickable(enabled = enabled, role = Role.Button, onClick = click)
+            .heightIn(min = 48.dp).padding(horizontal = 10.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = gap,
+    ) {
+        Icon(icon, null, Modifier.size(20.dp), colors.secondary)
+        Text(label, Modifier.weight(1f), fontSize = 15.sp,
+            color = if (enabled) colors.onSurface else colors.onSurfaceVariant)
+        Icon(Icons.Rounded.ChevronRight, null, Modifier.size(19.dp), colors.onSurfaceVariant)
     }
 }
 
@@ -208,10 +257,11 @@ internal fun ChapterSelection(
                                         overflow = TextOverflow.Ellipsis,
                                         fontSize = 15.sp,
                                     )
-                                    if (ch.done || ch.scripted || ch.isAppendix())
+                                    if (ch.done || ch.scripted || ch.extraReason.isNotEmpty() || ch.isAppendix())
                                         Hint(
                                             if (ch.done) "已有录音"
-                                            else if (ch.scripted) "已有台本" else "后记或附录"
+                                            else if (ch.scripted) "已有台本"
+                                            else ch.extraReason.ifEmpty { "后记或附录" }
                                         )
                                 }
                             }

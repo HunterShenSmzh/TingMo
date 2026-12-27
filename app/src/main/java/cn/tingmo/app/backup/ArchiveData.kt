@@ -206,8 +206,15 @@ internal object LocalArchive {
                     ArchiveRows.assets(db, spec.audio) { key, size ->
                         if (size == 0L) asset("art/$key", File(dir, "art/$key"), 12 * MB)
                         else {
-                            val file = library.file(key)
-                            asset("audio/${file.name}", file, 64 * MB, size)
+                            val source = library.recording(key)
+                            if (!source.packed) asset("audio/${source.file.name}", source.file, 64 * MB, size)
+                            else {
+                                check(size == source.size && size in 1L..64L * MB) { "压缩录音不完整" }
+                                zip.putNextEntry(ZipEntry("audio/$key.mp3"))
+                                source.copyTo(zip)
+                                zip.closeEntry()
+                                if (++files % 20 == 0) report("已备份 $files 个资源")
+                            }
                         }
                     }
                 if (keys != null) {

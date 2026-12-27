@@ -2,7 +2,7 @@ package cn.tingmo.app
 
 import java.io.*
 
-/** Preserve compressed frames when every recording in the chapter is MPEG Layer III. */
+/** Keep compatible MP3 frames and encode just the new PCM takes in a compressed chapter. */
 internal class Mp3Copies(private val out: OutputStream, tags: AudioTags) {
     private var rate = 0
     private var mono = false
@@ -30,11 +30,21 @@ internal class Mp3Copies(private val out: OutputStream, tags: AudioTags) {
         meta.writeTo(out)
     }
 
-    fun append(file: File) {
+    fun append(file: File) = append(Recording(file))
+
+    fun append(clip: Recording) {
+        if (clip.file.extension == "wav") {
+            check(rate == 0 || rate == ArchiveAudio.RATE && mono) { "本章音频格式不一致" }
+            rate = ArchiveAudio.RATE
+            mono = true
+            samples += ChapterMp3.encode(clip.file, out).size / ChapterMp3.FRAME * 1152
+            return
+        }
         val before = samples
         val error = "原录音不是兼容的 MP3，请改选 AAC 或 M4B"
-        DataInputStream(file.inputStream().buffered()).use { source ->
-            var left = file.length()
+        DataInputStream(clip.file.inputStream().buffered()).use { source ->
+            require(source.skip(clip.start) == clip.start) { error }
+            var left = clip.size
             val buf = ByteArray(2048)
             while (left > 0) {
                 require(left >= 4) { error }
