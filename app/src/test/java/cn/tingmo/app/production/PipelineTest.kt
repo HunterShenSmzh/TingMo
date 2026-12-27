@@ -931,21 +931,91 @@ class PipelineTest {
         Unit
     }
 
-    @Test
-    fun secondUncertainSubmissionStopsAndNeverReplaysVoiceCreation() = runBlocking {
+    // Let the server record the POST before losing its response. A TCP close before the
+    // response headers can also look like a connection failure on some hosts.
+    private fun loseResponses(): Cloud {
+        val client =
+            okhttp3.OkHttpClient.Builder()
+                .retryOnConnectionFailure(false)
+                .addInterceptor { chain ->
+                    chain.proceed(chain.request()).close()
+                    throw java.net.SocketException("Response lost after POST")
+                }
+                .build()
+        return Cloud(client, moss = server.url("/").toString().trimEnd('/'))
+    }
+
+    private fun checkUncertainSpeech(api: Cloud) {
         val ch = ready(listOf("你好。"))
         val session = ProductionNetwork(MutableStateFlow(true), {}, {})
-        repeat(3) { server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST)) }
-        val studio = Studio(db, cloud, { 0 }, 0, listOf(1L, 1L, 1L))
-        withContext(session) {
-            val fail = runCatching { studio.produce(ch, cfg) {} }.exceptionOrNull()
-            assertTrue(fail is IOException && "可能重复计费" in fail.userMessage())
-            assertEquals(2, server.requestCount)
-            assertEquals(0, db.chapter(ch.id)!!.ready)
-            assertTrue(runCatching { cloud.design("test", "声音", "测试", true) }.isFailure)
-            assertEquals(3, server.requestCount)
+        val studio = Studio(db, api, { 0 }, 0, listOf(1L, 1L, 1L))
+        val fail = runBlocking(session) { runCatching { studio.produce(ch, cfg) {} }.exceptionOrNull() }
+        assertEquals(2, server.requestCount)
+        val first = server.takeRequest()
+        val second = server.takeRequest()
+        assertEquals("/speech", first.path)
+        assertEquals(first.path, second.path)
+        assertEquals(first.body.readUtf8(), second.body.readUtf8())
+        assertTrue(fail.toString(), fail is IOException && "可能重复计费" in fail.userMessage())
+        assertEquals(0, db.chapter(ch.id)!!.ready)
+        assertTrue(db.charges().isEmpty())
+    }
+
+    @Test
+    fun secondUncertainSpeechSubmissionStops() {
+        repeat(4) { server.enqueue(MockResponse()) }
+        checkUncertainSpeech(loseResponses())
+    }
+
+    @Test
+    fun repeatedTruncatedSpeechStopsWithoutSavingPartialAudio() {
+        repeat(4) {
+            server.enqueue(
+                MockResponse()
+                    .setBody("ID3" + "a".repeat(512))
+                    .setSocketPolicy(SocketPolicy.DISCONNECT_DURING_RESPONSE_BODY)
+            )
         }
-        Unit
+        checkUncertainSpeech(cloud)
+    }
+
+    @Test
+    fun uncertainVoiceCreationIsNeverReplayed() {
+        repeat(4) { server.enqueue(MockResponse()) }
+        val api = loseResponses()
+        val session = ProductionNetwork(MutableStateFlow(true), {}, {}, delays = listOf(1L, 1L, 1L))
+        val failure = runBlocking(session) {
+            runCatching { api.design("test", "声音", "测试", true) }.exceptionOrNull()
+        }
+        assertEquals(1, server.requestCount)
+        val post = server.takeRequest()
+        assertEquals("/voice/generations", post.path)
+        assertTrue(JSONObject(post.body.readUtf8()).getBoolean("create_voice"))
+        assertTrue(failure.toString(), failure is NetworkDrop && failure.uncertain)
+    }
+
+    @Test
+    fun abruptPeerCloseBoundsActualPosts() {
+        val ch = ready(listOf("你好。"))
+        val session = ProductionNetwork(MutableStateFlow(true), {}, {}, delays = listOf(1L, 1L, 1L))
+        repeat(8) {
+            server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST))
+        }
+        val studio = Studio(db, cloud, { 0 }, 0, listOf(1L, 1L, 1L))
+        val speech = runBlocking(session) { runCatching { studio.produce(ch, cfg) {} }.exceptionOrNull() }
+        assertTrue(speech.toString(), speech is IOException)
+        assertEquals(0, db.chapter(ch.id)!!.ready)
+        assertTrue(db.charges().isEmpty())
+        val attempts = server.requestCount
+        assertTrue("Speech POSTs: $attempts", attempts in 1..2)
+        repeat(attempts) { assertEquals("/speech", server.takeRequest().path) }
+
+        val design = runBlocking(session) {
+            runCatching { cloud.design("test", "声音", "测试", true) }.exceptionOrNull()
+        }
+        assertTrue(design.toString(), design is IOException)
+        assertEquals(1, server.requestCount - attempts)
+        assertEquals("/voice/generations", server.takeRequest().path)
     }
 
     @Test
