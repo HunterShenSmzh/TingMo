@@ -21,14 +21,18 @@ import org.robolectric.annotation.Config
 @Config(sdk = [35], application = Application::class)
 class PipelineTest {
     private val server = MockWebServer()
+    private lateinit var root: String
     private lateinit var db: Library
     private lateinit var cloud: Cloud
     private val cfg = Options(llm = "local", moss = "test", merge = false)
 
     @Before
     fun init() {
-        server.start(java.net.InetAddress.getByName("127.0.0.1"), 0)
-        val root = server.url("/").toString().trimEnd('/')
+        // server.url() can resolve back to localhost and switch to ::1 after a dropped
+        // connection. Keep every retry on the address this server actually listens on.
+        val address = java.net.InetAddress.getByName("127.0.0.1")
+        server.start(address, 0)
+        root = "http://${address.hostAddress}:${server.port}"
         cloud = Cloud(ds = root, moss = root)
         db = Library(RuntimeEnvironment.getApplication())
     }
@@ -931,8 +935,7 @@ class PipelineTest {
         Unit
     }
 
-    // Let the server record the POST before losing its response. A TCP close before the
-    // response headers can also look like a connection failure on some hosts.
+    // Let the server record the POST before simulating loss of the entire response.
     private fun loseResponses(): Cloud {
         val client =
             okhttp3.OkHttpClient.Builder()
@@ -942,7 +945,7 @@ class PipelineTest {
                     throw java.net.SocketException("Response lost after POST")
                 }
                 .build()
-        return Cloud(client, moss = server.url("/").toString().trimEnd('/'))
+        return Cloud(client, moss = root)
     }
 
     private fun checkUncertainSpeech(api: Cloud) {
@@ -979,15 +982,13 @@ class PipelineTest {
         checkUncertainSpeech(cloud)
     }
 
-    @Test
-    fun uncertainVoiceCreationIsNeverReplayed() {
-        repeat(4) { server.enqueue(MockResponse()) }
-        val api = loseResponses()
+    private fun checkUncertainVoiceCreation(api: Cloud) {
+        val before = server.requestCount
         val session = ProductionNetwork(MutableStateFlow(true), {}, {}, delays = listOf(1L, 1L, 1L))
         val failure = runBlocking(session) {
             runCatching { api.design("test", "声音", "测试", true) }.exceptionOrNull()
         }
-        assertEquals(1, server.requestCount)
+        assertEquals(1, server.requestCount - before)
         val post = server.takeRequest()
         assertEquals("/voice/generations", post.path)
         assertTrue(JSONObject(post.body.readUtf8()).getBoolean("create_voice"))
@@ -995,27 +996,18 @@ class PipelineTest {
     }
 
     @Test
+    fun uncertainVoiceCreationIsNeverReplayed() {
+        repeat(4) { server.enqueue(MockResponse()) }
+        checkUncertainVoiceCreation(loseResponses())
+    }
+
+    @Test
     fun abruptPeerCloseBoundsActualPosts() {
-        val ch = ready(listOf("你好。"))
-        val session = ProductionNetwork(MutableStateFlow(true), {}, {}, delays = listOf(1L, 1L, 1L))
         repeat(8) {
             server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST))
         }
-        val studio = Studio(db, cloud, { 0 }, 0, listOf(1L, 1L, 1L))
-        val speech = runBlocking(session) { runCatching { studio.produce(ch, cfg) {} }.exceptionOrNull() }
-        assertTrue(speech.toString(), speech is IOException)
-        assertEquals(0, db.chapter(ch.id)!!.ready)
-        assertTrue(db.charges().isEmpty())
-        val attempts = server.requestCount
-        assertTrue("Speech POSTs: $attempts", attempts in 1..2)
-        repeat(attempts) { assertEquals("/speech", server.takeRequest().path) }
-
-        val design = runBlocking(session) {
-            runCatching { cloud.design("test", "声音", "测试", true) }.exceptionOrNull()
-        }
-        assertTrue(design.toString(), design is IOException)
-        assertEquals(1, server.requestCount - attempts)
-        assertEquals("/voice/generations", server.takeRequest().path)
+        checkUncertainSpeech(cloud)
+        checkUncertainVoiceCreation(cloud)
     }
 
     @Test
@@ -1026,7 +1018,7 @@ class PipelineTest {
             if (seen.incrementAndGet() == 1) throw java.net.UnknownHostException()
             chain.proceed(chain.request())
         }.build()
-        val api = Cloud(client, moss = server.url("/").toString().trimEnd('/'))
+        val api = Cloud(client, moss = root)
         val session = ProductionNetwork(MutableStateFlow(true), {}, {})
         val studio = Studio(db, api, { 600 }, 0, listOf(1L, 1L, 1L))
         val cost = cfg.speechCharge(4, MODEL).high
