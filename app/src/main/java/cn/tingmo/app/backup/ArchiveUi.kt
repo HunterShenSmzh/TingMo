@@ -21,7 +21,7 @@ import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 import org.json.JSONObject
 
-private class ArchiveTask {
+internal class ArchiveTask {
     var info by mutableStateOf("")
     val cancel = AtomicBoolean()
 
@@ -37,7 +37,7 @@ private class ArchiveTask {
 }
 
 @Composable
-private fun ArchiveTask.Status(label: String) {
+internal fun ArchiveTask.Status(label: String) {
     var pending by remember { mutableStateOf(false) }
     AlertDialog(
         onDismissRequest = {},
@@ -194,6 +194,7 @@ fun ArchivePanel(vm: Reader) {
 
 @Composable
 fun ChapterExport(vm: Reader, book: Book) {
+    if (vm.data.chapters.any { it.done }) AudioEditionDialog(vm, book)
     var show by rememberSaveable { mutableStateOf(false) }
     val chapters = remember(vm.data.chapters) { vm.data.chapters.filter { it.done } }
     val active by vm.app.active.collectAsStateWithLifecycle()

@@ -539,9 +539,13 @@ internal fun HubVoiceSettings(vm: Reader) {
 }
 
 @Composable
-internal fun HubActorDialog(vm: Reader, actor: Actor, close: () -> Unit) {
+internal fun HubActorDialog(
+    vm: Reader,
+    actor: Actor,
+    pick: ((String) -> Unit)? = null,
+    close: () -> Unit,
+) {
     val cfg = vm.options
-    val book = vm.data.book!!.id
     val model = cfg.hub.model
     val first = remember(actor, model.id) { HubVoice.forActor(actor, cfg.hub) }
     var name by remember { mutableStateOf(actor.name) }
@@ -556,10 +560,11 @@ internal fun HubActorDialog(vm: Reader, actor: Actor, close: () -> Unit) {
         vm.data.people.filter { it.name != actor.name }.flatMap { it.aliases + it.name }.toSet()
     val alias = aliases.split('，', ',', '、').map { it.trim() }.filter { it.isNotEmpty() }.distinct()
     val valid =
-        name.isNotBlank() &&
-            name.trim() !in other &&
-            alias.size <= 16 &&
-            alias.none { it in other || it.length > 20 }
+        (pick != null ||
+            (name.isNotBlank() &&
+                name.trim() !in other &&
+                alias.size <= 16 &&
+                alias.none { it in other || it.length > 20 }))
     val voice = runCatching {
         HubVoice(prompt.trim(), seed.toInt(), pin && model.canPin, ref, speaker).also {
             it.validateFor(model)
@@ -567,6 +572,8 @@ internal fun HubActorDialog(vm: Reader, actor: Actor, close: () -> Unit) {
     }
         .getOrNull()
     fun save(value: String) {
+        if (pick != null) return pick(value)
+        val book = vm.data.book!!.id
         val next =
             actor
                 .copy(name = name.trim(), aliases = alias, priority = rank)
@@ -583,7 +590,7 @@ internal fun HubActorDialog(vm: Reader, actor: Actor, close: () -> Unit) {
                 label = { Text("角色名") },
                 singleLine = true,
             )
-        if (actor.name != NARRATOR) {
+        if (pick == null && actor.name != NARRATOR) {
             Chips(rankNames, rank) { rank = it }
             OutlinedTextField(
                 aliases,
@@ -619,7 +626,7 @@ internal fun HubActorDialog(vm: Reader, actor: Actor, close: () -> Unit) {
         if (actor.appearances > 0 && actor.hubBinding(model.id) != voice?.encode())
             Hint("保存后可在角色卡片重配旧音频。")
         MainButton(
-            "保存音色",
+            if (pick == null) "保存音色" else "选用此音色",
             Modifier.fillMaxWidth(),
             valid &&
                 voice != null &&
@@ -628,7 +635,7 @@ internal fun HubActorDialog(vm: Reader, actor: Actor, close: () -> Unit) {
         ) {
             save(checkNotNull(voice).encode())
         }
-        if (actor.hubBinding(model.id).isNotBlank())
+        if (pick == null && actor.hubBinding(model.id).isNotBlank())
             TextButton({ save("") }, enabled = valid && !vm.working) {
                 Text(if (model.needsRef) "清除此模型的绑定" else "清除绑定，下次自动选声")
             }

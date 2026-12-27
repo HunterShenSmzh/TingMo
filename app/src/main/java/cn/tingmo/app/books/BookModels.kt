@@ -45,6 +45,12 @@ data class Chapter(
     val listeningLanguage: ListeningLanguage = ListeningLanguage(),
     val recordedLanguage: ListeningLanguage = ListeningLanguage(),
 ) {
+    val makingAudio
+        get() = queue == 2 || queue == REVIEWED_AUDIO
+
+    val scripted
+        get() = total > 0 && marked == total
+
     val done
         get() = ready == total && total > 0
 

@@ -70,7 +70,13 @@ internal fun BoxScope.ReadingMenu(actions: ReadingActions, phase: ReadingPoint) 
                 Column(Modifier.padding(horizontal = 10.dp, vertical = 12.dp)) {
                     var slider by remember { mutableStateOf<Float?>(null) }
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        TextButton({ adjacent(-1) }, enabled = chapter.no > 1) { Text("上一章") }
+                        val priorVolume =
+                            chapter.no == 1 && data.series?.neighbor(book.id, -1) != null
+                        val nextVolume =
+                            chapter.no == book.count && data.series?.neighbor(book.id, 1) != null
+                        TextButton({ adjacent(-1) }, enabled = chapter.no > 1 || priorVolume) {
+                            Text(if (priorVolume) "上一卷" else "上一章")
+                        }
                         Column(
                             Modifier.weight(1f),
                             horizontalAlignment = Alignment.CenterHorizontally,
@@ -94,8 +100,11 @@ internal fun BoxScope.ReadingMenu(actions: ReadingActions, phase: ReadingPoint) 
                                 },
                             )
                         }
-                        TextButton({ adjacent(1) }, enabled = chapter.no < book.count) {
-                            Text("下一章")
+                        TextButton(
+                            { adjacent(1) },
+                            enabled = chapter.no < book.count || nextVolume,
+                        ) {
+                            Text(if (nextVolume) "下一卷" else "下一章")
                         }
                     }
                     HorizontalDivider(color = colors.outlineVariant)

@@ -5,6 +5,7 @@ import java.io.IOException
 import java.util.Base64
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.*
+import okhttp3.ResponseBody.Companion.toResponseBody
 import okhttp3.mockwebserver.*
 import okio.Buffer
 import org.json.*
@@ -35,6 +36,126 @@ class PipelineTest {
     fun stop() {
         db.close()
         server.shutdown()
+    }
+
+    @Test
+    fun workshopAnalysisStopsAndReviewedSpeechNeverRequestsText() = runBlocking {
+        val book =
+            db.add(Manuscript("雾港", "听墨", "TXT", listOf(Part("一", "潮水退去。"), Part("二", "航船靠岸。"))))
+        val chapters = db.chapters(book)
+        val ids = chapters.map { it.id }
+        assertTrue(runCatching { db.enqueue(ids, REVIEWED_AUDIO) }.isFailure)
+        val studio = Studio(db, cloud, { 800 }, 0)
+        db.enqueue(ids, 1)
+        for (ch in chapters) {
+            val page = """{"last":1,"r":[],"m":[],"s":"${ch.no}号船已抵达"}"""
+            answer(
+                """{"choices":[{"finish_reason":"stop","message":{"content":${JSONObject.quote(page)}}}]}"""
+            )
+            studio.produce(db.pending()!!, cfg.copy(moss = "")) {}
+            db.finish(ch.id)
+            val body = JSONObject(server.takeRequest().body.readUtf8())
+            assertEquals(FLASH, body.getString("model"))
+            if (ch.no == 2) assertTrue(body.toString().contains("1号船已抵达"))
+        }
+        assertNull(db.pending())
+        assertEquals(2, server.requestCount)
+        assertTrue(db.chapters(book).all { it.scripted && it.ready == 0 })
+        assertTrue(db.proofList(book).analyze.isEmpty())
+        db.changeActor(book, Actor(NARRATOR, voice = "listener"))
+        db.edit(ids[1], db.lines(ids[1]).single().copy(speech = "按校对稿靠岸。"))
+        db.enqueue(ids, REVIEWED_AUDIO)
+        db.pauseAll()
+        val group = db.jobs()
+        assertEquals(REVIEWED_AUDIO, group.mode)
+        db.enqueue(group.ids, group.mode)
+        for (ch in chapters) {
+            answer("ID3" + "a".repeat(140))
+            studio.produce(db.pending()!!, cfg.copy(llm = "")) {}
+            db.finish(ch.id)
+            val speech = JSONObject(server.takeRequest().body.readUtf8())
+            assertFalse(speech.has("messages"))
+            if (ch.no == 2) assertTrue(speech.getString("input").contains("按校对稿"))
+        }
+        assertEquals(4, server.requestCount)
+        assertTrue(db.jobs().ids.isEmpty())
+        assertTrue(db.chapters(book).all { it.done })
+    }
+
+    @Test
+    fun workshopRequiresTranslationButQuotesMissingVoicesWithoutSending() = runBlocking {
+        val book = db.add(Importer.text("缺稿", "航船靠岸。"))
+        val ch = db.chapters(book).single()
+        db.append(ch, Page(emptyList(), listOf(Cue(1, "航船靠岸。"))), 1)
+        db.setListeningLanguage(book, ListeningLanguage("English", "English"))
+        val studio = Studio(db, cloud)
+        assertEquals(listOf(ch.id), db.proofList(book).analyze)
+        db.enqueue(listOf(ch.id), REVIEWED_AUDIO)
+        assertTrue(
+            runCatching { studio.produce(db.pending()!!, cfg) {} }
+                .exceptionOrNull()
+                ?.message
+                .orEmpty()
+                .contains("译稿")
+        )
+        db.pauseAll()
+        db.setListeningLanguage(book, ListeningLanguage())
+        db.enqueue(listOf(ch.id), REVIEWED_AUDIO)
+        val settings = cfg.copy(casting = VoicePolicy(enabled = true))
+        val plan = db.reviewedVoices(listOf(db.pending()!!), settings)
+        assertEquals(setOf(NARRATOR), plan.designs)
+        assertEquals(setOf(NARRATOR), plan.prompts)
+        assertEquals(0, server.requestCount)
+    }
+
+    @Test
+    fun workshopSelectiveReplacementHonorsQuoteAndPreservesPriorTake() = runBlocking {
+        val book = db.add(Importer.text("重配", "去重庆吧。\n灯亮了。"))
+        val ch = db.chapters(book).single()
+        val cast = listOf(Actor(NARRATOR, voice = "reader"))
+        db.append(ch, Page(cast, listOf(Cue(1, "去重庆吧。"), Cue(2, "灯亮了。"))), 2)
+        val studio = Studio(db, cloud, { 1200 }, 0)
+        val options = cfg.copy(merge = true, streaming = true)
+        db.enqueue(listOf(ch.id), REVIEWED_AUDIO)
+        answer(stream())
+        studio.produce(db.pending()!!, options) {}
+        db.finish(ch.id)
+        server.takeRequest()
+        val old = db.lines(ch.id)
+        assertTrue(old.all(db::hasClip))
+        assertEquals(2, db.retakeList(book, options).unchanged)
+        db.savePronunciation(book, null, Pronunciation("重庆=chong2 qing4"))
+        val affected = db.retakeList(book, options)
+        val selected = setOf(affected.rows.single().place)
+        assertEquals(1, affected.unchanged)
+        assertEquals(1, selected.single().line)
+        val quote = db.planRetakes(book, selected, options)
+        assertEquals(1, quote.estimate.missing)
+        db.savePronunciation(book, null, Pronunciation("重庆=zhong4 qing4"))
+        assertTrue(runCatching { studio.retake(quote, options) {} }.isFailure)
+        assertEquals(1, server.requestCount)
+        db.savePronunciation(book, null, Pronunciation("重庆=chong2 qing4"))
+        server.enqueue(MockResponse().setResponseCode(402))
+        assertTrue(runCatching { studio.retake(quote, options) {} }.isFailure)
+        assertEquals(old, db.lines(ch.id))
+        assertTrue(old.all(db::hasClip))
+        server.takeRequest()
+        answer(stream())
+        studio.retake(quote, options) {}
+        val sent = server.takeRequest().body.readUtf8()
+        assertTrue(sent.contains("chong2 qing4"))
+        assertFalse(sent.contains("灯亮了"))
+        val current = db.lines(ch.id)
+        assertEquals(old.last(), current.last())
+        assertNotEquals(old.first().clip, current.first().clip)
+        assertEquals(old.first(), db.previousRecording(ch.id, 1))
+        assertTrue(db.retakeList(book, options).rows.isEmpty())
+        db.saveRule(TextRule(book, "灯亮了。", "", VOICE))
+        val silent = db.planRetakes(book, setOf(ScriptPlace(ch.id, 2)), options)
+        assertEquals(1, silent.estimate.silent)
+        studio.retake(silent, options) {}
+        assertEquals(SILENT_CLIP, db.lines(ch.id)[1].clip)
+        assertEquals(3, server.requestCount)
     }
 
     private fun answer(body: String) = server.enqueue(MockResponse().setBody(body))
@@ -362,6 +483,127 @@ class PipelineTest {
     }
 
     @Test
+    fun seriesSampleThenBatchResumesWithSharedVoiceAndScopedPronunciation() = runBlocking {
+        val first = db.add(Importer.text("雾港 1", "风停了。"))
+        val next = db.add(Importer.text("雾港 2", "阿舟说：“去重庆吧！”"))
+        db.changeActor(first, Actor("许舟", aliases = listOf("阿舟"), voice = "pilot", locked = true))
+        db.changeActor(first, Actor(NARRATOR, voice = "reader", locked = true))
+        db.changeActor(first, Actor("未出场", voice = "other"))
+        val sid = db.saveSeries(Series(0, "雾港", listOf(first, next)))
+        val person = db.seriesPeople(sid).single { it.actor.name == "许舟" }
+        db.savePerson(sid, person.copy(traits = "领航员"), first, VoiceChoice.KEEP)
+        db.savePronunciation(next, sid, Pronunciation("重庆=chong2 qing4", "重庆=zhong4 qing4"))
+        val c = db.chapters(next).single()
+        db.enqueue(listOf(c.id), 2)
+        db.pauseAll()
+        val jobs = db.jobs()
+        val mark = """{"last":2,"r":[],"m":[[2,"阿舟",0,0,0]]}"""
+        answer(
+            """{"choices":[{"finish_reason":"stop","message":{"content":${JSONObject.quote(mark)}}}]}"""
+        )
+        answer(stream())
+        val studio = Studio(db, cloud, { 0 }, 0)
+        val options = cfg.copy(streaming = true)
+        db.beginPage(c.id)
+        studio.produce(db.chapter(c.id)!!, options, fromCue = 2, throughCue = 2) {}
+        db.endPage(c.id)
+        val analysis = server.takeRequest().body.readUtf8()
+        assertTrue(analysis.contains("领航员"))
+        assertFalse(analysis.contains("pilot"))
+        val body = JSONObject(server.takeRequest().body.readUtf8())
+        assertEquals("pilot", body.getString("voice_id"))
+        assertTrue(body.getString("input").contains("chong2 qing4"))
+        assertFalse(body.getString("input").contains("zhong4"))
+        assertEquals(jobs, db.jobs())
+        assertEquals(setOf(NARRATOR, "许舟"), db.cast(next).map { it.name }.toSet())
+        val sample = db.lines(c.id).last().clip
+        assertTrue(sample.isNotEmpty())
+        assertEquals(1, db.estimateSpeech(listOf(db.chapter(c.id)!!), options).missing)
+        db.enqueue(listOf(c.id), 2)
+        answer(stream())
+        studio.produce(db.chapter(c.id)!!, options) {}
+        assertEquals(
+            "reader",
+            JSONObject(server.takeRequest().body.readUtf8()).getString("voice_id"),
+        )
+        assertEquals(3, server.requestCount)
+        assertEquals(sample, db.lines(c.id).last().clip)
+        assertTrue(db.chapter(c.id)!!.done)
+        assertEquals(1, db.seriesStats(sid).cached)
+        assertTrue(db.seriesStats(sid).cost.high > 0)
+    }
+
+    @Test
+    fun sampleQuotesOnlyTheSelectedRangeAndKeepsPausedWork() = runBlocking {
+        val texts = (1..12).map { "潮水第${it}次退去。" }
+        val ch = ready(texts)
+        db.pauseAll()
+        val batch = db.jobs()
+        val old = "sample-clip".digest()
+        db.file(old).parentFile!!.mkdirs()
+        db.file(old).writeBytes(ByteArray(150))
+        db.clip(ch.id, 4, old, 1000, 150)
+        val options = cfg.copy(streaming = true)
+        val current = db.chapter(ch.id)!!
+        val lines = db.lines(ch.id)
+        val plan = db.listenPlan(current, lines, db.scriptUnits(current, lines), 2, 5)
+        assertEquals(3, plan.first)
+        assertEquals(1, plan.reuse)
+        assertEquals(2, plan.missing)
+        val estimate = db.estimateSpeech(listOf(current), options, fromCue = 3, throughCue = 5)
+        assertEquals(2, estimate.missing)
+        assertEquals(1, estimate.reused)
+        assertEquals((texts[2].length + texts[4].length).toLong(), estimate.characters)
+        assertEquals(0, server.requestCount)
+        db.beginPage(ch.id)
+        val studio = Studio(db, cloud, { 0 }, 0)
+        val selected = db.chapter(ch.id)!!
+        assertTrue(
+            runCatching { studio.produce(selected, options, fromCue = 3, throughCue = 2) {} }
+                .isFailure
+        )
+        repeat(2) { answer(stream()) }
+        studio.produce(selected, options, fromCue = 3, throughCue = 5) {}
+        db.endPage(ch.id)
+        assertEquals(2, server.requestCount)
+        val inputs =
+            (1..2).map { JSONObject(server.takeRequest().body.readUtf8()).getString("input") }
+        assertEquals(setOf(texts[2], texts[4]), inputs.toSet())
+        val saved = db.lines(ch.id)
+        assertEquals(listOf(3, 4, 5), saved.filter(db::hasClip).map { it.id })
+        assertEquals(old, saved[3].clip)
+        assertEquals(batch, db.jobs())
+        val updated = listOf(db.chapter(ch.id)!!)
+        assertEquals(0, db.estimateSpeech(updated, options, fromCue = 3, throughCue = 5).missing)
+        assertEquals(9, db.estimateSpeech(updated, options).missing)
+    }
+
+    @Test
+    fun samplePrefersMixedDialogueAndKeepsWholeCues() {
+        val units = (1..20).map { Segment(it, "潮水又退去了。", it == 12 || it == 14) }
+        val first = sampleRanges(units, emptyList()).first()
+        assertTrue(11 in first && 13 in first)
+        assertTrue(first.count() <= 8)
+        val lines = units.map {
+            Cue(
+                it.id,
+                it.text,
+                when (it.id) {
+                    9 -> "林夏"
+                    10 -> "陈默"
+                    else -> NARRATOR
+                },
+            )
+        }
+        val selected = sampleRanges(units, lines).first()
+        assertTrue(8 in selected && 9 in selected)
+        assertEquals(
+            listOf(0..0),
+            sampleRanges(listOf(Segment(1, "风".repeat(300), false)), emptyList()),
+        )
+    }
+
+    @Test
     fun pageListenReusesGapsAndKeepsEarlierLinesAndPausedBatch() = runBlocking {
         val texts = listOf("灯塔熄灭了。", "海面起风了。", "船开了。", "灯塔熄灭了。", "终于靠岸了。")
         val ch = ready(texts)
@@ -487,6 +729,86 @@ class PipelineTest {
         assertEquals("回来！", body.getString("input"))
         assertEquals("b", body.getString("voice_id"))
         Unit
+    }
+
+    @Test
+    fun reviewedNarrationMergesBeforePricingAndKeepsEditableRows() = runBlocking {
+        val paragraph = "天亮了。\n他来到「白塔」的门口。"
+        val book = db.add(Importer.text("连读", paragraph))
+        val ch = db.chapters(book).single()
+        val rows = Script.segments(paragraph).map { Cue(it.id, it.text, start = it.start) }
+        assertEquals(4, rows.size)
+        db.append(ch, Page(listOf(Actor(NARRATOR, voice = "v")), rows), rows.size)
+        db.enqueue(listOf(ch.id), REVIEWED_AUDIO)
+        val options = cfg.copy(merge = true)
+        val active = db.pending()!!
+        val expected = "天亮了。[pause 0.3s]他来到白塔的门口。"
+        val quote = db.estimateSpeech(listOf(active), options)
+        assertEquals(expected.characters().toLong(), quote.characters)
+        answer(stream())
+        val studio = Studio(db, cloud, { 0 }, 0)
+        studio.produce(active, options) {}
+        assertEquals(1, server.requestCount)
+        assertEquals(expected, JSONObject(server.takeRequest().body.readUtf8()).getString("input"))
+        val saved = db.lines(ch.id)
+        assertEquals(rows.map { it.text }, saved.map { it.text })
+        assertEquals(4, saved.map { it.clip }.distinct().size)
+        assertTrue(saved.all(db::hasClip))
+        assertEquals(1000L, saved.sumOf { it.duration })
+        assertEquals(4, db.estimateSpeech(listOf(db.chapter(ch.id)!!), options).reused)
+        studio.produce(db.chapter(ch.id)!!, options) {}
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test
+    fun offerOneOptionalRetakeForVerifiedOldInlinePausesOnly() = runBlocking {
+        val body = "初夏。\n他来到「白塔」的门口。\n风停了。"
+        val book = db.add(Importer.text("旧录音", body))
+        val ch = db.chapters(book).single()
+        val rows = Script.segments(body).map { Cue(it.id, it.text, start = it.start) }
+        assertEquals(5, rows.size)
+        val narrator = Actor(NARRATOR, voice = "v")
+        db.append(ch, Page(listOf(narrator), rows), rows.size)
+        val options = cfg.copy(merge = true, parallelism = 1)
+        val queue = AudioQueue(db, cloud, { 0 }, RequestGate(0))
+        repeat(2) { answer(stream()) }
+        queue.run(
+            db.chapter(ch.id)!!,
+            rows.map { it.copy(start = -1) },
+            mapOf(NARRATOR to narrator),
+            options,
+        ) { _, _ ->
+        }
+        val old = db.lines(ch.id)
+        assertEquals(2, server.requestCount)
+        assertTrue(server.takeRequest().body.readUtf8().contains("他来到[pause 0.3s]白塔"))
+        server.takeRequest()
+        assertTrue(db.retakeList(book, options.copy(merge = false)).rows.isEmpty())
+        val row = db.retakeList(book, options).rows.single()
+        assertTrue(row.continuous)
+        assertFalse(row.changed)
+        assertEquals(listOf(2, 3, 4), row.places.map { it.line })
+        val quote = db.planRetakes(book, row.places.toSet(), options)
+        assertEquals(3, quote.estimate.missing)
+        assertEquals(1, quote.requests)
+        assertEquals(old, db.lines(ch.id))
+        assertEquals(2, server.requestCount)
+        val studio = Studio(db, cloud, { 0 }, 0)
+        server.enqueue(MockResponse().setResponseCode(402))
+        assertTrue(runCatching { studio.retake(quote, options) {} }.isFailure)
+        server.takeRequest()
+        assertEquals(old, db.lines(ch.id))
+        answer(stream())
+        studio.retake(quote, options) {}
+        assertEquals(
+            "他来到白塔的门口。",
+            JSONObject(server.takeRequest().body.readUtf8()).getString("input"),
+        )
+        val now = db.lines(ch.id)
+        assertEquals(old.first(), now.first())
+        assertEquals(old.last(), now.last())
+        for (i in 1..3) assertEquals(old[i], db.previousRecording(ch.id, i + 1))
+        assertTrue(db.retakeList(book, options).rows.isEmpty())
     }
 
     @Test
@@ -724,12 +1046,103 @@ class PipelineTest {
     }
 
     @Test
+    fun privateSignedSamplesUseAnAnonymousGetAndKeepWavBytes() = runBlocking {
+        val pcm = Pcm(48000, ByteArray(48000 * 2), 0).wav()
+        val seen = mutableListOf<okhttp3.Request>()
+        val client =
+            okhttp3.OkHttpClient.Builder()
+                .addInterceptor { chain ->
+                    val req = chain.request()
+                    seen += req
+                    val ok = seen.size == 1
+                    okhttp3.Response.Builder()
+                        .request(req)
+                        .protocol(okhttp3.Protocol.HTTP_1_1)
+                        .code(if (ok) 200 else 403)
+                        .message(if (ok) "OK" else "expired")
+                        .body(pcm.toResponseBody())
+                        .build()
+                }
+                .build()
+        val api = Cloud(http = client)
+        val url = "https://example.org/sample.wav?sig=abc%2Bz%2Fs%3D"
+        assertArrayEquals(pcm, api.sampleAudio(url))
+        assertEquals("GET", seen.single().method)
+        assertEquals(url, seen.single().url.toString())
+        assertNull(seen.single().header("Authorization"))
+        assertTrue(runCatching { api.sampleAudio(url) }.isFailure)
+        assertTrue(runCatching { api.sampleAudio("http://example.org/unsafe") }.isFailure)
+        assertEquals(2, seen.size)
+    }
+
+    @Test
+    fun privatePreviewRenewsOnlyMatchingVoiceAndTriesNestedSample() = runBlocking {
+        val v = Voice("a+b", "江雨", personal = true, sample = "https://example.org/expired")
+        val other = Voice("other", "许舟", personal = true)
+        db.rememberVoices("k", listOf(v, other))
+        db.editPrivateVoice("k", v.id, "江雨 · 成年")
+        answer(
+            """{"data":[{"id":"a+bc","status":"ACTIVE","preview_audio_url":"https://example.org/wrong"},
+            {"id":"a+b","name":"10012","status":"active","preview_audio_url":null,
+             "display_assets":{"preview_audio_url":"https://example.org/broken","audio_sample_url":"https://example.org/good"}}]}"""
+        )
+        val attempted = mutableListOf<String>()
+        val ok =
+            previewPrivateVoice(
+                v,
+                { id ->
+                    cloud
+                        .voices("k", true, id)
+                        .single { it.id == id }
+                        .also { db.refreshPrivateSample("k", it) }
+                },
+            ) {
+                attempted += it.substringAfterLast('/')
+                it.endsWith("good")
+            }
+        assertTrue(ok)
+        assertEquals(listOf("expired", "broken", "good"), attempted)
+        val req = server.takeRequest()
+        assertEquals("/voices/private", req.requestUrl!!.encodedPath)
+        assertEquals("a+b", req.requestUrl!!.queryParameter("keyword"))
+        assertEquals(1, server.requestCount)
+        assertEquals(2, db.personal("k").size)
+        assertEquals("江雨 · 成年", db.personal("k").first { it.id == v.id }.name)
+        assertTrue(previewPrivateVoice(v, { error("cached sample should play") }) { true })
+        assertTrue(
+            previewPrivateVoice(
+                other,
+                { error("local recording needs no network") },
+                local = { true },
+            ) {
+                error("no url")
+            }
+        )
+        assertFalse(previewPrivateVoice(other, { other }) { error("no link") })
+        assertTrue(runCatching { previewPrivateVoice(other, { v }) { true } }.isFailure)
+        assertTrue(
+            runCatching { previewPrivateVoice(other, { other.copy(status = "PENDING") }) { true } }
+                .isFailure
+        )
+        assertEquals(1, server.requestCount)
+        val sample = voiceCheckRequest(v.id)
+        assertEquals(v.id, sample.body.getString("voice_id"))
+        assertFalse(sample.body.has("create_voice"))
+        assertEquals(sample.body.getString("input").characters(), sample.characters)
+        answer("ID3" + "f".repeat(150))
+        cloud.audio(sample.body, "k")
+        assertEquals("/speech", server.takeRequest().path)
+        assertEquals(2, server.requestCount)
+    }
+
+    @Test
     fun voiceLabContractAndIsolation() = runBlocking {
         answer("""{"status":"SUCCESS","url":"https://example.org/test.mp3"}""")
         assertNull(cloud.design("k", "年轻", "你好", false).voice)
         assertFalse(JSONObject(server.takeRequest().body.readUtf8()).getBoolean("create_voice"))
         answer("""{"status":"SUCCESS","url":"https://example.org/test.mp3","voice_id":"mine"}""")
         val v = cloud.design("k", "年轻", "你好", true).voice!!
+        assertFalse(v.name.contains("年轻"))
         assertTrue(JSONObject(server.takeRequest().body.readUtf8()).getBoolean("create_voice"))
         db.rememberVoices("k", listOf(v))
         assertTrue(db.personal("b").isEmpty())

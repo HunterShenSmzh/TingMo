@@ -14,7 +14,7 @@ internal class ChapterMarking(
     private val lines: MutableList<Cue>,
     private val reportStep: (String, Int) -> Unit,
 ) {
-    private var actors = db.cast(ch.book)
+    private var actors = db.analysisCast(ch.book)
     private val needsBatches = units.size > Script.WHOLE_UNITS || ch.chars > 8500
     private var memory = db.continuity(ch).let { it.copy(title = rules.clean(it.title, TITLE)) }
     private val prior = if (lines.size < 8) db.previous(ch) else emptyList()
@@ -91,7 +91,11 @@ internal class ChapterMarking(
             lines =
                 marked.lines.mapIndexed { i, line ->
                     if (line.text == block[i].text) line
-                    else line.copy(text = block[i].text, hints = LineHints())
+                    else
+                        line.copy(
+                            text = block[i].text,
+                            hints = LineHints(checkSpeaker = line.hints.checkSpeaker),
+                        )
                 }
         )
     }

@@ -80,6 +80,8 @@ fun ReadingPanel(
                 else -> .54f
             }
         val density = LocalDensity.current
+        val maxListen =
+            with(density) { (LocalWindowInfo.current.containerSize.height * .76f).toDp() }
         var pull by remember(panel) { mutableFloatStateOf(0f) }
         var dragging by remember(panel) { mutableStateOf(false) }
         val dragOffset by
@@ -95,7 +97,10 @@ fun ReadingPanel(
             Surface(
                 Modifier.widthIn(max = 700.dp)
                     .fillMaxWidth()
-                    .fillMaxHeight(height)
+                    .then(
+                        if (panel == "listen") Modifier.heightIn(max = maxListen)
+                        else Modifier.fillMaxHeight(height)
+                    )
                     .animateEnterExit(
                         enter =
                             slideInVertically(tween(240, easing = LinearOutSlowInEasing)) { it },

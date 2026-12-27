@@ -117,6 +117,36 @@ class PlaybackTest {
     }
 
     @Test
+    fun listeningAnchorsHistoryAndReviewUseTheOriginalCue() {
+        val app = RuntimeEnvironment.getApplication() as TingMo
+        runBlocking { app.startup.await() }
+        val db = app.db
+        val book = db.add(Importer.text("海风", "桥边下雨。\n灯塔亮了。\n桥边下雨。"))
+        val ch = db.chapters(book).single()
+        val body = db.body(ch.id)
+        val cues = listOf(Cue(1, "桥边下雨。"), Cue(2, "灯塔亮了。"), Cue(3, "桥边下雨。", speech = "短。"))
+        db.append(ch, Page(emptyList(), cues), cues.size)
+        db.readPosition(book, ch.id, 1)
+        db.position(book, ch.id, 3, 500)
+        db.clip(ch.id, 3, "rain".digest(), 1000, 12)
+        val saved = db.books().single()
+        assertEquals(body.lastIndexOf("桥边下雨。") + 2, db.listeningAnchor(saved))
+        assertEquals(1, db.books().single().anchor)
+        assertEquals(1, db.pageListenPlan(ch.id, saved.anchor).first)
+        val lines = db.lines(ch.id)
+        val state = Listening(saved, ch, lines, starts(lines), index = 2, speed = 2f)
+        assertEquals(500L, state.remaining)
+        repeat(HISTORY_LIMIT + 2) { db.rememberJump(state.copy(time = it.toLong())) }
+        assertEquals(HISTORY_LIMIT, db.listeningPoints(book, false).size)
+        assertEquals(HISTORY_LIMIT + 1L, db.listeningPoints(book, false).first().offset)
+        repeat(2) { db.flagCue(ch.id, 3, true) }
+        assertEquals(3, db.listeningPoints(book, true).single().line)
+        db.reset(ch.id)
+        assertTrue(db.listeningPoints(book, true).isEmpty())
+        assertTrue(db.listeningPoints(book, false).isEmpty())
+    }
+
+    @Test
     fun realWavGapSeekingAndResume() {
         val app = RuntimeEnvironment.getApplication() as TingMo
         runBlocking { app.startup.await() }
@@ -166,6 +196,37 @@ class PlaybackTest {
             assertEquals(1120L, app.listening.value!!.time)
             assertEquals(2000L, app.listening.value!!.total)
             assertFalse(app.listening.value!!.playing)
+            val prefs = app.getSharedPreferences("listen", 0)
+            prefs.edit().putInt("backSeconds", 5).putInt("forwardSeconds", 30).apply()
+            val transport = service.transportPlayer
+            assertEquals(5000L, transport.seekBackIncrement)
+            assertEquals(30000L, transport.seekForwardIncrement)
+            transport.seekBack()
+            assertEquals(0L, app.listening.value!!.time)
+            transport.seekToNext()
+            assertEquals(1, app.listening.value!!.index)
+            transport.seekToPrevious()
+            assertEquals(0, app.listening.value!!.index)
+            transport.seekForward()
+            assertEquals(1, app.listening.value!!.index)
+            assertFalse(app.listening.value!!.playing)
+            service.onStartCommand(
+                Intent(app, ListenService::class.java)
+                    .setAction("listen")
+                    .putExtra("ch", ch.id)
+                    .putExtra("line", 2)
+                    .putExtra("sampleEnd", 2),
+                0,
+                2,
+            )
+            val until = System.nanoTime() + 5_000_000_000L
+            while (app.listening.value?.sampleEnd != 2 && System.nanoTime() < until) {
+                looper.idle()
+                Thread.sleep(10)
+            }
+            val sample = app.listening.value!!
+            assertEquals(2, sample.lines.single().id)
+            assertFalse(sample.canGrow)
             service.close()
         } finally {
             ctrl.destroy()

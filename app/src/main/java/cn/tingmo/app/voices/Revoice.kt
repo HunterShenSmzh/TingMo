@@ -93,6 +93,7 @@ internal fun Library.revoiceLines(
 
 /** Only carry IDs and totals across the confirmation, never retain a whole book of requests. */
 internal suspend fun Library.revoicePlan(book: Long, role: String, cfg: Options): RevoicePlan {
+    val effective = forVolume(book, cfg)
     val voice = boundVoice(book, role, cfg.externalVoice, cfg.voiceScope)
     check(voice.isNotBlank()) { "请先为$role 选定音色" }
     check(cfg.speechReady) { "请先在设置中配置 ${cfg.engineName}" }
@@ -129,7 +130,7 @@ internal suspend fun Library.revoicePlan(book: Long, role: String, cfg: Options)
         include(id.toString())
         include(lines.joinToString(",") { it.id.toString() })
         include(silent.joinToString(",") { it.id.toString() })
-        for (take in Takes.plan(lines, mapOf(role to voice), cfg)) {
+        for (take in Takes.plan(lines, mapOf(role to voice), effective)) {
             val req = take.request
             include(req.cacheKey)
             if (cache.hit(take)) continue

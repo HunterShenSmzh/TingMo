@@ -22,6 +22,10 @@ object CueReview {
         for ((i, line) in lines.withIndex()) {
             val actor = people[line.role]
             when {
+                line.role.startsWith("未具名·") && line.role == line.hints.checkSpeaker ->
+                    flags[line.id] = "身份不确定，请核对说话人"
+                line.role == line.hints.checkSpeaker && line.role.isNotBlank() ->
+                    flags[line.id] = "自动补建角色，请核对说话人"
                 line.role != NARRATOR &&
                     actor != null &&
                     SpeakerReview.addresses(line.text, actor) ->

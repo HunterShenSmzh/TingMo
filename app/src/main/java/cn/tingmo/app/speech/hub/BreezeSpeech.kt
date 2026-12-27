@@ -249,7 +249,7 @@ internal object HubSpeech : SpeechProvider, StreamingSpeech {
         val text = spoken.text
         val readings =
             if (cfg.model.allowsPrompt && !cfg.model.japaneseCaption && cue.lang == "Chinese")
-                (Script.dictionary(options.dict) +
+                (options.pronunciations() +
                         (if (cue.speech.isBlank()) cue.hints.readings else emptyList()))
                     .distinctBy { it.first }
                     .filter { it.first in text }
@@ -279,6 +279,16 @@ internal object HubSpeech : SpeechProvider, StreamingSpeech {
                 cue.lang,
                 if (cfg.emotionRef.isEmpty()) cue.mood else 0,
             )
+        if (cue.hints.rate != 100 && options.supportsLineRate) {
+            val params = body.getJSONObject("options")
+            val field = if (cfg.modelId == "index_tts2_5") "duration_factor" else "speed"
+            val ratio = cue.hints.rate / 100.0
+            val rate = params.optDouble(field, 1.0)
+            params.put(
+                field,
+                (if (field == "speed") rate * ratio else rate / ratio).coerceIn(.5, 2.0),
+            )
+        }
         if (cfg.emotionRef.isNotEmpty()) cfg.validateEmotion(body.getJSONObject("options"))
         val pauses = buildList {
             if (cue.speech.isBlank())

@@ -27,6 +27,15 @@ fun ChapterScreen(vm: Reader) {
     val c = data.ch!!
     val work by vm.app.active.collectAsStateWithLifecycle()
     var edit by remember { mutableStateOf<Cue?>(null) }
+    val target = vm.route.cue
+    var opened by remember(c.id, target) { mutableStateOf(false) }
+    LaunchedEffect(c.id, target) {
+        if (target > 0 && !opened && c.id == vm.route.chapter) {
+            opened = true
+            edit = data.lines.firstOrNull { it.id == target }
+            if (edit == null) vm.say("台本已变化，找不到这句台词")
+        }
+    }
     var reset by remember { mutableStateOf(false) }
     var original by rememberSaveable { mutableStateOf(false) }
     val flags = remember(data.lines, data.people) { CueReview.reasons(data.lines, data.people) }
@@ -97,6 +106,17 @@ fun ChapterScreen(vm: Reader) {
                             }
                     }
                 LanguageChoice(vm, c)
+                TextButton(
+                    { vm.go(Screen.Cast, c.book) },
+                    Modifier.fillMaxWidth(),
+                    contentPadding = PaddingValues(0.dp),
+                ) {
+                    Icon(Icons.Rounded.PeopleOutline, null, Modifier.size(18.dp))
+                    Spacer(Modifier.width(7.dp))
+                    Text("角色与音色")
+                    Spacer(Modifier.weight(1f))
+                    Icon(Icons.Rounded.ChevronRight, null, Modifier.size(18.dp))
+                }
                 if (c.error.isNotBlank()) Hint(c.error, tint = colors.error)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (ready)
@@ -141,17 +161,10 @@ fun ChapterScreen(vm: Reader) {
                         Spacer(Modifier.width(8.dp))
                         Text("边配边听")
                     }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (c.marked > 0)
-                        TextButton({ original = !original }) {
-                            Text(if (original) "查看台本" else "查看原文")
-                        }
-                    Spacer(Modifier.weight(1f))
-                    TextButton({ vm.go(Screen.Cast, c.book) }) {
-                        Text("角色与音色")
-                        Icon(Icons.Rounded.ChevronRight, null)
+                if (c.marked > 0)
+                    TextButton({ original = !original }) {
+                        Text(if (original) "查看台本" else "查看原文")
                     }
-                }
             }
         }
         if (original || c.marked == 0) {
@@ -202,7 +215,12 @@ fun ChapterScreen(vm: Reader) {
                             )
                         } else if (l.speech.isNotBlank())
                             Hint(l.lang.zh() + " · " + l.speech, tint = colors.primary)
-                        if (l.speech.isBlank() && l.dub == null && l.hints != LineHints()) {
+                        if (
+                            l.speech.isBlank() &&
+                                l.dub == null &&
+                                (l.hints.pauses.isNotEmpty() ||
+                                    (l.lang == "Chinese" && l.hints.readings.isNotEmpty()))
+                        ) {
                             Hint(
                                 listOfNotNull(
                                         l.hints.pauses

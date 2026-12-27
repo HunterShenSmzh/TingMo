@@ -9,8 +9,8 @@ android {
         applicationId = "cn.tingmo.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 10001
-        versionName = "1.0.1"
+        versionCode = 10310
+        versionName = "1.3.10"
     }
     buildTypes {
         release {

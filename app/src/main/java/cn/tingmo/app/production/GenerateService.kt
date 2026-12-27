@@ -68,10 +68,12 @@ class GenerateService : Service() {
                 .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "tingmo:studio")
                 .apply { acquire(60 * 60 * 1000L) }
         val owner = app
-        val redub = intent?.action == "revoice"
+        val selected = intent?.action == "retakes"
+        val redub = selected || intent?.action == "revoice"
         val only = intent?.getIntExtra("only", 0) ?: 0
         val page = intent?.takeIf { it.action == "page" }?.getLongExtra("ch", 0) ?: 0L
         val first = if (page > 0) intent?.getIntExtra("line", 0) ?: 0 else 0
+        val sampleEnd = if (page > 0) intent?.getIntExtra("sampleEnd", 0) ?: 0 else 0
         // Enter try before a rapid pause can cancel the job, then dispatch IO off main.
         work =
             scope.launch(start = CoroutineStart.UNDISPATCHED) {
@@ -93,13 +95,19 @@ class GenerateService : Service() {
                         else settings
                     fun progress(p: Progress) {
                         owner.active.value =
-                            if (page > 0) p.copy(pageFirst = first)
+                            if (page > 0) p.copy(pageFirst = first, sampleEnd = sampleEnd)
                             else p.copy(queueMode = current?.queue ?: 0, onlyCue = only)
                         val now = SystemClock.elapsedRealtime()
                         if (now - seen > 900 || "秒后重试" in p.label) {
                             seen = now
                             nm.notify(38, notification(p))
                         }
+                    }
+                    if (selected) {
+                        val plan = checkNotNull(owner.retakes.getAndSet(null)) { "重配选择已失效，请重新选择" }
+                        studio.retake(plan, cfg, ::progress)
+                        owner.notice.value = "已更新 ${plan.chosen.size} 句，可在台本中对比上版"
+                        return@launch
                     }
                     if (redub) {
                         val request = checkNotNull(intent)
@@ -117,36 +125,50 @@ class GenerateService : Service() {
                     if (page > 0) {
                         val chapter = owner.db.chapter(page) ?: error("章节不存在")
                         check(chapter.queue == 2 && first > 0) { "本页制作已取消" }
-                        studio.produce(chapter, cfg, fromCue = first, report = ::progress)
-                        owner.db.endPage(page)
-                        owner.notice.value = "本页至章末的配音已就绪"
-                        return@launch
-                    }
-                    while (isActive) {
-                        val ch = owner.db.pending() ?: break
-                        current = ch
-                        val edit =
-                            intent?.getBundleExtra("edit")?.let { args ->
-                                CueRevision.read(
-                                    owner.db.lines(ch.id).single { it.id == only },
-                                    args,
-                                )
-                            }
                         studio.produce(
-                            ch,
+                            chapter,
                             cfg,
-                            only,
-                            revision = edit,
+                            fromCue = first,
+                            throughCue = sampleEnd,
                             report = ::progress,
                         )
-                        owner.db.finish(ch.id)
-                        current = null
+                        owner.db.endPage(page)
+                        owner.notice.value = if (sampleEnd > 0) "样片已就绪，正式制作会沿用录音" else "本页至章末的配音已就绪"
+                        return@launch
                     }
-                    if (isActive) owner.notice.value = "制作完成，已保存到本机"
+                    val skipped =
+                        owner.db.processQueue { ch ->
+                            current = ch
+                            val edit =
+                                intent?.getBundleExtra("edit")?.let { args ->
+                                    CueRevision.read(
+                                        owner.db.lines(ch.id).single { it.id == only },
+                                        args,
+                                    )
+                                }
+                            studio.produce(
+                                ch,
+                                cfg,
+                                only,
+                                revision = edit,
+                                report = ::progress,
+                            )
+                        }
+                    current = null
+                    if (isActive)
+                        owner.notice.value =
+                            if (skipped > 0) "有 $skipped 章分析失败，已保留进度，可在制作队列中重试"
+                            else if (intent?.getIntExtra("mode", 2) == 1) "分析完成，可在「制作有声书」中校对，尚未启动配音"
+                            else "制作完成，已保存到本机"
                 } catch (e: CancellationException) {
                     when {
+                        selected -> owner.notice.value = "重配已暂停，可在「制作有声书」中核对剩余录音"
                         redub -> owner.notice.value = "重配已暂停，可在角色卡片继续"
-                        page > 0 -> owner.db.endPage(page, "制作已暂停，可从阅读页继续")
+                        page > 0 ->
+                            owner.db.endPage(
+                                page,
+                                if (sampleEnd > 0) "试配已暂停，可重新选择样片" else "制作已暂停，可从阅读页继续",
+                            )
                         else -> owner.db.pauseAll()
                     }
                 } catch (e: Exception) {
@@ -157,6 +179,7 @@ class GenerateService : Service() {
                         owner.db.pauseAll("队列暂停，请处理上一个错误后继续")
                     }
                 } finally {
+                    if (selected) owner.retakes.set(null)
                     if (redub || only > 0) runCatching { owner.db.prune() }
                     withContext(NonCancellable + Dispatchers.Main) {
                         owner.active.value = null
@@ -178,6 +201,34 @@ class GenerateService : Service() {
         scope.cancel()
         if (wake?.isHeld == true) wake?.release()
         super.onDestroy()
+    }
+}
+
+// Only bad chapter data may be skipped. Connectivity, credentials, budget and storage
+// failures affect the whole run and must reach the service's normal pause handler.
+internal suspend fun Library.processQueue(produce: suspend (Chapter) -> Unit): Int {
+    var skipped = 0
+    while (true) {
+        currentCoroutineContext().ensureActive()
+        val chapter = pending() ?: return skipped
+        val problem =
+            try {
+                produce(chapter)
+                ""
+            } catch (error: Exception) {
+                if (
+                    chapter.queue != 1 ||
+                        (error !is MarkError &&
+                            error !is org.json.JSONException &&
+                            error !is ChapterInputError &&
+                            !(error is ServiceError && error.code == 413))
+                )
+                    throw error
+                currentCoroutineContext().ensureActive()
+                skipped++
+                error.userMessage().ifBlank { "本章分析未完成" }
+            }
+        finish(chapter.id, problem)
     }
 }
 

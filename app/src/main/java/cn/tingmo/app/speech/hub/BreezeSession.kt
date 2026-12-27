@@ -227,22 +227,7 @@ internal suspend fun hubCast(
     for (actor in cast.filter { it.name in needs }) {
         HubVoice.forActor(actor, cfg.hub).validateFor(model, actor.name)
     }
-    val briefs = mutableMapOf<String, String>()
-    if (model.allowsPrompt && cfg.hub.describe) {
-        val people = missing.filter {
-            it.name != NARRATOR &&
-                it.rank <= 2 &&
-                (it.brief.isBlank() || model.japaneseCaption || model.presetStyle)
-        }
-        for (batch in people.chunked(VoiceDirector.BATCH)) {
-            check(cfg.llmReady) { "请先配置 ${cfg.llmName}，或关闭自动拟写" }
-            report("${cfg.llmName} 拟写音色 · ${batch.size} 人")
-            briefs +=
-                api.describe(batch.map { VoiceDirector.context(it, lines) }, cast, cfg) {
-                    db.spend(ch.book, it)
-                }
-        }
-    }
+    val briefs = db.externalVoiceBriefs(api, ch, cfg, missing, cast, lines, report)
     val fresh = missing.map { a ->
         val voice = HubVoice.forActor(a, cfg.hub, briefs[a.name])
         a.withHubBinding(model.id, voice.encode())

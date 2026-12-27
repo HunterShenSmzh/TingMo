@@ -62,6 +62,159 @@ class VoiceCastingTest {
 
     private fun casting() = VoiceCasting(db, api, RequestGate(0))
 
+    @Test
+    fun reviewedScriptFillsOnlyMissingVoicesWithoutReanalysis() = runBlocking {
+        val book = db.add(Manuscript("已校对", "", "TXT", listOf(Part("一", "风起。"), Part("二", "风停。"))))
+        val (first, second) = db.chapters(book)
+        val narrator = Actor(NARRATOR, voice = "kept", locked = true)
+        val other = Actor("船长", brief = calm)
+        val actors = listOf(narrator, profile, other, Actor("未出场"))
+        val lines =
+            listOf(
+                Cue(1, "风起。", speech = "风起了。"),
+                Cue(2, "「好！」", profile.name),
+                Cue(3, "「出发。」", other.name),
+            )
+        db.append(first, Page(actors, lines), 3)
+        db.edit(first.id, lines.first())
+        assertEquals("风起了。", db.lines(first.id).first().speech)
+        db.append(second, Page(emptyList(), listOf(Cue(1, "「好的。」", profile.name))), 1)
+        val chapters = db.chapters(book)
+        val plan = db.reviewedVoices(chapters, cfg)
+        assertEquals(setOf(profile.name, other.name), plan.designs)
+        assertEquals(setOf(profile.name), plan.prompts)
+        assertTrue(plan.publicVoices.isEmpty())
+        assertEquals(0, server.requestCount)
+        model("""{"voices":[[1,"$warm"]]}""")
+        saved("new-a")
+        saved("new-b")
+        repeat(4) { speech() }
+        db.enqueue(chapters.map { it.id }, REVIEWED_AUDIO)
+        val engine = studio()
+        assertEquals(0, db.processQueue { engine.produce(it, cfg) {} })
+        assertEquals(7, server.requestCount)
+        val desc = body("/chat/completions")
+        val content =
+            JSONObject(desc.getJSONArray("messages").getJSONObject(1).getString("content"))
+        assertTrue(content.has("roles") && !content.has("units") && !content.has("chapter"))
+        assertEquals(warm, body("/voice/generations").getString("instruction"))
+        assertEquals(calm, body("/voice/generations").getString("instruction"))
+        val n = body("/speech")
+        assertEquals("kept", n.getString("voice_id"))
+        assertTrue("风起了。" in n.getString("input"))
+        assertEquals(
+            listOf("new-a", "new-b", "new-a"),
+            List(3) { body("/speech").getString("voice_id") },
+        )
+        assertEquals(lines.map { it.text }, db.lines(first.id).map { it.text })
+        assertEquals(warm, db.cast(book).single { it.name == profile.name }.brief)
+        assertEquals(calm, db.cast(book).single { it.name == other.name }.brief)
+        assertTrue(db.chapters(book).all { it.done })
+        assertTrue(db.reviewedVoices(db.chapters(book), cfg).prompts.isEmpty())
+    }
+
+    @Test
+    fun reviewedUnpickedAndExcessRolesUsePublicVoicesWithinCap() = runBlocking {
+        val people =
+            listOf(
+                profile.copy(brief = warm),
+                Actor("未选择", priority = 2),
+                Actor("超限", priority = 3),
+            )
+        val ch = prepared(people)
+        db.pauseAll()
+        db.enqueue(listOf(ch.id), REVIEWED_AUDIO)
+        db.saveVoices(listOf(Voice("pub", "公用")))
+        val settings = cfg.copy(casting = cfg.casting.copy(support = VoiceMode.MANUAL, limit = 1))
+        val plan = db.reviewedVoices(listOf(db.pending()!!), settings)
+        assertEquals(1, plan.unpicked)
+        assertEquals(1, plan.overLimit)
+        assertEquals(setOf("未选择", "超限"), plan.publicVoices)
+        assertTrue(plan.prompts.isEmpty())
+        saved("designed")
+        val voices = casting().resolve(db.pending()!!, db.lines(ch.id), settings) {}
+        assertEquals("designed", voices.getValue(profile.name).voice)
+        assertEquals("pub", voices.getValue("未选择").voice)
+        assertEquals("pub", voices.getValue("超限").voice)
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test
+    fun reviewedFallbackDoesNotChargeForInvalidDesignOrRetryPending() = runBlocking {
+        val ch = prepared(listOf(profile))
+        db.pauseAll()
+        db.enqueue(listOf(ch.id), REVIEWED_AUDIO)
+        val active = db.pending()!!
+        db.saveVoices(listOf(Voice("pub", "公用")))
+        val noKey = db.reviewedVoices(listOf(active), cfg.copy(llm = ""))
+        assertEquals(setOf(profile.name), noKey.publicVoices)
+        assertEquals(1, noKey.unavailable)
+        assertTrue(noKey.prompts.isEmpty())
+        db.reserveVoice(ch.book, profile.name, "")
+        assertTrue(runCatching { db.reviewedVoices(listOf(active), cfg) }.isFailure)
+        assertTrue(runCatching { casting().resolve(active, db.lines(ch.id), cfg) {} }.isFailure)
+        assertEquals(0, server.requestCount)
+        db.releaseVoice(ch.book, profile.name)
+        model("""{"voices":[]}""")
+        val result = casting().resolve(active, db.lines(ch.id), cfg) {}
+        assertEquals(1, server.requestCount)
+        assertEquals("pub", result.getValue(profile.name).voice)
+        assertTrue(db.personal("test").isEmpty())
+    }
+
+    @Test
+    fun invalidBriefDoesNotTransferItsRequestToAnotherChapter() = runBlocking {
+        val book = db.add(Manuscript("选声", "", "TXT", listOf(Part("一", "开场。"), Part("二", "结束。"))))
+        val chapters = db.chapters(book)
+        val settings = cfg.copy(casting = cfg.casting.copy(limit = 1))
+        for ((ch, actor) in chapters.zip(listOf(profile, Actor("船长")))) {
+            db.append(ch, Page(listOf(actor), listOf(Cue(1, "你好。", actor.name))), 1)
+        }
+        db.saveVoices(listOf(Voice("pub", "公用")))
+        val plan = db.reviewedVoices(chapters, settings)
+        assertEquals(setOf(profile.name), plan.prompts)
+        assertEquals(setOf("船长"), plan.publicVoices)
+        model("""{"voices":[]}""")
+        server.enqueue(MockResponse().setResponseCode(403))
+        db.enqueue(chapters.map { it.id }, REVIEWED_AUDIO)
+        val engine = casting()
+        for (ch in chapters) {
+            engine.resolve(db.chapter(ch.id)!!, db.lines(ch.id), settings) {}
+        }
+        assertEquals(1, server.requestCount)
+        assertTrue(
+            db.cast(book).filter { it.name in setOf(profile.name, "船长") }.all { it.voice == "pub" }
+        )
+    }
+
+    @Test
+    fun reviewedExternalVoicesRespectServiceScopeAndUseDefaultOnInvalidBrief() = runBlocking {
+        val ch = prepared(listOf(profile.copy(voice = "moss-kept")))
+        db.pauseAll()
+        db.enqueue(listOf(ch.id), REVIEWED_AUDIO)
+        val active = db.pending()!!
+        val lines = db.lines(ch.id)
+        val custom =
+            cfg.copy(
+                provider = CustomSpeech,
+                custom = CustomTts(template = RICH_TEMPLATE, describe = true),
+            )
+        val hub = cfg.copy(provider = HubSpeech, hub = HubSettings(describe = true))
+        assertTrue(db.reviewedVoices(listOf(active), custom.copy(llm = "")).prompts.isEmpty())
+        assertEquals(setOf(profile.name), db.reviewedVoices(listOf(active), custom).prompts)
+        model("""{"voices":[[1,"$warm"]]}""")
+        val voice = customCast(db, api, active, lines, custom) {}.getValue(profile.name)
+        assertEquals(warm, CustomVoice.decode(voice.voice).prompt)
+        assertTrue(db.reviewedVoices(listOf(active), custom).prompts.isEmpty())
+        assertEquals(setOf(profile.name), db.reviewedVoices(listOf(active), hub).prompts)
+        model("""{"voices":[]}""")
+        val default = hubCast(db, api, active, lines, hub) {}.getValue(profile.name)
+        assertEquals(HubVoice.forActor(profile, hub.hub), HubVoice.decode(default.voice))
+        assertTrue(db.reviewedVoices(listOf(active), hub).prompts.isEmpty())
+        assertEquals("moss-kept", db.cast(ch.book).single { it.name == profile.name }.voice)
+        assertEquals(2, server.requestCount)
+    }
+
     private fun prepared(people: List<Actor>): Chapter {
         val book = db.add(Importer.text("试音", "测试原文。"))
         val ch = db.chapters(book).single()
@@ -115,6 +268,13 @@ class VoiceCastingTest {
         assertEquals("already-bound", body("/speech").getString("voice_id"))
         assertEquals("private-1", body("/speech").getString("voice_id"))
         assertEquals("private-1", db.personal("test").single().id)
+        assertEquals("林夏", db.personal("test").single().name)
+        db.rememberVoices(
+            "test",
+            listOf(Voice("private-1", "257055322", personal = true)),
+            sync = true,
+        )
+        assertEquals("林夏", db.personal("test").single().name)
         assertTrue(db.personal("other").isEmpty())
         assertEquals(18, db.bill(book).out.toInt())
         db.close()

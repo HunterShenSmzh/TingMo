@@ -59,6 +59,10 @@ private fun PickCueValue(label: String, value: String, choices: List<String>, se
 
 @Composable
 internal fun CueEditor(vm: Reader, c: Chapter, l: Cue, close: () -> Unit) {
+    val pronunciation by
+        produceState(vm.options, c.book, vm.options, vm.textRevision) {
+            value = vm.io { vm.db.forVolume(c.book, vm.options) }
+        }
     val filters by
         produceState(emptyList<TextRule>(), c.book, vm.textRevision) {
             value = vm.io { vm.db.filters(c.book) }
@@ -115,7 +119,7 @@ internal fun CueEditor(vm: Reader, c: Chapter, l: Cue, close: () -> Unit) {
                     )
                 var expanded by remember { mutableStateOf(false) }
                 val preview = runCatching {
-                    vm.options.provider.input(filters.forSpeech(effective), vm.options)
+                    vm.options.provider.input(filters.forSpeech(effective), pronunciation)
                 }
                 val valid = readings.isSuccess && preview.isSuccess && !vm.working
                 val changed = effective.copy(dub = l.dub) != l || redo
@@ -208,6 +212,23 @@ internal fun CueEditor(vm: Reader, c: Chapter, l: Cue, close: () -> Unit) {
                             }
                         }
                         if (vm.options.usesHub) Hint(vm.options.hub.model.hint)
+                        if (vm.options.supportsLineRate) {
+                            Hint("相对语速 · ${line.hints.rate}%")
+                            InkSlider(
+                                line.hints.rate.toFloat(),
+                                {
+                                    line =
+                                        line.copy(hints = line.hints.copy(rate = it.roundToInt()))
+                                },
+                                valueRange = 80f..120f,
+                                steps = 7,
+                            )
+                        } else if (
+                            !vm.options.usesHub &&
+                                !vm.options.usesCustom &&
+                                "{{mood}}" !in vm.options.template
+                        )
+                            Hint("当前模板只应用停顿和注音，情绪标注保留在台本中。")
                         Hint("句末额外停顿   ${line.pause/10f} 秒")
                         InkSlider(
                             line.pause.toFloat(),
@@ -297,7 +318,7 @@ internal fun CueEditor(vm: Reader, c: Chapter, l: Cue, close: () -> Unit) {
                         }
                     MainButton("保存修订", Modifier.weight(1f), valid && changed) {
                         val force = redo
-                        val cfg = vm.options
+                        val cfg = pronunciation
                         vm.change(c.book, { vm.db.edit(c.id, effective, force, cfg) }, close)
                     }
                 }

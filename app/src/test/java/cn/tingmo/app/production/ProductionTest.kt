@@ -17,6 +17,32 @@ class ProductionTest {
     private fun shelf() = Library(RuntimeEnvironment.getApplication())
 
     @Test
+    fun explicitWorkshopRangeDoesNotPullInOtherChaptersOrRecordings() {
+        val first = Chapter(10, 1, 1, "", 80, 2, 2, 1, 1200, 0, "")
+        val complete = first.copy(id = 11, no = 2, ready = 2)
+        val image = first.copy(id = 12, no = 3, chars = 0, total = 0, marked = 0, ready = 0)
+        val missing = first.copy(id = 14, no = 5, total = 0, marked = 0, ready = 0)
+        val selected = listOf(first, complete, image, missing)
+        val proof =
+            ProofList(listOf(12L, 13L, 14L), 0, 0, 0, emptyList(), 0, emptyList(), listOf(13L))
+        val split = workshopPlan(selected, proof, false)
+        assertEquals(1, split.mode)
+        assertEquals(listOf(missing), split.targets)
+        assertNull(split.gap)
+        val direct = workshopPlan(selected, proof, true)
+        assertEquals(2, direct.mode)
+        assertEquals(listOf(first, missing), direct.targets)
+        val ready = workshopPlan(selected.take(3), proof, false)
+        assertEquals(REVIEWED_AUDIO, ready.mode)
+        assertEquals(listOf(first), ready.targets)
+        val translation =
+            workshopPlan(selected.take(2), proof.copy(analyze = listOf(first.id)), false)
+        assertEquals(1, translation.mode)
+        assertEquals(listOf(first), translation.targets)
+        assertEquals(first, workshopPlan(selected, proof.copy(gaps = listOf(first.id)), true).gap)
+    }
+
+    @Test
     fun temporaryCueLeavesPausedOrderAndScopeAlone() {
         shelf().use { db ->
             val book = db.add(Importer.text("顺序", "第一章\n风起。\n第二章\n夜来。"))
@@ -84,6 +110,9 @@ class ProductionTest {
         val book = db.add(Importer.text("旧版", "第一章\n等风。\n第二章\n等雨。"))
         val ids = db.chapters(book).map { it.id }.reversed()
         db.writableDatabase.apply {
+            seriesTables.asReversed().forEach { execSQL("DROP TABLE $it") }
+            execSQL("DROP TABLE cue_flags")
+            execSQL("DROP TABLE listen_history")
             execSQL("DROP TABLE cue_history")
             execSQL("DROP TABLE production_jobs")
             execSQL(
@@ -96,7 +125,8 @@ class ProductionTest {
         }
         db.close()
         shelf().use { upgraded ->
-            assertEquals(16, upgraded.readableDatabase.version)
+            assertEquals(Library.VERSION, upgraded.readableDatabase.version)
+            assertTrue(upgraded.allSeries().isEmpty())
             assertNull(upgraded.pending())
             assertEquals(ids, upgraded.jobGroups().single().ids)
             upgraded.enqueue(ids, 2)

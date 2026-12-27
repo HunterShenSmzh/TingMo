@@ -2,13 +2,11 @@ package cn.tingmo.app
 
 import android.content.Context
 import android.media.MediaMetadataRetriever
-import android.media.MediaPlayer
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -85,47 +83,18 @@ fun VoiceLab(
     var line by remember {
         mutableStateOf(VoiceDirector.sample(actor == null || actor.name == NARRATOR))
     }
-    var name by remember { mutableStateOf("") }
-    var query by remember { mutableStateOf("") }
+    var name by remember { mutableStateOf(actor?.name.orEmpty().take(50)) }
+    var registrationName by remember { mutableStateOf("") }
     var consent by remember { mutableStateOf(false) }
     var sample by remember { mutableStateOf<VoiceSample?>(null) }
     var selected by remember { mutableStateOf<Uri?>(null) }
     var state by remember { mutableStateOf("") }
     var result by remember { mutableStateOf<DesignResult?>(null) }
     var confirm by remember { mutableIntStateOf(0) }
-    var player by remember { mutableStateOf<MediaPlayer?>(null) }
-    var current by remember { mutableStateOf("") }
+    val preview = rememberVoicePreview(vm)
     val active by vm.app.active.collectAsState()
     val idle = vm.busy.isEmpty() && active == null
-    fun stop() {
-        player?.release()
-        player = null
-        current = ""
-    }
-    DisposableEffect(Unit) { onDispose { stop() } }
-    fun listen(url: String) {
-        val playing = current == url
-        stop()
-        if (playing) return
-        vm.app.deck?.pause()
-        try {
-            current = url
-            val p = MediaPlayer()
-            player = p
-            p.setOnPreparedListener { if (player === it) it.start() }
-            p.setOnCompletionListener { if (player === it) stop() }
-            p.setOnErrorListener { _, _, _ ->
-                stop()
-                state = "试听失败，请刷新私有音色链接"
-                true
-            }
-            p.setDataSource(vm.app, Uri.parse(url))
-            p.prepareAsync()
-        } catch (_: Exception) {
-            stop()
-            state = "无法试听，请重新同步或选择音频"
-        }
-    }
+    fun stop() = preview.stop()
     fun job(label: String, block: suspend () -> String) {
         stop()
         state = ""
@@ -171,13 +140,13 @@ fun VoiceLab(
             confirm = 0
             val desc = instruction
             val words = line
-            val label = name
+            val label = (if (mode == 3) registrationName else name).trim()
             job(title) {
                 if (mode == 3 && file != null) {
                     check(consent)
                     val v = vm.io {
                         vm.app.api.register(key, label, file).also {
-                            vm.db.rememberVoices(key, listOf(it))
+                            vm.db.rememberVoices(key, listOf(it), label = label)
                         }
                     }
                     sample = null
@@ -187,9 +156,10 @@ fun VoiceLab(
                     "已注册 ${v.name}，请刷新列表获取云端试听链接"
                 } else {
                     val output = vm.io {
-                        vm.app.api.design(key, desc, words, mode == 2).also { d ->
-                            d.voice?.let { vm.db.rememberVoices(key, listOf(it)) }
-                        }
+                        val d = vm.app.api.design(key, desc, words, mode == 2)
+                        val saved = d.voice?.let { it.copy(name = label.ifBlank { it.name }) }
+                        if (saved != null) vm.db.rememberVoices(key, listOf(saved), label = label)
+                        d.copy(voice = saved)
                     }
                     result = output
                     if (mode == 2) "已保存到私有音色，角色选声中可直接绑定" else "试听已就绪，链接有时效"
@@ -212,55 +182,31 @@ fun VoiceLab(
             Hint(vm.busy)
         }
         if (state.isNotBlank()) Hint(state, tint = colors.primary)
+        if (preview.message.isNotBlank()) Hint(preview.message, tint = colors.primary)
         when (page) {
             0 -> {
-                val list =
-                    vm.data.voices.filter {
-                        it.personal &&
-                            (it.id.contains(query, true) || it.name.contains(query, true))
-                    }
-                MainButton("刷新私有音色", Modifier.fillMaxWidth(), idle) {
+                PrivateVoiceList(vm, preview, idle, choose) {
                     job("同步私有音色") {
-                        val size = vm.io {
+                        val count = vm.io {
                             val entries = vm.app.api.voices(key, true)
                             vm.db.rememberVoices(key, entries, true)
                             entries.size
                         }
-                        "已同步 $size 个私有音色"
+                        "已同步 $count 个私有音色"
                     }
                 }
-                Hint(
-                    if (choose != null) "选用后返回角色页，点保存才会替换原音色。" else "仅手动使用。前往本书的角色与音色，选中角色后切换到「私有」。"
-                )
-                if (vm.data.voices.any { it.personal })
-                    OutlinedTextField(
-                        query,
-                        { query = it },
-                        Modifier.fillMaxWidth(),
-                        label = { Text("查找名称或 ID") },
-                        singleLine = true,
-                    )
-                var limit by remember { mutableIntStateOf(12) }
-                for (v in list.take(limit)) {
-                    HorizontalDivider()
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(v.name, Modifier.weight(1f))
-                        if (v.sample.isNotEmpty())
-                            TextButton({ listen(v.sample) }) {
-                                Text(if (current == v.sample) "停止" else "试听")
-                            }
-                    }
-                    if (choose != null && v.available)
-                        TextButton({ choose(v) }, enabled = idle) { Text("选用此音色") }
-                    SelectionContainer {
-                        Hint((if (v.available) "可绑定" else v.status) + " · " + v.id)
-                    }
-                }
-                if (list.size > limit) TextButton({ limit += 12 }) { Text("显示更多") }
             }
             1 -> {
                 Hint(
                     "MOSS Voice Design 2.0 · 每万输入字符 ¥${vm.options.prices.design.price.decimal()}。每次生成单独计费，试听后再生成，声音可能变化。"
+                )
+                OutlinedTextField(
+                    name,
+                    { name = it.take(50) },
+                    Modifier.fillMaxWidth(),
+                    label = { Text("音色名称 · 仅在听墨显示") },
+                    placeholder = { Text("角色名或便于辨认的名字") },
+                    singleLine = true,
                 )
                 OutlinedTextField(
                     instruction,
@@ -292,15 +238,25 @@ fun VoiceLab(
                 OutlinedButton({ confirm = 1 }, Modifier.fillMaxWidth(), enabled = ok) {
                     Text("仅生成试听 · 约 $estimate")
                 }
-                MainButton("生成并保存音色 · 约 $estimate", Modifier.fillMaxWidth(), ok) { confirm = 2 }
+                MainButton(
+                    "生成并保存音色 · 约 $estimate",
+                    Modifier.fillMaxWidth(),
+                    ok && name.isNotBlank(),
+                ) {
+                    confirm = 2
+                }
                 result?.let { d ->
-                    if (d.sample.isNotEmpty())
-                        TextButton({ listen(d.sample) }) {
-                            Text(if (current == d.sample) "停止" else "播放上次生成结果")
+                    val v =
+                        d.voice?.let { saved -> vm.data.voices.find { it.id == saved.id } ?: saved }
+                    if (d.sample.isNotEmpty() || v != null)
+                        TextButton({
+                            if (v != null) preview.listen(v) else preview.listen(d.sample)
+                        }) {
+                            Text(if (preview.current == (v?.id ?: d.sample)) "停止" else "播放上次生成结果")
                         }
-                    d.voice?.let { v ->
-                        SelectionContainer { Text(v.id) }
-                        if (choose != null)
+                    if (v != null) {
+                        Heading(v.name, size = 16)
+                        if (choose != null && !v.hidden && v.available)
                             MainButton("选用刚生成的音色", Modifier.fillMaxWidth(), idle) { choose(v) }
                     }
                 }
@@ -313,13 +269,13 @@ fun VoiceLab(
                 sample?.let { f ->
                     Hint("${f.ext.uppercase()} · ${f.ms/1000.0} 秒 · ${f.bytes.size/1000} KB")
                     selected?.let { uri ->
-                        TextButton({ listen(uri.toString()) }) {
-                            Text(if (current.isBlank()) "试听录音" else "停止")
+                        TextButton({ preview.listen(uri.toString()) }) {
+                            Text(if (preview.current.isBlank()) "试听录音" else "停止")
                         }
                     }
                     OutlinedTextField(
-                        name,
-                        { name = it.take(50) },
+                        registrationName,
+                        { registrationName = it.take(50) },
                         Modifier.fillMaxWidth(),
                         label = { Text("音色名称 · 可选") },
                         singleLine = true,

@@ -48,6 +48,68 @@ class PacingTest {
     }
 
     @Test
+    fun keepAnInlineTermTogetherEvenWhenThePrecedingTakeIsAlmostFull() {
+        val header = Cue(1, "序".repeat(150), start = 0)
+        val left = Cue(2, "他走到", start = 151)
+        val term = Cue(3, "「白塔」", start = 154)
+        val right = Cue(4, "的入口旁。", start = 158)
+        val lines = listOf(header, left, term, right)
+        val voices = mapOf(NARRATOR to "v")
+        val plan = Takes.plan(lines, voices, Options())
+        assertEquals(listOf(listOf(1), listOf(2, 3, 4)), plan.map { t -> t.cues.map { it.id } })
+        val joined = plan.last()
+        assertEquals("他走到白塔的入口旁。", joined.request.body.getString("input"))
+        assertEquals(listOf(3, 2, 4), joined.weights)
+        assertEquals(3, joined.hashes.distinct().size)
+        assertEquals(4, Takes.plan(lines, voices, Options(merge = false)).size)
+        val blocks = transcriptBlocks(lines)
+        assertEquals(2, blocks.size)
+        assertEquals("他走到「白塔」的入口旁。", blocks.last().text)
+        assertEquals(listOf(1, 2, 2, 3, 3), listOf(0, 3, 6, 7, 12).map(blocks.last()::indexAt))
+    }
+
+    @Test
+    fun inlineSpeechStopsAtEditsAndBreaksAndKeepsPunctuationAndSentenceLimits() {
+        val one = Cue(1, "他说", start = 0)
+        val two = Cue(2, "「再见」", start = 2)
+        assertTrue(Pacing.continues(one, two))
+        for (other in
+            listOf(
+                two.copy(id = 3),
+                two.copy(start = 3),
+                two.copy(role = "甲"),
+                two.copy(mood = 1),
+                two.copy(lang = "English"),
+                two.copy(clip = SILENT_CLIP),
+            )) {
+            assertFalse(Pacing.continues(one, other))
+        }
+        assertFalse(Pacing.continues(one.copy(text = "说："), two))
+        assertFalse(Pacing.continues(one.copy(speech = "他说完了。"), two))
+        assertFalse(Pacing.continues(one.copy(pause = 5), two))
+        val voices = mapOf(NARRATOR to "v")
+        val paused = Takes.plan(listOf(one.copy(pause = 5), two), voices, Options())
+        assertEquals("他说[pause 0.5s]再见", paused.single().request.body.getString("input"))
+        val more = (3..6).map { Cue(it, "停。", start = 10 + it * 2) }
+        val combined = Takes.plan(listOf(one, two) + more, voices, Options())
+        assertEquals(
+            "他说再见[pause 0.3s]停。[pause 0.3s]停。",
+            combined.first().request.body.getString("input"),
+        )
+        assertEquals(2, combined.size)
+    }
+
+    @Test
+    fun inlineCutsStayNearTheWordAndPreserveEverySample() {
+        val data = ByteArray(32000) { if (it / 2 in 4800..6000 || it % 2 == 0) 0 else 10 }
+        val audio = Pcm(16000, data, 0)
+        val clips = audio.split(listOf(2, 1, 7)) { true }
+        assertTrue(clips.first().ms in 170..230)
+        assertTrue(clips[1].ms >= 80)
+        assertArrayEquals(data, clips.fold(byteArrayOf()) { before, clip -> before + clip.bytes })
+    }
+
+    @Test
     fun designUsesAttributesAndOmitsNames() {
         val prompt = Actor("某甲", "male", "middle", "低沉温和").designPrompt()
         assertTrue("男声" in prompt && "中年" in prompt && "低沉温和" in prompt)

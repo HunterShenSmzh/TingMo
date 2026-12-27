@@ -1,6 +1,5 @@
 package cn.tingmo.app
 
-import android.media.MediaPlayer
 import androidx.activity.compose.*
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
@@ -22,6 +21,34 @@ import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.*
 
 @Composable
+internal fun VoiceOption(v: Voice, choice: String, preview: VoicePreview, select: () -> Unit) {
+    Surface(
+        onClick = select,
+        color = if (choice == v.id) colors.primaryContainer else colors.surfaceContainer,
+        shape = small,
+    ) {
+        Row(
+            Modifier.padding(start = 12.dp, top = 8.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Heading(v.name, size = 15)
+                Hint(v.detail, limit = 2)
+            }
+            if (choice == v.id) Icon(Icons.Rounded.Check, null, tint = colors.primary)
+            if (v.personal || v.sample.isNotBlank())
+                Act(
+                    if (preview.current == v.id) Icons.Rounded.StopCircle
+                    else Icons.Rounded.PlayCircle,
+                    if (preview.current == v.id) "停止试听" else "试听",
+                ) {
+                    preview.listen(v)
+                }
+        }
+    }
+}
+
+@Composable
 fun ActorDialog(vm: Reader, actor: Actor, close: () -> Unit) {
     val data = vm.data
     val id = data.book!!.id
@@ -31,8 +58,8 @@ fun ActorDialog(vm: Reader, actor: Actor, close: () -> Unit) {
     var choice by remember { mutableStateOf(actor.voice) }
     var gender by remember { mutableIntStateOf(0) }
     var priority by remember { mutableIntStateOf(actor.priority) }
-    var preview by remember { mutableStateOf<MediaPlayer?>(null) }
-    var sample by remember { mutableStateOf("") }
+    val preview = rememberVoicePreview(vm)
+    var showId by remember { mutableStateOf(false) }
     var design by remember { mutableStateOf(false) }
     var brief by remember { mutableStateOf(actor.brief) }
     var expanded by remember { mutableStateOf(false) }
@@ -77,21 +104,29 @@ fun ActorDialog(vm: Reader, actor: Actor, close: () -> Unit) {
                 }
             }
         }
-    fun stop() {
-        preview?.release()
-        preview = null
-        sample = ""
-    }
-    DisposableEffect(Unit) { onDispose { stop() } }
+    val series = data.series
+    val follows by
+        produceState<Boolean?>(null, id, series?.id, actor.name) {
+            if (series != null) value = vm.io { actor.name !in vm.db.localVoices(id) }
+        }
+    val syncable =
+        series != null &&
+            actor.voice != choice &&
+            choice.isNotBlank() &&
+            current.name.isNotBlank() &&
+            !current.name.startsWith("未具名·") &&
+            current.name != "第一人称说话人"
+    var sync by remember { mutableStateOf<Boolean?>(null) }
+    val share = sync ?: (follows == true)
     val filtered =
         remember(query, gender, data.voices) {
             data.voices.filter { v ->
-                v.available &&
+                !v.hidden &&
+                    v.available &&
                     (gender == 0 ||
                         (gender == 3 && v.personal) ||
                         (gender in 1..2 && v.gender == genders[gender])) &&
-                    (query.isBlank() ||
-                        listOf(v.id, v.name, v.tags, v.detail).any { it.contains(query, true) })
+                    v.matchesVoice(query)
             }
         }
     val voice = data.voices.firstOrNull { it.id == choice }
@@ -167,7 +202,7 @@ fun ActorDialog(vm: Reader, actor: Actor, close: () -> Unit) {
                         }
                         OutlinedButton(
                             {
-                                stop()
+                                preview.stop()
                                 design = true
                             },
                             Modifier.fillMaxWidth(),
@@ -175,13 +210,19 @@ fun ActorDialog(vm: Reader, actor: Actor, close: () -> Unit) {
                         ) {
                             Text(if (actor.designPending) "核对私有音色" else "用文字设计音色")
                         }
-                        OutlinedTextField(
-                            choice,
-                            { choice = it.trim() },
-                            Modifier.fillMaxWidth(),
-                            label = { Text("音色 ID · 可粘贴私有音色") },
-                            singleLine = true,
-                        )
+                        if (voice?.personal == true && !showId) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Heading(voice.name, Modifier.weight(1f), size = 16)
+                                TextButton({ showId = true }) { Text("编辑 ID") }
+                            }
+                        } else
+                            OutlinedTextField(
+                                choice,
+                                { choice = it.trim() },
+                                Modifier.fillMaxWidth(),
+                                label = { Text("音色 ID · 可粘贴私有音色") },
+                                singleLine = true,
+                            )
                         Spacer(Modifier.height(12.dp))
                         OutlinedTextField(
                             query,
@@ -196,55 +237,24 @@ fun ActorDialog(vm: Reader, actor: Actor, close: () -> Unit) {
                         if (filtered.isEmpty()) Hint("暂无匹配音色，可在设置中同步音色库。")
                     }
                     items(filtered, key = { it.id }) { v ->
-                        Surface(
-                            onClick = { choice = v.id },
-                            color =
-                                if (choice == v.id) colors.primaryContainer
-                                else colors.surfaceContainer,
-                            shape = small,
-                        ) {
-                            Row(
-                                Modifier.padding(start = 12.dp, top = 8.dp, bottom = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Column(Modifier.weight(1f)) {
-                                    Heading(v.name, size = 15)
-                                    Hint(v.detail, limit = 2)
-                                }
-                                if (choice == v.id)
-                                    Icon(Icons.Rounded.Check, null, tint = colors.primary)
-                                if (v.sample.isNotBlank())
-                                    Act(
-                                        if (sample == v.id) Icons.Rounded.StopCircle
-                                        else Icons.Rounded.PlayCircle,
-                                        "试听",
-                                    ) {
-                                        val playing = sample == v.id
-                                        stop()
-                                        if (!playing) {
-                                            vm.app.deck?.pause()
-                                            sample = v.id
-                                            try {
-                                                val player = MediaPlayer()
-                                                preview = player
-                                                player.setOnCompletionListener { stop() }
-                                                player.setOnPreparedListener { it.start() }
-                                                player.setOnErrorListener { _, _, _ ->
-                                                    stop()
-                                                    vm.say("试听链接不可用，请在设置中重新同步")
-                                                    true
-                                                }
-                                                player.setDataSource(v.sample)
-                                                player.prepareAsync()
-                                            } catch (_: Exception) {
-                                                stop()
-                                                vm.say("无法试听，请重新同步音色")
-                                            }
-                                        }
-                                    }
-                            }
+                        VoiceOption(v, choice, preview) {
+                            choice = v.id
+                            showId = false
                         }
                     }
+                }
+                if (preview.message.isNotBlank()) Hint(preview.message, tint = colors.primary)
+                if (syncable) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(share, { sync = it }, enabled = follows != null)
+                        Text(
+                            "同步到系列「${series?.title}」",
+                            Modifier.weight(1f),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Hint(if (share) "跟随系列的同名角色和别名一起更新，独立音色保留。" else "仅修改本卷，其他卷保持原音色。")
                 }
                 val aliases =
                     alias
@@ -263,10 +273,15 @@ fun ActorDialog(vm: Reader, actor: Actor, close: () -> Unit) {
                 else if (actor.voice != choice && actor.appearances > 0)
                     Hint("保存后可在角色卡片重配旧音频。", tint = colors.secondary)
                 MainButton(
-                    "保存 · " + (voice?.name ?: choice.take(12).ifBlank { "自动选声" }),
+                    "保存 · " +
+                        (voice?.name?.let { if (it.length > 12) it.take(11) + "…" else it }
+                            ?: choice.take(12).ifBlank {
+                                if (policy.mode(current) == VoiceMode.MANUAL) "待手选" else "自动选声"
+                            }),
                     Modifier.fillMaxWidth(),
                     vm.busy.isBlank() &&
                         voice?.available != false &&
+                        (!syncable || follows != null) &&
                         !conflict &&
                         name.isNotBlank() &&
                         aliases.size <= 16 &&
@@ -279,7 +294,13 @@ fun ActorDialog(vm: Reader, actor: Actor, close: () -> Unit) {
                             locked = choice.isNotEmpty(),
                             designPending = actor.designPending && choice.isBlank(),
                         )
-                    vm.change(id, { vm.db.changeActor(id, a) })
+                    vm.change(
+                        id,
+                        {
+                            if (syncable) vm.db.chooseMossVoice(id, a, series.id, share)
+                            else vm.db.changeActor(id, a)
+                        },
+                    )
                     close()
                 }
             }
@@ -291,6 +312,7 @@ fun ActorDialog(vm: Reader, actor: Actor, close: () -> Unit) {
             current,
             choose = { v ->
                 choice = v.id
+                showId = false
                 query = ""
                 gender = 3
                 design = false

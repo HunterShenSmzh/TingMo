@@ -632,7 +632,10 @@ class DesignReviewTest {
         capture("read-or-listen")
         ui.onNodeWithText("打开播放器").performScrollTo().performClick()
         waitFor("正在收听")
-        ui.onNodeWithText("00:22").assertIsDisplayed()
+        Assert.assertEquals(22400L, listening.total)
+        Assert.assertEquals(11900L, listening.remaining)
+        ui.onNodeWithText("00:10").assertIsDisplayed()
+        ui.onNodeWithText("余 00:11").assertIsDisplayed()
         ui.onNodeWithText("第 4 / 7 句").assertIsDisplayed()
         capture("listening")
         ui.onNodeWithText("目录").performClick()
@@ -642,22 +645,129 @@ class DesignReviewTest {
         ui.onNodeWithContentDescription("关闭").performClick()
         ui.onNodeWithText("1.0×").performClick()
         ui.onNodeWithText("2.0×").assertIsDisplayed()
-        ui.onNodeWithText("响度对齐").assertIsOn().performClick()
+        ui.onNodeWithText("响度对齐").performScrollTo().assertIsOn().performClick()
         Assert.assertFalse(reader.app.getSharedPreferences("listen", 0).getBoolean("align", true))
         ui.onNodeWithText("响度对齐").performClick()
         capture("sound-controls")
-        ui.onNodeWithContentDescription("关闭").performClick()
+        ui.onNodeWithContentDescription("关闭").performScrollTo().performClick()
         ui.runOnIdle {
             reader.app.listening.value = null
             reader.go(Screen.Book, id)
         }
         waitFor("书籍详情")
         capture("contents")
-        ui.onNodeWithContentDescription("第1章台本与配音").performClick()
+        ui.onNodeWithContentDescription("第1章台本与配音").performScrollTo().performClick()
         waitFor("配音台本")
         capture("voices")
         ui.runOnIdle { reader.go(Screen.Home) }
         ui.waitForIdle()
+    }
+
+    @Test fun workshopStages() = workshop(false)
+
+    @Config(qualifiers = "zh-rCN-w320dp-h680dp-normal-long-port-night-240dpi")
+    @Test
+    fun workshopCompact() = workshop(true)
+
+    private fun workshop(night: Boolean) {
+        waitFor("导入第一本书")
+        val reader = vm
+        val db = reader.db
+        val book =
+            db.add(
+                Manuscript(
+                    "雾港 第二卷 归灯",
+                    "听墨",
+                    "TXT",
+                    listOf(
+                        Part("雾中的轮渡", "夜色笼罩渡口。\n“船长，回港吗？”"),
+                        Part("海风", "远方传来雾笛声。"),
+                    ),
+                )
+            )
+        val chapters = db.chapters(book)
+        val name = if (night) "compact" else "day"
+        fun shot(stage: String) = capture("workshop/$name-$stage")
+        fun scroll(label: String) {
+            ui.onNode(hasScrollToIndexAction()).performScrollToNode(hasText(label))
+        }
+        val people = listOf(Actor(NARRATOR, voice = "n"), Actor("沈澜", voice = "a"))
+        ui.runOnIdle {
+            reader.options = Options(llm = "test", moss = "test")
+            reader.go(Screen.Book, book)
+        }
+        waitFor("制作有声书")
+        shot("book")
+        ui.onNodeWithText("制作有声书").performClick()
+        waitFor("分析整本书")
+        shot("start")
+        ui.onNodeWithText("分析整本书").performClick()
+        waitFor("立即生成台本")
+        Assert.assertEquals(1, reader.action)
+        Assert.assertEquals(2, reader.confirm.size)
+        shot("confirm")
+        ui.onNodeWithText("取消").performClick()
+        for (ch in chapters) {
+            val lines =
+                Script.segments(db.body(ch.id)).map { Cue(it.id, it.text, start = it.start) }
+            db.append(ch, Page(people, lines, "离港"), lines.size)
+        }
+        db.flagCue(chapters.first().id, 2, true)
+        waitFor("按校对稿配音")
+        shot("ready")
+        ui.onNodeWithText("校对台本").performClick()
+        waitFor("解除标错")
+        shot("proof")
+        ui.onNodeWithText("修订").performClick()
+        waitFor("修订第 2 句")
+        shot("edit")
+        ui.onNodeWithContentDescription("关闭").performClick()
+        ui.runOnIdle { reader.back() }
+        waitFor("解除标错")
+        ui.onNodeWithText("解除标错").performClick()
+        ui.waitUntil(8000) { db.flaggedLines(chapters.first().id).isEmpty() }
+        ui.onNodeWithText("制作").performClick()
+        waitFor("按校对稿配音")
+        scroll("按校对稿配音")
+        shot("audio")
+        ui.onNodeWithText("按校对稿配音").performClick()
+        waitFor("立即配音")
+        Assert.assertEquals(REVIEWED_AUDIO, reader.action)
+        Assert.assertEquals(2, reader.confirm.size)
+        shot("estimate")
+        ui.onNodeWithText("取消").performClick()
+        val hash = "workshop".digest()
+        db.file(hash).parentFile!!.mkdirs()
+        db.file(hash).writeBytes(ByteArray(120))
+        db.commitClips(
+            chapters.first().id,
+            listOf(Library.Saved(1, hash, 1200, 120, "earlier".digest())),
+        )
+        ui.onNodeWithText("按句重配").performClick()
+        waitFor("选中有变化的句子")
+        ui.onNodeWithText("选中有变化的句子").performClick()
+        waitFor("核对费用 · 已选 1 句")
+        shot("retake")
+        ui.onNodeWithText("核对费用 · 已选 1 句").performClick()
+        waitFor("确认重配")
+        shot("replace")
+        Assert.assertNull(reader.app.active.value)
+        ui.onNodeWithContentDescription("关闭").performClick()
+        for (ch in chapters) {
+            for (line in db.lines(ch.id).filter { it.clip.isBlank() }) db.clip(
+                ch.id,
+                line.id,
+                hash,
+                1200,
+                120,
+            )
+        }
+        ui.onNodeWithText("制作").performClick()
+        waitFor("全书录音已就绪")
+        scroll("导出有声书与字幕")
+        ui.onNodeWithText("导出有声书与字幕").performClick()
+        waitFor("保存 ZIP")
+        shot("export")
     }
 
     @Config(qualifiers = "zh-rCN-w340dp-h730dp-normal-long-port-night-240dpi")

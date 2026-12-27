@@ -44,25 +44,29 @@ data class Voice(
     val sample: String = "",
     val personal: Boolean = false,
     val status: String = "ACTIVE",
+    val hidden: Boolean = false,
+    val uses: List<String> = emptyList(),
+    val alternateSamples: List<String> = emptyList(),
 ) {
     val available
         get() = status == "ACTIVE"
 
     val detail
         get() =
-            listOf(
-                    if (personal) "私有" else "",
-                    if (!available) status else "",
-                    gender.zh(),
-                    age.zh(),
-                    tags
-                        .split(' ')
-                        .filter { it.any { c -> c.code > 127 } }
-                        .take(3)
-                        .joinToString(" · "),
-                )
-                .filter { it.isNotBlank() }
-                .joinToString(" · ")
+            if (personal) privateDetail()
+            else
+                listOf(
+                        if (!available) status else "",
+                        gender.zh(),
+                        age.zh(),
+                        tags
+                            .split(' ')
+                            .filter { it.any { c -> c.code > 127 } }
+                            .take(3)
+                            .joinToString(" · "),
+                    )
+                    .filter { it.isNotBlank() }
+                    .joinToString(" · ")
 }
 
 data class Actor(
@@ -79,6 +83,7 @@ data class Actor(
     val brief: String = "",
     val designPending: Boolean = false,
     val hubVoices: String = "",
+    val profile: String = "",
 ) {
     val rank
         get() =
@@ -118,6 +123,11 @@ data class Cue(
 
 data class Page(val cast: List<Actor>, val lines: List<Cue>, val summary: String = "")
 
+internal val Options.supportsLineRate
+    get() =
+        (usesCustom && "{{speed}}" in custom.template) ||
+            (usesHub && hub.modelId in setOf("index_tts2_5", "omnivoice"))
+
 data class Options(
     val model: String = FLASH,
     val direction: String = "",
@@ -143,7 +153,13 @@ data class Options(
     val openAi: ChatEndpoint = ChatEndpoint(),
     val anthropic: ChatEndpoint = ChatEndpoint(ApiAccess(auth = "x-api-key")),
     val custom: CustomTts = CustomTts(),
+    val bookPronunciations: List<Pair<String, String>> = emptyList(),
 ) {
+    internal fun pronunciations() =
+        (bookPronunciations + Script.dictionary(dict))
+            .distinctBy { it.first }
+            .sortedByDescending { it.first.length }
+
     val usesCustom
         get() = provider === CustomSpeech
 

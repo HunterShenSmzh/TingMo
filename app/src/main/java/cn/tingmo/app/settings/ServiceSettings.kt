@@ -63,12 +63,15 @@ internal fun LazyListScope.serviceSettings(
                     }
                     .orEmpty()
             if (missing.isEmpty()) Hint("密钥在本机加密保存，可随设置备份。", Modifier.weight(1f))
-            else
+            else {
+                Icon(Icons.Rounded.Info, null, Modifier.size(18.dp), tint = colors.secondary)
+                Spacer(Modifier.width(6.dp))
                 Hint(
-                    "AI 配音缺少 " + missing.joinToString("、"),
+                    "配音前请配置 " + missing.joinToString("、"),
                     Modifier.weight(1f),
-                    colors.primary,
+                    colors.onSurface,
                 )
+            }
             TextButton(openPrices) {
                 Text(if (cfg.prices == PriceBook.defaults) "本地费率" else "本地费率 · 自定义")
             }
@@ -157,7 +160,7 @@ private fun SpeechServicePanel(
             }
             ApiKeyField(cfg.moss, "MOSS") { vm.draft = cfg.copy(moss = it) }
             Hint(
-                "公用 ${vm.data.voices.count { !it.personal }}   ·   私有 ${vm.data.voices.count { it.personal }}"
+                "公用 ${vm.data.voices.count { !it.personal }}   ·   私有 ${vm.data.voices.count { it.personal && !it.hidden }}"
             )
             OutlinedButton(
                 { vm.save(2) },

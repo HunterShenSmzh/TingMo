@@ -49,6 +49,10 @@ internal class ReadingActions(
         session.follow = false
         val dest = data.chapters.getOrNull(chapter.no - 1 + step)
         if (dest == null) {
+            if (data.series?.neighbor(book.id, step) != null) {
+                vm.turnVolume(book, step, step < 0 && fromPage)
+                return
+            }
             vm.say(if (step > 0) "已读到全书末尾" else "已经是第一章")
             session.auto = false
         } else jump(dest.id, if (step < 0 && fromPage) Int.MAX_VALUE else 0)

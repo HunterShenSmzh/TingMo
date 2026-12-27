@@ -64,6 +64,7 @@ internal object ArchiveAudio {
         mode: Int,
         destination: File,
         align: Boolean = true,
+        timing: (Cue, Long, Long) -> Unit = { _, _, _ -> },
         report: (Int, Int) -> Unit = { _, _ -> },
     ) {
         val lines = db.lines(ch.id)
@@ -88,11 +89,13 @@ internal object ArchiveAudio {
                     }
                 }
                 previous = edges
+                val start = f.filePointer
                 try {
                     append(file, f, align)
                 } catch (e: Exception) {
                     throw IOException("第 ${i+1} 句无法导出，请检查音频和剩余空间", e)
                 }
+                timing(cue, (start - 44) / 96, (f.filePointer - 44) / 96)
                 report(i + 1, lines.size)
             }
         }

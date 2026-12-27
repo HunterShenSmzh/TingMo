@@ -12,6 +12,7 @@ class TingMo : Application() {
     var deck: ListenService? = null
     val notice = MutableStateFlow("")
     val active = MutableStateFlow<Progress?>(null)
+    internal val retakes = java.util.concurrent.atomic.AtomicReference<RetakePlan?>()
     val startup = CompletableDeferred<Unit>()
 
     override fun onCreate() {

@@ -95,7 +95,12 @@ internal fun ClothCover(modifier: Modifier, key: Int) {
 
 /** A dusk harbour, shared by the blank shelf, the resume banner and cloth-bound covers. */
 @Composable
-internal fun Harbour(modifier: Modifier, key: Int = 0, wide: Boolean = false) {
+internal fun Harbour(
+    modifier: Modifier,
+    key: Int = 0,
+    wide: Boolean = false,
+    raised: Boolean = false,
+) {
     val palette = skies[(key and Int.MAX_VALUE) % skies.size].map { Color(it) }
     Canvas(modifier) {
         val w = size.width
@@ -171,27 +176,28 @@ internal fun Harbour(modifier: Modifier, key: Int = 0, wide: Boolean = false) {
             )
         }
         val bx = cx + .063f
+        val hull = (if (raised) .676f else .741f) * h
         val sail =
             Path().apply {
-                moveTo(bx * w, .741f * h)
-                lineTo(bx * w, .741f * h - .14f * u)
-                quadraticTo(bx * w + .012f * u, .68f * h, bx * w + .083f * u, .741f * h)
+                moveTo(bx * w, hull)
+                lineTo(bx * w, hull - .14f * u)
+                quadraticTo(bx * w + .012f * u, hull - .061f * h, bx * w + .083f * u, hull)
                 close()
             }
         drawPath(sail, Color(0xFFFFF3DB))
         drawPath(
             Path().apply {
-                moveTo(bx * w - .01f * u, .741f * h)
-                lineTo(bx * w - .01f * u, .741f * h - .109f * u)
-                lineTo(bx * w - .085f * u, .741f * h)
+                moveTo(bx * w - .01f * u, hull)
+                lineTo(bx * w - .01f * u, hull - .109f * u)
+                lineTo(bx * w - .085f * u, hull)
                 close()
             },
             sun,
         )
         drawLine(
             ink,
-            Offset(bx * w - .083f * u, h * .758f),
-            Offset(bx * w + .088f * u, h * .758f),
+            Offset(bx * w - .083f * u, hull + h * .017f),
+            Offset(bx * w + .088f * u, hull + h * .017f),
             u * .017f,
             StrokeCap.Round,
         )
@@ -242,7 +248,7 @@ internal fun Entry(icon: ImageVector, title: String, detail: String, action: () 
 @Composable
 internal fun ShortAction(
     label: String,
-    icon: ImageVector,
+    icon: ImageVector?,
     modifier: Modifier = Modifier,
     click: () -> Unit,
 ) {
@@ -255,8 +261,10 @@ internal fun ShortAction(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center,
     ) {
-        Icon(icon, null, Modifier.size(19.dp), tint = colors.primary)
-        Spacer(Modifier.width(6.dp))
+        if (icon != null) {
+            Icon(icon, null, Modifier.size(19.dp), tint = colors.primary)
+            Spacer(Modifier.width(6.dp))
+        }
         Text(label, fontSize = 14.sp, fontWeight = FontWeight.Medium)
     }
 }
@@ -267,7 +275,8 @@ internal fun LastBook(vm: Reader, book: Book, reading: Boolean, listen: Boolean)
         if (reading) vm.read(book, book.reading) else vm.play(book.chapter)
     }
     Box(Modifier.fillMaxWidth().clip(regular).clickable { resume() }) {
-        Harbour(Modifier.matchParentSize(), wide = true)
+        val separate = reading && listen && book.reading != book.chapter
+        Harbour(Modifier.matchParentSize(), wide = true, raised = separate)
         Column(Modifier.fillMaxWidth().padding(20.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(
@@ -317,7 +326,7 @@ internal fun LastBook(vm: Reader, book: Book, reading: Boolean, listen: Boolean)
                         Icon(Icons.Rounded.PlayArrow, "继续播放")
                     }
             }
-            if (reading && listen && book.reading != book.chapter) {
+            if (separate) {
                 Spacer(Modifier.height(6.dp))
                 Row(
                     Modifier.fillMaxWidth()

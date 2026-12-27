@@ -145,8 +145,10 @@ internal object ArchiveSettings {
                         "speed",
                         "align",
                         "playerTheme",
+                        "backSeconds",
+                        "forwardSeconds",
                     )
-            "shelf-ui" -> key == "grid" || key == "sort" || key == "desc"
+            "shelf-ui" -> key in setOf("grid", "sort", "desc", "covers", "columns", "positions")
             ThemeFile.STORE -> key == ThemeFile.KEY
             "reading-v1" ->
                 key.length <= 80 &&
@@ -220,12 +222,28 @@ internal object ArchiveSettings {
                             when (key) {
                                 "pacing" -> require(v is Int && v in Pacing.labels.indices)
                                 "playerTheme" -> require(v is Int && v in 0..2)
+                                "backSeconds",
+                                "forwardSeconds" -> require(v is Int && v in jumpChoices)
                                 "speed" -> require(v is Number && v.toFloat() in .1f..5f)
                                 else -> require(v is Boolean)
                             }
                         "shelf-ui" ->
-                            if (key == "sort") require(v is Int && v in ShelfOrder.entries.indices)
-                            else require(v is Boolean)
+                            when (key) {
+                                "sort" -> require(v is Int && v in ShelfOrder.entries.indices)
+                                "positions" ->
+                                    require(
+                                        v is String &&
+                                            v.split(',').all {
+                                                it.removePrefix("series-").toLongOrNull()?.let { id
+                                                    ->
+                                                    id > 0
+                                                } == true
+                                            }
+                                    )
+                                "covers" -> require(v is Int && v in 0..2)
+                                "columns" -> require(v is Int && (v == 0 || v in 2..4))
+                                else -> require(v is Boolean)
+                            }
                         ThemeFile.STORE -> {
                             require(v is String)
                             ThemeFile.decode(v)

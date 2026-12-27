@@ -69,7 +69,7 @@ fun BookScreen(vm: Reader) {
     var manage by remember { mutableStateOf(false) }
     var del by remember { mutableIntStateOf(0) }
     var query by rememberSaveable { mutableStateOf("") }
-    var batch by remember { mutableStateOf(false) }
+    var searching by rememberSaveable(b.id) { mutableStateOf(false) }
     var only by rememberSaveable { mutableIntStateOf(0) }
     val scope = rememberCoroutineScope()
     val list = rememberLazyListState()
@@ -85,37 +85,46 @@ fun BookScreen(vm: Reader) {
                 else -> true
             }
     }
-    var listenOptions by rememberSaveable(b.id) { mutableStateOf(false) }
     val spoken =
         chapters.firstOrNull { it.id == b.reading && it.chars > 0 }
             ?: chapters.firstOrNull { it.chars > 0 }
-    if (listenOptions && spoken != null)
-        Modal("开始听书", { listenOptions = false }) {
-            Heading(spoken.title, size = 16)
-            EngineChapter(vm, spoken)
-            HorizontalDivider()
-            LanguageChoice(vm, spoken)
-            FilledTonalButton(
-                {
-                    listenOptions = false
-                    vm.prepare(listOf(spoken))
-                },
-                Modifier.fillMaxWidth(),
-                enabled = spoken.queue == 0,
-            ) {
-                Text(
-                    if (spoken.queue != 0) "制作中"
-                    else if (spoken.ready > 0) "继续配音"
-                    else if (spoken.no == 1) "生成首章音频" else "生成本章音频"
-                )
-            }
-        }
+    val narrate = spoken?.let { chapterNarration(vm, it) }
+    val reading = spoken?.takeIf { it.id == b.reading }
     var playlist by remember { mutableStateOf(false) }
     if (playlist) PlayQueue(vm, b.id) { playlist = false }
+    var queues by remember { mutableStateOf(false) }
+    var history by remember { mutableStateOf(false) }
+    if (history) ListeningLog(vm, b.id) { history = false }
+    if (queues)
+        Modal("读听进度", { queues = false }) {
+            if (reading != null) {
+                Hint("上次阅读 · ${reading.title}", limit = 2)
+                ShortAction("从阅读处听", Icons.Rounded.Headphones, Modifier.fillMaxWidth()) {
+                    queues = false
+                    vm.listenHere(reading, make = false, fromBook = b)
+                }
+                if (!reading.done) Hint("当前位置缺少录音时，先到制作页确认范围和费用。")
+            }
+            if (b.chapter != 0L) {
+                Hint("上次收听 · ${b.last}", limit = 2)
+                ShortAction("从收听处读", Icons.Rounded.AutoStories, Modifier.fillMaxWidth()) {
+                    queues = false
+                    vm.readFromListening(b)
+                }
+            }
+            if (reading != null || b.chapter != 0L) HorizontalDivider()
+            ShortAction("播放队列", Icons.AutoMirrored.Rounded.QueueMusic, Modifier.fillMaxWidth()) {
+                queues = false
+                playlist = true
+            }
+            ShortAction("收听记录", Icons.Rounded.History, Modifier.fillMaxWidth()) {
+                queues = false
+                history = true
+            }
+        }
     Bar("书籍详情", vm::back) {
         ThemeButton(vm)
-        Act(Icons.Rounded.PendingActions, "制作队列") { vm.showJobs = true }
-        if (b.ready > 0) Act(Icons.AutoMirrored.Rounded.QueueMusic, "播放队列") { playlist = true }
+        Act(Icons.Rounded.History, "读听进度") { queues = true }
         Act(Icons.Rounded.MoreHoriz, "管理书籍") { manage = true }
     }
     if (edit && description != null) EditShelfBook(vm, b, description.orEmpty()) { edit = false }
@@ -144,7 +153,6 @@ fun BookScreen(vm: Reader) {
             del = 0
         }
 
-    if (batch) BatchProduction(vm, b, chapters) { batch = false }
     LazyColumn(
         state = list,
         contentPadding = pagePadding,
@@ -152,21 +160,21 @@ fun BookScreen(vm: Reader) {
     ) {
         item {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Cover(b, 92)
+                Cover(b, 80)
                 Column(
                     Modifier.weight(1f).padding(start = 18.dp),
                     verticalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
-                    Heading(b.name, size = 23, limit = 3)
+                    Heading(b.name, size = 20, limit = 3)
                     if (b.author.isNotBlank()) Hint(b.author)
-                    Hint("${b.count} 章 · ${b.chars} 字")
+                    Hint("${b.count} 章 · ${b.chars} 字 · ${b.format.substringBefore(" · ")}")
                     if (b.ready > 0) {
                         LinearProgressIndicator(
                             progress = { b.ready.toFloat() / b.count },
                             modifier = Modifier.fillMaxWidth(),
                         )
                         Hint("已缓存 ${b.ready} 章", tint = colors.primary)
-                    } else Hint(b.format.substringBefore(" · "), tint = colors.secondary)
+                    }
                 }
             }
             if (!description.isNullOrBlank()) {
@@ -174,7 +182,13 @@ fun BookScreen(vm: Reader) {
                 Hint(description.orEmpty(), Modifier.clickable { manage = true }, limit = 3)
             }
             Spacer(Modifier.height(18.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            val scale = LocalDensity.current.fontScale
+            FlowRow(
+                Modifier.fillMaxWidth(),
+                maxItemsInEachRow = if (scale > 1.35f) 1 else 2,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 MainButton(
                     if (b.reading == 0L) "开始阅读" else "继续阅读",
                     Modifier.weight(1f),
@@ -184,11 +198,11 @@ fun BookScreen(vm: Reader) {
                 }
                 FilledTonalButton(
                     {
-                        if (resume == null) listenOptions = true else vm.play(resume.id)
+                        if (resume != null) vm.play(resume.id) else narrate?.invoke()
                     },
                     Modifier.weight(1f).heightIn(min = 48.dp),
                     shape = RoundedCornerShape(15.dp),
-                    enabled = spoken != null,
+                    enabled = resume != null || (spoken != null && !vm.working),
                     contentPadding = PaddingValues(horizontal = 8.dp),
                 ) {
                     Icon(
@@ -204,38 +218,71 @@ fun BookScreen(vm: Reader) {
                     )
                 }
             }
-            Row(
-                Modifier.fillMaxWidth().padding(vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                ShortAction("角色与音色", Icons.Rounded.PeopleOutline, Modifier.weight(1f)) {
-                    vm.go(Screen.Cast, b.id)
+            Spacer(Modifier.height(10.dp))
+            if (spoken != null) {
+                Surface(shape = small, color = colors.surface) {
+                    FlowRow(
+                        Modifier.fillMaxWidth(),
+                        maxItemsInEachRow = if (scale > 1.35f) 1 else 2,
+                        itemVerticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        ShortAction("角色与音色", Icons.Rounded.PeopleOutline, Modifier.weight(1f)) {
+                            vm.go(Screen.Cast, b.id)
+                        }
+                        ShortAction("制作有声书", Icons.Rounded.GraphicEq, Modifier.weight(1f)) {
+                            vm.go(Screen.Workshop, b.id)
+                        }
+                    }
                 }
-                VerticalDivider(Modifier.height(18.dp))
-                ShortAction("批量制作", Icons.Rounded.Layers, Modifier.weight(1f)) { batch = true }
             }
-            HorizontalDivider(color = colors.outlineVariant)
         }
         item {
-            Row(Modifier.heightIn(min = 42.dp), verticalAlignment = Alignment.CenterVertically) {
+            val filters = listOf("全部", "已缓存", "未完成", "暂停中")
+            var filtering by remember { mutableStateOf(false) }
+            Row(verticalAlignment = Alignment.CenterVertically) {
                 Heading("目录", Modifier.weight(1f), size = 19)
                 if (b.chapter != 0L || b.reading != 0L)
-                    TextButton({
+                    Act(Icons.Rounded.MyLocation, "定位进度") {
                         only = 0
                         query = ""
+                        searching = false
                         scope.launch {
-                            // Let the list rebuild after clearing both filters. Two header items
-                            // precede the chapters.
-                            delay(80)
+                            withFrameNanos {}
                             val chapterId = b.reading.takeIf { it != 0L } ?: b.chapter
                             val chapterIndex = chapters.indexOfFirst { it.id == chapterId }
-                            list.scrollToItem((chapterIndex + 2).coerceAtLeast(0))
+                            if (chapterIndex >= 0) list.scrollToItem(chapterIndex + 2)
                         }
-                    }) {
-                        Text("定位进度")
                     }
+                if (chapters.size > 6 || searching)
+                    Act(
+                        if (searching) Icons.Rounded.Close else Icons.Rounded.Search,
+                        if (searching) "关闭搜索" else "搜索章节",
+                    ) {
+                        searching = !searching
+                        if (!searching) query = ""
+                    }
+                Box {
+                    if (only == 0) Act(Icons.Rounded.FilterList, "筛选章节") { filtering = true }
+                    else
+                        TextButton({ filtering = true }) {
+                            Text(filters[only])
+                            Icon(Icons.Rounded.ArrowDropDown, null)
+                        }
+                    DropdownMenu(filtering, { filtering = false }) {
+                        filters.forEachIndexed { i, label ->
+                            DropdownMenuItem(
+                                { Text(label) },
+                                {
+                                    only = i
+                                    filtering = false
+                                },
+                                trailingIcon = { if (i == only) Icon(Icons.Rounded.Check, null) },
+                            )
+                        }
+                    }
+                }
             }
-            if (chapters.size > 6) {
+            if (searching) {
                 OutlinedTextField(
                     query,
                     { query = it },
@@ -245,10 +292,19 @@ fun BookScreen(vm: Reader) {
                     leadingIcon = { Icon(Icons.Rounded.Search, null) },
                     placeholder = { Text("搜索章节名或序号") },
                 )
-                Chips(listOf("全部", "已缓存", "未完成", "暂停中"), only) { only = it }
             }
         }
-        if (shown.isEmpty()) item { Hint("未找到匹配的章节") }
+        if (shown.isEmpty())
+            item {
+                Hint("未找到匹配的章节")
+                TextButton({
+                    only = 0
+                    query = ""
+                    searching = false
+                }) {
+                    Text("查看全部章节")
+                }
+            }
         items(shown, key = { it.id }) { c ->
             ChapterRow(vm, b, c, work)
         }
@@ -282,19 +338,20 @@ private fun ChapterRow(vm: Reader, b: Book, c: Chapter, work: Progress?) {
                         c.id == b.chapter -> "上次听到 · "
                         else -> ""
                     }
-                Hint(
-                    marker + c.displayStatus(work),
-                    tint = if (c.error.isNotBlank()) colors.error else colors.onSurfaceVariant,
-                )
+                val tint = if (c.error.isNotBlank()) colors.error else colors.onSurfaceVariant
+                val status =
+                    if (c.marked == 0 && c.queue == 0 && c.error.isBlank() && c.chars > 0)
+                        "${c.chars} 字"
+                    else c.displayStatus(work)
+                if (marker.isNotEmpty() && LocalDensity.current.fontScale > 1.35f) {
+                    Hint(marker.removeSuffix(" · "))
+                    Hint(status, tint = tint)
+                } else Hint(marker + status, tint = tint)
             }
             if (c.done) Act(Icons.Rounded.PlayCircleFilled, "播放") { vm.play(c.id) }
-            if (c.chars > 0)
-                TextButton(
-                    { vm.go(Screen.Chapter, b.id, c.id) },
-                    contentPadding = PaddingValues(horizontal = 8.dp),
-                ) {
-                    Icon(Icons.Rounded.GraphicEq, "第${c.no}章台本与配音", Modifier.size(17.dp))
-                    Text("台本", fontSize = 13.sp)
+            if (c.marked > 0 || c.error.isNotBlank())
+                Act(Icons.Rounded.Description, "第${c.no}章台本与配音") {
+                    vm.go(Screen.Chapter, b.id, c.id)
                 }
         }
     }

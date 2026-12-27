@@ -13,14 +13,33 @@ object Pacing {
     private val stop = "。！？!?．."
     private val breath = "，,、；;"
 
+    // Quoted terms can occupy their own script row even in the middle of a sentence.
+    // Only join proven neighbours. A saved, muted or unselected row must stay a boundary.
+    internal fun continues(a: Cue, b: Cue): Boolean =
+        a.start >= 0 &&
+            b.start == a.start + a.text.length &&
+            b.id == a.id + 1 &&
+            a.role == b.role &&
+            a.mood == b.mood &&
+            (a.dub?.target ?: a.lang) == (b.dub?.target ?: b.lang) &&
+            a.pause == 0 &&
+            a.hints.pauses.none { it.first == a.text.length } &&
+            a.clip != SILENT_CLIP &&
+            b.clip != SILENT_CLIP &&
+            target(a, b) == 0 &&
+            (a.transcript == a.text || !hasBreak(a.transcript))
+
+    private fun hasBreak(text: String): Boolean {
+        val end = text.trimEnd { it in closing || it.isWhitespace() }.lastOrNull() ?: return true
+        return end in stop || end in breath || end in "…—─:："
+    }
+
     private fun target(a: Cue, b: Cue): Int {
         val left = a.text.trimEnd()
         val end = left.trimEnd { it in closing || it.isWhitespace() }.lastOrNull() ?: return 0
         val turn = a.role != b.role
         val newLine = a.start >= 0 && b.start > a.start + a.text.length
         val quoted = left.last() in closing
-        // A quoted term inside a larger sentence should not sound like a change of paragraph.
-        if (!turn && !newLine && end !in stop && end !in breath && end !in "…—─:：") return 0
         return when {
             end in "…—─" -> 510
             end in ":：" -> 260

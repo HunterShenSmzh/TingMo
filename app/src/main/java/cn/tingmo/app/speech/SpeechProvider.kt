@@ -154,7 +154,7 @@ object MossSpeech : SpeechProvider, StreamingSpeech {
         val spoken = c.speech.ifBlank { c.text }.spokenText()
         val raw = spoken.text
         val chinese = c.lang == "Chinese"
-        val manual = if (chinese) Script.dictionary(cfg.dict) else emptyList()
+        val manual = if (chinese) cfg.pronunciations() else emptyList()
         val generated =
             if (chinese && c.speech.isBlank())
                 c.hints.readings.sortedByDescending { it.first.length }

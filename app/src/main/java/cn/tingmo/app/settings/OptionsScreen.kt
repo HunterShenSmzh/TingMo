@@ -119,6 +119,44 @@ fun Settings(vm: Reader) {
     }
 }
 
+@Composable
+private fun ManualVoiceBooks(vm: Reader, close: () -> Unit) {
+    var query by remember { mutableStateOf("") }
+    val books =
+        vm.data.books.filter {
+            it.name.contains(query.trim(), true) || it.author.contains(query.trim(), true)
+        }
+    Modal("选择要配音的书", close) {
+        OutlinedTextField(
+            query,
+            { query = it },
+            Modifier.fillMaxWidth(),
+            label = { Text("书名或作者") },
+            singleLine = true,
+        )
+        if (books.isEmpty()) Hint("没有匹配的书籍")
+        LazyColumn(Modifier.fillMaxWidth().heightIn(max = 390.dp)) {
+            items(books, key = { it.id }) { book ->
+                Row(
+                    Modifier.fillMaxWidth()
+                        .clickable {
+                            close()
+                            vm.go(Screen.Cast, book.id)
+                        }
+                        .padding(vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Cover(book, 36)
+                    Column(Modifier.weight(1f).padding(start = 12.dp)) {
+                        Heading(book.name, size = 16, limit = 2)
+                        if (book.author.isNotBlank()) Hint(book.author, limit = 1)
+                    }
+                }
+            }
+        }
+    }
+}
+
 private fun LazyListScope.voiceSettings(vm: Reader, cfg: Options) {
     if (cfg.usesHub) item { HubVoiceSettings(vm) }
     if (cfg.usesCustom) item { CustomVoiceSettings(vm) }
@@ -137,21 +175,41 @@ private fun LazyListScope.voiceSettings(vm: Reader, cfg: Options) {
                     }
                 }
             }
+            var picking by remember { mutableStateOf(false) }
+            if (picking) ManualVoiceBooks(vm) { picking = false }
+            @Composable
+            fun manual() {
+                val dirty = cfg != vm.options
+                FilledTonalButton(
+                    { if (dirty) vm.save { picking = true } else picking = true },
+                    Modifier.fillMaxWidth(),
+                    enabled = vm.busy.isBlank() && vm.data.books.isNotEmpty(),
+                ) {
+                    Text(if (dirty) "保存设置并手选音色" else "手选音色")
+                }
+                Hint(
+                    if (vm.data.books.isEmpty()) "导入书籍并分析章节后，就可以给角色选声。"
+                    else "选一本书，点角色旁的「选音色」。也可以从书架进入「角色与音色」。"
+                )
+            }
             Panel {
                 Heading("角色选声")
                 SettingSwitch("自动设计专属音色", policy.enabled) { set(policy.copy(enabled = it)) }
                 if (policy.enabled) {
-                    Hint("主角自动设计，已有音色跨章沿用。")
+                    Hint("仅处理未绑定的角色。主角自动用专属音色。")
                     choice("旁白", policy.narrator) { set(policy.copy(narrator = it)) }
                     choice("配角", policy.support) { set(policy.copy(support = it)) }
                     choice("客串", policy.guest) { set(policy.copy(guest = it)) }
-                    Hint("选择手选时，遇到未绑定的角色会暂停。")
+                    Hint(
+                        "专属 · 自动补写缺少的描述，交给 MOSS 建声，设计另计费。\n公用 · 自动匹配公用音色。\n手选 · 优先用你选的音色。直接配音时未选会暂停，按校对稿配音时未选会匹配公用音色。"
+                    )
+                    manual()
                     Heading("每次制作最多新增", size = 16)
                     val limits = listOf(1, 5, 10, 20, 50)
                     Chips(limits.map { "$it 个" }, limits.indexOf(policy.limit)) {
                         set(policy.copy(limit = limits[it]))
                     }
-                    Hint("每批共用上限，设计另计 ${cfg.llmName} 和 MOSS 用量。")
+                    Hint("每批共用上限，设计另计 ${cfg.llmName} 和 MOSS 用量。按校对稿配音时，超出上限的角色自动匹配公用音色。")
                     OutlinedTextField(
                         policy.direction,
                         { set(policy.copy(direction = it.take(400))) },
@@ -168,6 +226,8 @@ private fun LazyListScope.voiceSettings(vm: Reader, cfg: Options) {
                         set(policy.copy(publicWhenOff = it))
                     }
                     Hint("${policy.summary()}。已绑定角色保持原声。")
+                    if (!policy.publicWhenOff) Hint("按校对稿配音时，未手选的角色自动匹配公用音色。")
+                    manual()
                 }
             }
         }
@@ -192,7 +252,7 @@ private fun LazyListScope.productionSettings(vm: Reader, cfg: Options) {
             }
             if (!cfg.usesCustom) {
                 SettingSwitch("合并同角色短句", cfg.merge) { vm.draft = cfg.copy(merge = it) }
-                Hint("相同语种与情绪，最多合并 3 句。")
+                Hint("同角色、语种和情绪的句中片段会连读，最多合并 3 个短句。")
             }
             if (!cfg.externalVoice) {
                 SettingSwitch("流式合成", cfg.streaming) { vm.draft = cfg.copy(streaming = it) }

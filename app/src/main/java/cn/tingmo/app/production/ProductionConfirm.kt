@@ -20,13 +20,16 @@ internal fun ProductionConfirm(vm: Reader, start: () -> Unit) {
     val mode = chapters.first().listeningLanguage
     val only = vm.onlyCue
     val revision = vm.revision
-    val audio = vm.action == 2
+    val reviewed = vm.action == REVIEWED_AUDIO
+    val audio = vm.action != 1
     val first = chapters.first()
     val count = chapters.size
     val title =
         when {
             only > 0 -> "为第 $only 句配音"
+            plan != null && plan.sampleEnd > 0 -> "试配一段"
             vm.follow -> "边配边听 · $count 章"
+            reviewed -> "按校对稿配音 · $count 章"
             audio -> "生成离线音频 · $count 章"
             mode.enabled -> "生成译稿 · $count 章"
             else -> "生成台本 · $count 章"
@@ -35,9 +38,10 @@ internal fun ProductionConfirm(vm: Reader, start: () -> Unit) {
         when {
             only > 0 -> "生成本句音频"
             vm.follow -> "边配边听"
+            reviewed -> "立即配音"
             audio -> "生成 $count 章音频"
-            mode.enabled -> "生成译稿"
-            else -> "生成台本"
+            mode.enabled -> "立即生成译稿"
+            else -> "立即生成台本"
         }
     fun dismiss() {
         vm.confirm = emptyList()
@@ -54,6 +58,7 @@ internal fun ProductionConfirm(vm: Reader, start: () -> Unit) {
             production,
             only,
             vm.follow,
+            reviewed,
         ) {
             if (audio) {
                 val settings =
@@ -62,13 +67,18 @@ internal fun ProductionConfirm(vm: Reader, start: () -> Unit) {
                     try {
                         Result.success(
                             vm.io {
-                                vm.db.estimateSpeech(
-                                    chapters,
-                                    settings,
-                                    only,
-                                    plan?.first ?: 0,
-                                    revision,
-                                )
+                                val voices =
+                                    if (reviewed) vm.db.reviewedVoices(chapters, settings) else null
+                                vm.db
+                                    .estimateSpeech(
+                                        chapters,
+                                        settings,
+                                        only,
+                                        plan?.first ?: 0,
+                                        revision,
+                                        throughCue = plan?.sampleEnd ?: 0,
+                                    )
+                                    .copy(voices = voices)
                             }
                         )
                     } catch (e: kotlinx.coroutines.CancellationException) {
@@ -90,29 +100,59 @@ internal fun ProductionConfirm(vm: Reader, start: () -> Unit) {
         return
     }
     if (plan != null) {
-        Confirm(
-            "从本页边配边听",
-            plan.confirmation(cfg, production, checkNotNull(estimate)),
-            "开始",
-            ::dismiss,
-            start,
+        val price = checkNotNull(estimate)
+        val label = if (plan.sampleEnd > 0) "试配一段" else if (plan.inPlayer) "从阅读处听" else "从本页边配边听"
+        AlertDialog(
+            onDismissRequest = ::dismiss,
+            title = { Heading(label, size = 19) },
+            text = {
+                Column(
+                    Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Hint(plan.chapter.title, limit = 2)
+                    Text(
+                        if (plan.sampleEnd > 0) "仅试配${plan.sampleRange}，补配 ${price.missing} 句"
+                        else "从第 ${plan.first} 句听到本章末尾，补配 ${price.missing} 句"
+                    )
+                    Heading("语音合成 · " + price.cost(cfg), size = 18)
+                    if (!production.solo && plan.needsScript)
+                        Text("整章台本分析另计 · ${cfg.llmTarget}", color = colors.primary)
+                    if (production.cap > 0 && price.price > production.cap)
+                        Hint("语音估价超出本批预算，余额不足时会暂停。", tint = colors.error)
+                    Hint(plan.details(cfg, production, price))
+                }
+            },
+            confirmButton = { Button(start) { Text("开始") } },
+            dismissButton = { TextButton(::dismiss) { Text("取消") } },
         )
         return
     }
     val chars = chapters.sumOf { it.chars.toLong() }
-    val script = !production.solo && chapters.any { it.marked == 0 || it.marked < it.total }
+    val script =
+        !reviewed && !production.solo && chapters.any { it.marked == 0 || it.marked < it.total }
+    val voices = estimate?.voices
     val design =
         audio &&
             !production.solo &&
             when {
+                reviewed -> voices?.prompts?.isNotEmpty() == true
                 cfg.usesCustom -> cfg.custom.describe
                 cfg.usesHub -> cfg.hub.describe
                 else -> cfg.casting.enabled
             }
     val tasks = buildList {
         if (script) add("拆分")
-        if (mode.enabled && estimate?.translating != false) add("翻译")
-        if (design) add("音色描述")
+        if (!reviewed && mode.enabled && estimate?.translating != false) add("翻译")
+        if (design)
+            add(
+                when {
+                    voices == null -> "音色描述"
+                    voices.prompts.size == 1 && voices.prompts.first().length <= 12 ->
+                        "为「${voices.prompts.first()}」拟写声音描述"
+                    else -> "拟写 ${voices.prompts.size} 个声音描述"
+                }
+            )
     }
     var expanded by remember(chapters) { mutableStateOf(false) }
     AlertDialog(
@@ -129,12 +169,28 @@ internal fun ProductionConfirm(vm: Reader, start: () -> Unit) {
                     if (production.cap > 0 && estimate.price > production.cap)
                         Hint("预计语音费用超过本批预算，余额不足时将暂停。", tint = colors.error)
                 }
+                if (reviewed) Hint("按当前台本配音，保留修订、已有录音和已选音色。", tint = colors.primary)
+                if (voices != null && !cfg.externalVoice && !production.solo) {
+                    val counts = buildList {
+                        if (voices.designs.isNotEmpty()) add("专属 ${voices.designs.size} 个")
+                        if (voices.publicVoices.isNotEmpty())
+                            add("公用 ${voices.publicVoices.size} 个")
+                    }
+                    if (counts.isNotEmpty()) Hint("自动补齐音色 · " + counts.joinToString(" · "))
+                    val reasons = buildList {
+                        if (voices.overLimit > 0) add("${voices.overLimit} 个超出专属上限")
+                        if (voices.unpicked > 0) add("${voices.unpicked} 个未手选")
+                        if (voices.unavailable > 0) add("${voices.unavailable} 个暂不可设计")
+                    }
+                    if (reasons.isNotEmpty()) Hint("使用公用音色的角色中，" + reasons.joinToString("，") + "。")
+                }
+                if (!audio) Hint("分析后等待校对，不会自动配音。", tint = colors.primary)
                 if (tasks.isNotEmpty())
                     Text(
-                        cfg.llmName +
+                        (if (cfg.textApi == TextApi.DEEPSEEK) cfg.model else cfg.llmName) +
                             " · " +
                             tasks.joinToString("、") +
-                            (if (audio) "另计" else "按用量计费"),
+                            (if (audio) "，费用另计" else "，按用量计费"),
                         color = colors.primary,
                     )
                 if (production.cap > 0) Hint("本批预算 " + production.cap.yuan())
@@ -165,7 +221,7 @@ internal fun ProductionConfirm(vm: Reader, start: () -> Unit) {
                 HorizontalDivider()
                 if (tasks.isNotEmpty()) {
                     val inputs = buildList {
-                        if (script) add("章节原文")
+                        if (script) add("章节原文、相关角色和前文摘要（含系列前卷）")
                         if ("翻译" in tasks) add("待译句及相邻原文")
                         if (design) add("人物资料与片段")
                     }
@@ -180,26 +236,25 @@ internal fun ProductionConfirm(vm: Reader, start: () -> Unit) {
                         cfg.usesCustom -> Hint("朗读稿与模板参数发给 ${cfg.custom.access.url}")
                         else -> {
                             Hint("朗读稿发给 MOSS，复用缓存不计费。")
-                            if (!production.solo && cfg.casting.enabled) {
+                            val countToDesign = voices?.designs?.size ?: cfg.casting.limit
+                            if (!production.solo && cfg.casting.enabled && countToDesign > 0) {
                                 val cost =
                                     cfg.prices.design
-                                        .amount(
-                                            cfg.casting.limit.toLong() * VoiceDirector.SAMPLE_LIMIT
-                                        )
+                                        .amount(countToDesign.toLong() * VoiceDirector.SAMPLE_LIMIT)
                                         .yuan()
-                                Hint("MOSS 保存私有音色，本次最多新增 ${cfg.casting.limit} 个，设计费另计，估算上限 $cost。")
+                                Hint("MOSS 保存私有音色，本次最多新增 $countToDesign 个，设计费另计，估算上限 $cost。")
                             }
                             Hint(MOSS_RETRY_NOTICE)
                         }
                     }
-                    if (!production.solo && !cfg.externalVoice)
+                    if (!reviewed && !production.solo && !cfg.externalVoice)
                         Hint(cfg.casting.summary() + " · 沿用已有绑定")
                     else if (production.solo) Hint("单音色配音")
                 } else if (tasks.isEmpty()) Hint("已有台本，无需重新拆分")
                 Hint("仅处理有权使用的内容")
                 if (only == 0 && !vm.follow) {
-                    TextButton(vm::deferProduction) { Text("仅追加到待办，不启动") }
-                    Hint("按书和任务类型分组，已在待办中的章节保留原顺序。")
+                    OutlinedButton(vm::deferProduction, Modifier.fillMaxWidth()) { Text("加入待办") }
+                    Hint("暂不启动，保留已有待办的顺序。")
                 }
             }
         },

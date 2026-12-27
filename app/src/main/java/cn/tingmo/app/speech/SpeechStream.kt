@@ -26,7 +26,7 @@ class Pcm(val rate: Int, val bytes: ByteArray, val charged: Int) {
     }
 
     // Keep every sample once. Prefer the centre of a quiet interval near the text boundary.
-    fun split(weights: List<Int>): List<Pcm> {
+    fun split(weights: List<Int>, continuous: (Int) -> Boolean = { false }): List<Pcm> {
         if (weights.size == 1) return listOf(this)
         require(weights.isNotEmpty() && weights.all { it > 0 } && ms >= weights.size * 80L) {
             "合并音频太短，请关闭合并重试"
@@ -50,6 +50,7 @@ class Pcm(val rate: Int, val bytes: ByteArray, val charged: Int) {
             if (i - begin >= 6) quiet.add((i + begin) / 2 to i - begin)
             begin = i + 1
         }
+        val totalWeight = weights.sum()
         var p = 0
         var weight = 0
         return weights.mapIndexed { i, w ->
@@ -60,17 +61,24 @@ class Pcm(val rate: Int, val bytes: ByteArray, val charged: Int) {
                     val low = p / window + 8
                     val high = rms.size - 8 * (weights.lastIndex - i)
                     val target =
-                        (rms.size.toDouble() * weight / weights.sum())
+                        (rms.size.toDouble() * weight / totalWeight)
                             .roundToInt()
                             .coerceIn(low, high)
-                    val reach = maxOf(15, rms.size / 5)
+                    // A word inside the sentence has no requested gap. A pause much later
+                    // (e.g. at the next comma) must not swallow a short intervening term.
+                    val inline = continuous(i)
+                    val reach = if (inline) 3 else maxOf(15, rms.size / 5)
                     val best =
                         quiet
                             .filter { (it.first in low..high) && abs(it.first - target) <= reach }
                             .minByOrNull { abs(it.first - target) - min(40, it.second) * 2 }
                             ?.first
+                    val radius = if (inline) 3 else 10
                     val at =
-                        best ?: (max(low, target - 10)..min(high, target + 10)).minBy { rms[it] }
+                        best
+                            ?: (max(low, target - radius)..min(high, target + radius)).minBy {
+                                rms[it] + abs(it - target) * 0.001
+                            }
                     at * window
                 }
             Pcm(rate, bytes.copyOfRange(p * 2, end * 2), 0).also { p = end }

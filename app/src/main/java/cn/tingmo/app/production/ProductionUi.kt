@@ -13,10 +13,21 @@ import androidx.compose.ui.unit.dp
 
 @Composable
 internal fun EngineChapter(vm: Reader, ch: Chapter, primary: Boolean = ch.ready == 0) {
-    var text by remember(ch.id) { mutableStateOf<Filtered?>(null) }
     val http = remember { EngineStore(vm.app).load().http }
     val label = if (http) "用自选引擎朗读本章" else "用系统语音朗读本章"
-    fun read() {
+    val read = chapterNarration(vm, ch)
+    if (primary) MainButton(label, Modifier.fillMaxWidth(), !vm.working, click = read)
+    else
+        FilledTonalButton(read, Modifier.fillMaxWidth(), enabled = !vm.working) {
+            Text(label)
+        }
+}
+
+@Composable
+internal fun chapterNarration(vm: Reader, ch: Chapter): () -> Unit {
+    var text by remember(ch.id) { mutableStateOf<Filtered?>(null) }
+    text?.let { EngineDialog(vm, it, ch.id, ch.title) { text = null } }
+    return {
         vm.run("读取正文") {
             val words = vm.io {
                 vm.db
@@ -27,12 +38,6 @@ internal fun EngineChapter(vm: Reader, ch: Chapter, primary: Boolean = ch.ready 
             text = words
         }
     }
-    if (primary) MainButton(label, Modifier.fillMaxWidth(), !vm.working) { read() }
-    else
-        FilledTonalButton({ read() }, Modifier.fillMaxWidth(), enabled = !vm.working) {
-            Text(label)
-        }
-    text?.let { EngineDialog(vm, it, ch.id, ch.title) { text = null } }
 }
 
 @Composable
@@ -120,6 +125,17 @@ internal fun ProductionPanel(vm: Reader) {
         }
 }
 
+internal val Chapter.jobFailure: String?
+    get() =
+        error
+            .takeIf {
+                it.isNotBlank() &&
+                    it != "用户暂停" &&
+                    !it.startsWith("队列暂停") &&
+                    !it.startsWith("上次任务中断")
+            }
+            ?.removePrefix("第 $no 章 · ")
+
 @Composable
 internal fun JobsDialog(vm: Reader) {
     val revision by vm.db.changes.collectAsState()
@@ -155,6 +171,7 @@ internal fun JobsDialog(vm: Reader) {
                 when {
                     group.cue > 0 -> "第 ${group.cue} 句"
                     group.mode == 1 -> "台本与译稿"
+                    group.mode == REVIEWED_AUDIO -> "按校对稿配音"
                     else -> "合成音频"
                 }
             return "$book · $mode · ${group.ids.size} 章"
@@ -187,24 +204,27 @@ internal fun JobsDialog(vm: Reader) {
                 }
             }
         val ordered = items ?: return@Modal
-        if (progress == null) {
-            val failed = ordered.firstOrNull {
-                it.error.isNotBlank() && !it.error.startsWith("队列暂停") && it.error != "用户暂停"
-            }
-            if (failed != null) {
-                val detail = failed.error.removePrefix("第 ${failed.no} 章 · ")
-                Hint("第 ${failed.no} 章 · ${failed.title.take(32)}\n$detail", tint = colors.error)
-                if (failed.ready > 0) Hint("已保存 ${failed.ready}/${failed.total} 句，继续时复用有效缓存。")
-            }
+        val failed = ordered.filter { it.jobFailure != null }
+        if (failed.isNotEmpty()) {
+            val status = if (wait.mode == 1) "分析失败" else "制作失败"
+            Hint("${failed.size} 章$status · 已保留进度", tint = colors.error)
         }
         fun change(ids: List<Long>) {
             vm.run("更新队列") { vm.io { vm.db.reorderJobs(ids, wait) } }
         }
         OrderList(ordered, progress == null, ::change)
         if (progress == null) {
-            MainButton("继续制作", Modifier.fillMaxWidth(), !vm.working) {
+            fun resume(targets: List<Chapter>) {
                 vm.showJobs = false
-                vm.prepare(ordered, wait.mode, only = wait.cue, expand = false)
+                vm.prepare(targets, wait.mode, only = wait.cue, expand = false)
+            }
+            val retryOnly = wait.mode == 1 && failed.isNotEmpty() && failed.size == ordered.size
+            val retry = "重试失败的 ${failed.size} 章"
+            MainButton(if (retryOnly) retry else "继续制作", Modifier.fillMaxWidth(), !vm.working) {
+                resume(ordered)
+            }
+            if (wait.mode == 1 && failed.isNotEmpty() && !retryOnly) {
+                TextButton({ resume(failed) }, enabled = !vm.working) { Text("只$retry") }
             }
             TextButton({ change(emptyList()) }, enabled = !vm.working) { Text("清空本组待办，保留已完成内容") }
         } else Hint("暂停后可调整顺序或移出章节。")
@@ -223,7 +243,8 @@ private fun OrderList(
         itemsIndexed(chapters, key = { _, it -> it.id }) { i, ch ->
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    ch.title,
+                    if (play == null && ch.jobFailure != null) "第 ${ch.no} 章 · ${ch.title}"
+                    else ch.title,
                     Modifier.weight(1f).clickable(enabled = play != null) { play?.invoke(ch) },
                     maxLines = 2,
                 )
@@ -250,6 +271,11 @@ private fun OrderList(
                     }
                 }
             }
+            if (play == null)
+                ch.jobFailure?.let { detail ->
+                    Hint(detail, Modifier.padding(bottom = 6.dp), tint = colors.error)
+                    if (ch.ready > 0) Hint("已保存 ${ch.ready}/${ch.total} 句，继续时复用有效缓存。")
+                }
         }
     }
 }

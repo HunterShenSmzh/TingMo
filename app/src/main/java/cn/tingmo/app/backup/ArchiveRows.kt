@@ -21,6 +21,7 @@ internal object ArchiveRows {
             "chapters",
             "roles",
             "lines",
+            "cue_flags",
             "reading",
             "bookmarks",
             "cue_meta",
@@ -38,7 +39,7 @@ internal object ArchiveRows {
             "journal_day",
             "source_books",
             "source_entries",
-        ) + languageTables
+        ) + languageTables + seriesTables + listOf("proofs", "render_keys", "voice_labels")
     private const val MAX_TEXT = 1536 * 1024
     private const val MAX_ROWS = 10_000_000
     private val hash = Regex("[a-f0-9]{64}")
@@ -74,7 +75,8 @@ internal object ArchiveRows {
                 output.writeUTF(col.name)
                 output.writeUTF(col.type)
             }
-            db.rawQuery("SELECT * FROM $table", null).use { c ->
+            val restrict = if (table == "render_keys" && !audio) " WHERE 0" else ""
+            db.rawQuery("SELECT * FROM $table$restrict", null).use { c ->
                 while (c.moveToNext()) {
                     require(++count <= MAX_ROWS) { "书库记录过多" }
                     output.writeByte(1)
@@ -108,10 +110,14 @@ internal object ArchiveRows {
         check(db.inTransaction())
         val input = DataInputStream(stream.buffered(64 * 1024))
         val audio = header.spec.audio
-        tables.asReversed().forEach { db.delete(it, null, null) }
+        val restoredTables = tables.filterNot { header.schema < 20 && it == "voice_labels" }
+        restoredTables.asReversed().forEach { db.delete(it, null, null) }
         var count = 0
         var bytes = 0L
-        for (table in tables) {
+        for (table in restoredTables) {
+            if (header.schema < 19 && table in setOf("proofs", "render_keys")) continue
+            if (header.schema < 18 && table in seriesTables) continue
+            if (header.schema < 17 && table == "cue_flags") continue
             if (header.schema < 15 && table in languageTables) continue
             val cols =
                 fields(db, table).filterNot {
@@ -160,18 +166,29 @@ internal object ArchiveRows {
                                     input.readFully(raw)
                                     val value = raw.decodeToString(throwOnInvalidSequence = true)
                                     when {
+                                        table == "voice_labels" ->
+                                            when (col.name) {
+                                                "owner" -> require(value.matches(hash))
+                                                "id" -> require(value.isNotBlank())
+                                                "label" -> require(value.length <= 50)
+                                            }
+                                        table == "proofs" || table == "render_keys" ->
+                                            require(value.matches(hash))
                                         table == "lines" &&
                                             col.name in listOf("clip", "prior_voice") &&
                                             value.isNotEmpty() -> require(value.matches(hash))
-                                        table == "roles" && col.name == "aliases" -> {
+                                        table in listOf("roles", "series_people") &&
+                                            col.name == "aliases" -> {
                                             val list = JSONArray(value)
                                             for (j in 0 until list.length()) require(
                                                 list.get(j) is String
                                             )
                                         }
-                                        table == "roles" && col.name == "voice" ->
-                                            require("://" !in value)
-                                        table == "roles" &&
+                                        table in listOf("series", "volume_dict") &&
+                                            col.name == "dict" -> Script.dictionary(value)
+                                        table in listOf("roles", "series_people") &&
+                                            col.name == "voice" -> require("://" !in value)
+                                        table in listOf("roles", "series_people") &&
                                             col.name == "breeze" &&
                                             value.isNotEmpty() -> {
                                             require(value.length <= 64000)
@@ -233,8 +250,15 @@ internal object ArchiveRows {
             "SELECT 1 FROM chapters WHERE breeze NOT IN (0,1) OR (hub_model='' OR hub_model LIKE 'custom:%')!=(breeze=0) LIMIT 1"
         )
         reject("PRAGMA foreign_key_check")
+        reject("SELECT 1 FROM series_books WHERE ord<0 LIMIT 1")
+        reject("SELECT 1 FROM series WHERE length(title) NOT BETWEEN 1 AND 80 LIMIT 1")
         reject(
-            """SELECT 1 FROM ledger WHERE book<=0 OR sent_at<0 OR quantity<0 OR minimum<0 OR maximum<minimum
+            "SELECT 1 FROM series_people WHERE length(name) NOT BETWEEN 1 AND 32 OR length(traits)>120 OR length(relations)>120 OR length(habits)>120 LIMIT 1"
+        )
+        // A paid sample requested from Settings is account usage with no book.
+        reject(
+            """SELECT 1 FROM ledger WHERE book<0 OR (book=0 AND (kind!='TTS' OR provider!='MOSS'))
+            OR sent_at<0 OR quantity<0 OR minimum<0 OR maximum<minimum
             OR hit<0 OR miss<0 OR output<0 LIMIT 1"""
         )
         db.rawQuery("SELECT DISTINCT day FROM ledger UNION SELECT day FROM journal_day", null)

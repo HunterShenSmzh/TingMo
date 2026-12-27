@@ -35,6 +35,7 @@ data class Listening(
     val waiting: Boolean = false,
     val edges: List<Edges?> = List(lines.size) { null },
     val pacing: Int = Pacing.NORMAL,
+    val sampleEnd: Int = 0,
 ) {
     // The gap belongs to the next media window. starts[i] always points to speech, not its lead-in.
     fun window(i: Int) = if (i == 0) 0L else starts[i - 1] + lines[i - 1].duration
@@ -61,7 +62,10 @@ data class Listening(
         get() = lines[index]
 
     val canGrow
-        get() = ch.queue == 2 && lines.last().id < ch.total
+        get() = ch.makingAudio && lines.last().id < (sampleEnd.takeIf { it > 0 } ?: ch.total)
+
+    val remaining: Long
+        get() = ((total - time).coerceAtLeast(0) / speed.coerceAtLeast(.1f)).toLong()
 
     fun adjacent(delta: Int): Long? {
         val target = index + delta
@@ -100,6 +104,9 @@ class ListenService : MediaSessionService() {
     private val disk = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
     private lateinit var player: ExoPlayer
     private lateinit var session: MediaSession
+    internal val transportPlayer: Player
+        get() = session.player
+
     private val sources by lazy { DefaultMediaSourceFactory(this) }
     private val prefs by lazy { getSharedPreferences("listen", MODE_PRIVATE) }
     private var deadline = 0L
@@ -161,7 +168,27 @@ class ListenService : MediaSessionService() {
                 Intent(this, MainActivity::class.java).setAction("player"),
                 PendingIntent.FLAG_IMMUTABLE,
             )
-        session = MediaSession.Builder(this, player).setSessionActivity(open).build()
+        // Media3 sees each cue as a separate media item. Transport buttons should use
+        // our chapter timeline, including the gaps, even when a jump crosses a cue.
+        val transport =
+            object : ForwardingPlayer(player) {
+                override fun getSeekBackIncrement() = jumpMs(false)
+
+                override fun getSeekForwardIncrement() = jumpMs(true)
+
+                override fun seekBack() = jump(false)
+
+                override fun seekForward() = jump(true)
+
+                override fun seekToPrevious() = step(-1)
+
+                override fun seekToNext() = step(1)
+
+                override fun seekToPreviousMediaItem() = step(-1)
+
+                override fun seekToNextMediaItem() = step(1)
+            }
+        session = MediaSession.Builder(this, transport).setSessionActivity(open).build()
         addSession(session)
         app.deck = this
         player.addListener(
@@ -183,7 +210,7 @@ class ListenService : MediaSessionService() {
                             app.listening.value = now.copy(waiting = player.playWhenReady)
                             return
                         }
-                        if (!now.ch.done || deadline == -1L) {
+                        if (!now.ch.done || deadline == -1L || now.sampleEnd > 0) {
                             deadline = 0L
                             player.pause()
                             return
@@ -227,10 +254,16 @@ class ListenService : MediaSessionService() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val result = super.onStartCommand(intent, flags, startId)
-        if (intent?.action == "follow")
-            load(intent.getLongExtra("ch", 0), intent.getIntExtra("line", 1), true)
-        if (intent?.action == "listen")
-            load(intent.getLongExtra("ch", 0), intent.getIntExtra("line", 0))
+        if (intent != null && intent.action in listOf("follow", "listen")) {
+            val follow = intent.action == "follow"
+            load(
+                intent.getLongExtra("ch", 0),
+                intent.getIntExtra("line", if (follow) 1 else 0),
+                follow,
+                intent.getLongExtra("offset", 0),
+                intent.getIntExtra("sampleEnd", 0),
+            )
+        }
         return result
     }
 
@@ -261,12 +294,13 @@ class ListenService : MediaSessionService() {
                         player.playbackState == Player.STATE_ENDED &&
                         old.canGrow,
             )
-        if (save || now - lastWrite > 4000) {
+        if (old.sampleEnd == 0 && (save || now - lastWrite > 4000)) {
             lastWrite = now
             val db = app.db
+            val playerRunning = player.isPlaying
             disk.launch {
                 db.position(old.book.id, old.ch.id, old.lines[i].id, ms)
-                if (save && !old.playing) db.changed()
+                if (save && (!old.playing || !playerRunning)) db.changed()
             }
         }
     }
@@ -321,10 +355,13 @@ class ListenService : MediaSessionService() {
                             val extra =
                                 if (
                                     ch == null ||
-                                        ch.ready == old.ch.ready && !ch.done && ch.queue == 2
+                                        ch.ready == old.ch.ready && !ch.done && ch.makingAudio
                                 )
                                     emptyList()
-                                else db.contiguous(db.lines(id), old.lines.last().id)
+                                else
+                                    db.contiguous(db.lines(id), old.lines.last().id).takeWhile {
+                                        old.sampleEnd == 0 || it.id <= old.sampleEnd
+                                    }
                             Triple(ch, extra, measure(extra))
                         }
                     if (chapter == null) return@first true
@@ -334,14 +371,15 @@ class ListenService : MediaSessionService() {
                     val ended = player.playbackState == Player.STATE_ENDED
                     val wake = ended && player.playWhenReady
                     val edges = now.edges + measured
-                    val reachedEnd = all.last().id == chapter.total
+                    val reachedEnd =
+                        all.last().id == (now.sampleEnd.takeIf { it > 0 } ?: chapter.total)
                     val next =
                         now.copy(
                             ch = chapter,
                             lines = all,
                             edges = edges,
                             starts = Pacing.times(all, edges, now.pacing),
-                            waiting = wake && added.isEmpty() && chapter.queue == 2 && !reachedEnd,
+                            waiting = wake && added.isEmpty() && chapter.makingAudio && !reachedEnd,
                         )
                     app.listening.value = next
                     if (added.isNotEmpty()) {
@@ -354,11 +392,11 @@ class ListenService : MediaSessionService() {
                             player.seekTo(now.lines.size, next.lead(now.lines.size))
                             if (wake) player.play()
                         }
-                    } else if (wake && chapter.queue != 2 && !reachedEnd) {
+                    } else if (wake && !chapter.makingAudio && !reachedEnd) {
                         player.pause()
                         if (chapter.error.isBlank()) app.notice.value = "已播到缓存末尾，继续合成后可接着听"
                     }
-                    chapter.done || chapter.queue != 2
+                    reachedEnd || chapter.done || !chapter.makingAudio
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -368,10 +406,17 @@ class ListenService : MediaSessionService() {
         }
     }
 
-    private fun load(id: Long, line: Int, waitForFirst: Boolean = false) {
+    private fun load(
+        id: Long,
+        line: Int,
+        waitForFirst: Boolean = false,
+        offset: Long = 0L,
+        sampleEnd: Int = 0,
+    ) {
         extending?.cancel()
         loading?.cancel()
         tick(true)
+        rememberPosition()
         loading = scope.launch {
             try {
                 if (waitForFirst) {
@@ -397,13 +442,19 @@ class ListenService : MediaSessionService() {
                             "该句还没有音频，请先合成或补齐缺失的缓存"
                         }
                         var first = index
-                        while (first > 0 && db.hasClip(lines[first - 1])) first--
-                        val play = db.contiguous(lines, first)
+                        while (sampleEnd == 0 && first > 0 && db.hasClip(lines[first - 1])) first--
+                        val play =
+                            db.contiguous(lines, first).takeWhile {
+                                sampleEnd == 0 || it.id <= sampleEnd
+                            }
+                        require(play.isNotEmpty()) { "试听范围已变化" }
                         val seek =
                             if (line == 0 && book.chapter == id && book.line == from) book.offset
-                            else 0L
+                            else offset
                         val ended =
-                            index - first == play.lastIndex && seek >= play.last().duration - 100
+                            line == 0 &&
+                                index - first == play.lastIndex &&
+                                seek >= play.last().duration - 100
                         val edges = measure(play)
                         val mode = pacing()
                         val timeline = Pacing.times(play, edges, mode)
@@ -418,6 +469,7 @@ class ListenService : MediaSessionService() {
                             timeline[at] + ms,
                             edges = edges,
                             pacing = mode,
+                            sampleEnd = sampleEnd,
                         )
                     }
                 check(app.active.value?.revoiceBook != s.book.id) { "请先暂停本书的重配" }
@@ -441,8 +493,25 @@ class ListenService : MediaSessionService() {
         }
     }
 
+    private fun rememberPosition() {
+        val now = app.listening.value ?: return
+        if (now.sampleEnd != 0) return
+        val db = app.db
+        disk.launch {
+            runCatching { db.rememberJump(now) }.onFailure { app.notice.value = "未能保存播放历史" }
+        }
+    }
+
+    private fun jumpMs(forward: Boolean) = prefs.jumpSeconds(forward) * 1000L
+
+    fun jump(forward: Boolean) {
+        val now = app.listening.value ?: return
+        seek(now.time + if (forward) jumpMs(true) else -jumpMs(false))
+    }
+
     fun seek(time: Long) {
         val now = app.listening.value ?: return
+        rememberPosition()
         val (i, position) = now.seekPoint(time)
         player.seekTo(i, position)
         tick(true)
@@ -543,6 +612,7 @@ class ListenService : MediaSessionService() {
         extending?.cancel()
         loading?.cancel()
         tick(true)
+        rememberPosition()
         changing = true
         player.stop()
         player.clearMediaItems()

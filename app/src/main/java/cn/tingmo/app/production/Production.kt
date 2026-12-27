@@ -3,6 +3,9 @@ package cn.tingmo.app
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 
+// A resumed reviewed job may fill missing voices but must never rewrite the script or translation.
+internal const val REVIEWED_AUDIO = 3
+
 // Each queue owns one allowance. Outstanding reservations count even when requests run in parallel.
 class Allowance(val cap: Double) {
     @Volatile
@@ -179,7 +182,10 @@ internal fun Library.nextPlayable(now: Chapter): Chapter? {
     val entries = playlist(now.book)
     val chapters = chapters(now.book)
     val i = entries.indexOf(now.id)
-    if (i < 0) return chapters.firstOrNull { it.no == now.no + 1 && (it.done || it.queue == 2) }
+    if (i < 0) {
+        if (now.no == chapters.lastOrNull()?.no) return volumeEdge(now.book, 1)?.takeIf { it.done }
+        return chapters.firstOrNull { it.no == now.no + 1 && (it.done || it.makingAudio) }
+    }
     val ready = chapters.filter { it.done }.associateBy { it.id }
     return entries.drop(i + 1).firstNotNullOfOrNull { ready[it] }
 }

@@ -18,6 +18,9 @@ data class Take(
 )
 
 object Takes {
+    private const val MAX_TEXT = 170
+    private const val MAX_SENTENCES = 3
+
     fun plan(cues: List<Cue>, voices: Map<String, String>, cfg: Options): List<Take> {
         val takes = mutableListOf<Take>()
         val provider = cfg.provider
@@ -27,38 +30,54 @@ object Takes {
         while (i < cues.size) {
             val first = cues[i]
             val base = requests[i]
-            val texts = mutableListOf(pcm?.text(base).orEmpty())
-            var n = i + 1
-            if (cfg.merge && pcm != null && base.pauses.isEmpty()) {
-                while (n < cues.size && n - i < 3) {
-                    val c = cues[n]
-                    if (
-                        c.id != first.id + n - i ||
-                            c.role != first.role ||
-                            c.lang != first.lang ||
-                            c.mood != first.mood ||
-                            requests[n].pauses.isNotEmpty()
-                    )
-                        break
-                    if (!pcm.canMerge(base, requests[n])) break
-                    val next = pcm.text(requests[n])
-                    if (texts.sumOf { it.length + 12 } + next.length > 170) break
-                    texts += next
-                    n++
+            fun compatible(at: Int): Boolean {
+                if (at == i) return true
+                val c = cues[at]
+                return cfg.merge &&
+                    pcm != null &&
+                    base.pauses.isEmpty() &&
+                    c.id == first.id + at - i &&
+                    c.role == first.role &&
+                    c.lang == first.lang &&
+                    c.mood == first.mood &&
+                    requests[at].pauses.isEmpty() &&
+                    pcm.canMerge(base, requests[at])
+            }
+
+            // Pack whole phrases before counting short sentences. Never spend the remaining
+            // space of a previous take on just the prefix of a phrase that fits in a fresh one.
+            val sentences = mutableListOf<String>()
+            var n = i
+            while (n < cues.size && sentences.size < MAX_SENTENCES && compatible(n)) {
+                val phrase = StringBuilder(pcm?.text(requests[n]).orEmpty())
+                var end = n + 1
+                while (
+                    end < cues.size && compatible(end) && Pacing.continues(cues[end - 1], cues[end])
+                ) {
+                    val next = checkNotNull(pcm).text(requests[end])
+                    if (phrase.length + next.length > MAX_TEXT) break
+                    phrase.append(next)
+                    end++
                 }
+                if (n > i && sentences.sumOf { it.length + 12 } + phrase.length > MAX_TEXT) break
+                sentences += phrase.toString()
+                n = end
             }
             val group = cues.subList(i, n)
             if (pcm == null || !pcm.alwaysPcm && !cfg.streaming && group.size == 1)
                 takes += Take(group, base, false, listOf(base.cacheKey), emptyList())
             else {
-                val req = pcm.streaming(base, texts)
-                val weights = texts.map { s ->
-                    s.replace(Regex("""\[pause [0-9.]+s\]"""), "")
-                        .count { it.isLetterOrDigit() }
-                        .coerceAtLeast(1)
-                }
+                val req = pcm.streaming(base, sentences)
+                // Keep the user's original clip IDs, including for continuous narration.
+                val weights =
+                    requests.subList(i, n).map { request ->
+                        pcm.text(request)
+                            .replace(Regex("""\[pause [0-9.]+s\]"""), "")
+                            .count { it.isLetterOrDigit() }
+                            .coerceAtLeast(1)
+                    }
                 val hashes =
-                    texts.indices.map {
+                    weights.indices.map {
                         ("wav1|" + req.cacheKey + "|" + weights.joinToString(",") + "|" + it)
                             .digest()
                     }
@@ -106,12 +125,22 @@ class AudioQueue(
         }
     }
 
-    fun silence(ch: Chapter, cues: List<Cue>, revision: CueRevision? = null) {
+    fun silence(
+        ch: Chapter,
+        cues: List<Cue>,
+        revision: CueRevision? = null,
+        replacing: Map<Int, String> = emptyMap(),
+    ) {
         val hash = SILENT_CLIP
         val pcm = Pcm(24000, ByteArray(3840), 0)
         db.file(hash).parentFile!!.mkdirs()
         val silent = db.cachedClip(0, hash) ?: write(0, hash, pcm.wav(), pcm)
-        db.commitClips(ch.id, cues.map { silent.copy(id = it.id) }, revision = revision)
+        db.commitClips(
+            ch.id,
+            cues.map { silent.copy(id = it.id, renderKey = hash) },
+            revision = revision,
+            replacing = replacing,
+        )
     }
 
     suspend fun run(
@@ -120,6 +149,7 @@ class AudioQueue(
         roles: Map<String, Actor>,
         cfg: Options,
         revision: CueRevision? = null,
+        replacing: Map<Int, String> = emptyMap(),
         report: (String, Int) -> Unit,
     ) = coroutineScope {
         val todo = lines.filterNot(db::hasClip)
@@ -176,9 +206,13 @@ class AudioQueue(
                                             origin = UsageOrigin.API,
                                         )
                                         .copy(sentAt = estimate.sentAt)
-                            wave.split(t.weights).mapIndexed { i, part ->
-                                write(t.cues[i].id, t.hashes[i], part.wav(), part)
-                            }
+                            wave
+                                .split(t.weights) { i ->
+                                    Pacing.continues(t.cues[i], t.cues[i + 1])
+                                }
+                                .mapIndexed { i, part ->
+                                    write(t.cues[i].id, t.hashes[i], part.wav(), part)
+                                }
                         } else {
                             val data = cfg.provider.synthesize(api, t.request, cfg, gate)
                             val pcm =
@@ -212,10 +246,20 @@ class AudioQueue(
                     }
                 }
             val items = batch.flatMap { group ->
-                files.mapIndexed { index, file -> file.copy(id = group.cues[index].id) }
+                files.mapIndexed { index, file ->
+                    val cue = group.cues[index]
+                    file.copy(
+                        id = cue.id,
+                        renderKey =
+                            cfg.provider
+                                .render(cue, roles.getValue(cue.role).voice, cfg)
+                                .cacheKey
+                                .digest(),
+                    )
+                }
             }
-            if (revision != null) currentCoroutineContext().ensureActive()
-            db.commitClips(ch.id, items, receipt, revision)
+            if (revision != null || replacing.isNotEmpty()) currentCoroutineContext().ensureActive()
+            db.commitClips(ch.id, items, receipt, revision, replacing)
             done.addAndGet(items.size)
             progress("已保存音频")
         }

@@ -242,7 +242,7 @@ internal object LocalArchive {
                 require(
                     !spec.library ||
                         header.schema == db.version ||
-                        (header.schema in 12..15 && db.version == 16)
+                        (header.schema in 12 until Library.VERSION && db.version == Library.VERSION)
                 ) {
                     "备份与本机书库版本不匹配"
                 }

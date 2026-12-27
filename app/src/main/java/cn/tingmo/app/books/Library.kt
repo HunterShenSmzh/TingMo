@@ -13,7 +13,7 @@ import org.json.JSONArray
 class Library(private val context: Context) :
     SQLiteOpenHelper(context, "tingmo.db", null, VERSION) {
     companion object {
-        const val VERSION = 16
+        const val VERSION = 20
     }
 
     internal fun hubSession(settings: HubSettings) = HubSession(context, settings)
@@ -76,6 +76,10 @@ class Library(private val context: Context) :
         addHubModel(db)
         createLanguageTables(db)
         createCueHistory(db)
+        createListeningTables(db)
+        createSeriesTables(db)
+        createProofTables(db)
+        createVoiceLabels(db)
     }
 
     private fun addHubModel(db: SQLiteDatabase) {
@@ -169,6 +173,13 @@ class Library(private val context: Context) :
         if (oldVersion < 16) {
             upgradeJobs(db)
             createCueHistory(db)
+        }
+        if (oldVersion < 17) createListeningTables(db)
+        if (oldVersion < 18) createSeriesTables(db)
+        if (oldVersion < 19) createProofTables(db)
+        if (oldVersion < 20) {
+            createVoiceLabels(db)
+            backfillVoiceLabels(db)
         }
     }
 
@@ -469,11 +480,33 @@ class Library(private val context: Context) :
                     }
                     .firstOrNull()
                     .orEmpty()
-        return Continuity(ch.title, saved?.first.orEmpty(), summary)
+        // Resolve predecessors at request time. Reordering a side story or resetting an
+        // old chapter immediately changes the window without an extra inference request.
+        val earlier =
+            query(
+                    """SELECT v.book,v.ord FROM series_books here JOIN series_books v ON here.sid=v.sid
+            WHERE here.book=? AND v.ord<here.ord ORDER BY v.ord DESC LIMIT 2""",
+                    ch.book,
+                ) {
+                    getLong(0) to getInt(1) + 1
+                }
+                .flatMap { (volume, order) ->
+                    query(
+                        """SELECT c.num,substr(n.summary,1,120) FROM chapters c
+                JOIN chapter_notes n ON n.ch=c.id WHERE c.book=? AND c.total>0
+                AND c.marked=c.total AND trim(n.summary)!='' ORDER BY c.num DESC LIMIT 2""",
+                        volume,
+                    ) {
+                        "系列第${order}本 · 第${getInt(0)}章 · ${getString(1)}"
+                    }
+                }
+                .asReversed()
+        return Continuity(ch.title, saved?.first.orEmpty(), summary, earlier = earlier)
     }
 
     fun survey(ch: Chapter, review: Survey) = write {
-        review.actors.forEach { putActor(ch.book, it) }
+        volumeCast(ch.book, review.actors, emptySet()).forEach { putActor(ch.book, it) }
+        publishCast(ch.book)
         execSQL("INSERT OR IGNORE INTO chapter_notes(ch) VALUES(?)", arrayOf<Any>(ch.id))
         execSQL("UPDATE chapter_notes SET plan=? WHERE ch=?", arrayOf<Any>(review.synopsis, ch.id))
     }
@@ -538,7 +571,10 @@ class Library(private val context: Context) :
         )
     }
 
-    fun actors(book: Long, cast: List<Actor>) = write { cast.forEach { putActor(book, it) } }
+    fun actors(book: Long, cast: List<Actor>) = write {
+        cast.forEach { putActor(book, it) }
+        publishCast(book)
+    }
 
     fun inherit(book: Long, source: Long): Int = write {
         require(book != source)
@@ -548,6 +584,7 @@ class Library(private val context: Context) :
                 it.name !in reserved && it.name != NARRATOR && it.aliases.none(reserved::contains)
             }
         fresh.forEach { putActor(book, it.copy(designPending = false)) }
+        publishCast(book)
         fresh.size
     }
 
@@ -611,10 +648,7 @@ class Library(private val context: Context) :
 
     fun bindDesigned(book: Long, name: String, key: String, v: Voice, charge: Charge) = write {
         require(v.personal && v.id.isNotBlank() && key.isNotBlank())
-        execSQL(
-            "INSERT OR REPLACE INTO personal_voices VALUES(?,?,?,?,?)",
-            arrayOf<Any>(key.digest(), v.id, v.name, v.status, v.sample),
-        )
+        cachePrivateVoice(key.digest(), v, name)
         val n =
             update(
                 "roles",
@@ -623,37 +657,67 @@ class Library(private val context: Context) :
                 arrayOf(book.toString(), name),
             )
         check(n == 1) { "「$name」绑定已变更，请同步私有音色核对" }
+        publishCast(book)
         spend(book, charge)
     }
 
     fun personal(key: String): List<Voice> =
-        if (key.isBlank()) emptyList()
-        else
-            query(
-                "SELECT id,name,status,sample FROM personal_voices WHERE owner=? ORDER BY rowid DESC",
-                key.digest(),
-            ) {
-                Voice(
-                    getString(0),
-                    getString(1),
-                    sample = getString(3),
-                    personal = true,
-                    status = getString(2),
-                )
-            }
+        if (key.isBlank()) emptyList() else readableDatabase.privateVoices(key.digest())
 
-    fun rememberVoices(key: String, voices: List<Voice>, sync: Boolean = false) = write {
-        require(key.isNotBlank())
+    internal fun organizePrivateVoices(
+        key: String,
+        expected: Set<String>,
+        keep: Set<String>,
+        names: Map<String, String>,
+    ) = write {
+        require(key.isNotBlank() && keep.isNotEmpty() && expected.containsAll(keep)) { "请勾选要保留的音色" }
         val owner = key.digest()
-        if (sync) delete("personal_voices", "owner=?", arrayOf(owner))
-        voices.forEach { v ->
-            require(v.personal && v.id.isNotBlank())
-            execSQL(
-                "INSERT OR REPLACE INTO personal_voices VALUES(?,?,?,?,?)",
-                arrayOf<Any>(owner, v.id, v.name, v.status, v.sample),
-            )
+        val all = privateVoices(owner)
+        check(all.map { it.id }.toSet() == expected) { "私有音色已变动，请重新核对" }
+        for (v in all) {
+            val hide = v.id !in keep
+            val label = if (hide) null else names[v.id]
+            require(label == null || label.trim().length in 1..50) { "请核对音色名称" }
+            if (v.hidden != hide || label != null) updateVoiceLabel(owner, v.id, label, hide)
         }
     }
+
+    internal fun refreshPrivateSample(key: String, entry: Voice) = write {
+        require(key.isNotBlank() && entry.personal)
+        update(
+            "personal_voices",
+            contentValuesOf("sample" to entry.sample, "status" to entry.status),
+            "owner=? AND id=?",
+            arrayOf(key.digest(), entry.id),
+        )
+    }
+
+    fun rememberVoices(
+        key: String,
+        voices: List<Voice>,
+        sync: Boolean = false,
+        label: String = "",
+    ) = write {
+        require(key.isNotBlank())
+        require(label.isBlank() || (!sync && voices.size == 1))
+        val owner = key.digest()
+        if (sync) delete("personal_voices", "owner=?", arrayOf(owner))
+        voices.forEach { v -> cachePrivateVoice(owner, v, label) }
+    }
+
+    fun editPrivateVoice(key: String, id: String, name: String? = null, hidden: Boolean? = null) =
+        write {
+            require(key.isNotBlank() && id.isNotBlank())
+            require(name == null || name.trim().length in 1..50) { "请填写 1 到 50 字的名称" }
+            val owner = key.digest()
+            check(
+                rawQuery("SELECT 1 FROM personal_voices WHERE owner=? AND id=?", arrayOf(owner, id))
+                    .use { it.moveToFirst() }
+            ) {
+                "请先刷新私有音色"
+            }
+            updateVoiceLabel(owner, id, name, hidden)
+        }
 
     fun voices() =
         query("SELECT * FROM voices ORDER BY rowid") {
@@ -701,7 +765,7 @@ class Library(private val context: Context) :
         check(pending() == null) { "请先暂停当前制作任务" }
         require(
             ids.isNotEmpty() &&
-                mode in 1..2 &&
+                mode in 1..REVIEWED_AUDIO &&
                 (only == 0 || only > 0 && ids.size == 1 && mode == 2 && start)
         )
         val first =
@@ -710,6 +774,10 @@ class Library(private val context: Context) :
                 it.getLong(0)
             }
         ids.distinct().forEachIndexed { i, ch ->
+            if (mode == REVIEWED_AUDIO)
+                check(chapter(ch)?.scripted == true) {
+                    "存在未完成的台本，请先分析"
+                }
             // A single retake is transient. Only v15 may already have it on the wait list.
             if (only == 0)
                 execSQL(
@@ -776,7 +844,10 @@ class Library(private val context: Context) :
     fun append(ch: Chapter, page: Page, total: Int) = write {
         execSQL("INSERT OR IGNORE INTO chapter_notes(ch) VALUES(?)", arrayOf<Any>(ch.id))
         execSQL("UPDATE chapter_notes SET summary=? WHERE ch=?", arrayOf<Any>(page.summary, ch.id))
-        page.cast.forEach { putActor(ch.book, it) }
+        volumeCast(ch.book, page.cast, page.lines.mapTo(mutableSetOf()) { it.role }).forEach {
+            putActor(ch.book, it)
+        }
+        if (page.cast.isNotEmpty()) publishCast(ch.book)
         page.lines.forEach { c ->
             execSQL(
                 "INSERT INTO lines(ch,num,source,role,mood,pause,lang) VALUES(?,?,?,?,?,?,?)",
@@ -808,14 +879,33 @@ class Library(private val context: Context) :
             recount(ch)
         }
 
-    data class Saved(val id: Int, val hash: String, val ms: Long, val bytes: Long)
+    data class Saved(
+        val id: Int,
+        val hash: String,
+        val ms: Long,
+        val bytes: Long,
+        val renderKey: String = "",
+    )
 
     fun commitClips(
         ch: Long,
         clips: List<Saved>,
         charge: Charge? = null,
         revision: CueRevision? = null,
+        replacing: Map<Int, String> = emptyMap(),
     ) = write {
+        if (replacing.isNotEmpty()) {
+            for (c in clips) {
+                val old =
+                    rawQuery(
+                            "SELECT clip FROM lines WHERE ch=? AND num=?",
+                            arrayOf(ch.toString(), c.id.toString()),
+                        )
+                        .use { if (it.moveToFirst()) it.getString(0) else null }
+                check(old != null && old == replacing[c.id]) { "原录音已变化，请重新选择" }
+                if (old != c.hash) rememberRecording(ch, c.id)
+            }
+        }
         if (revision != null) {
             val id = clips.single().id
             check(
@@ -831,6 +921,11 @@ class Library(private val context: Context) :
             "UPDATE lines SET clip=?,duration=?,size=?,prior_voice='' WHERE ch=? AND num=?",
             arrayOf<Any>(c.hash, c.ms, c.bytes, ch, c.id),
         )
+        for (c in clips) if (c.renderKey.isNotEmpty())
+            execSQL(
+                "INSERT OR REPLACE INTO render_keys VALUES(?,?,?,?)",
+                arrayOf<Any>(ch, c.id, c.hash, c.renderKey),
+            )
         if (charge != null) spend(chapter(ch)!!.book, charge)
         recount(ch)
     }
@@ -864,7 +959,12 @@ class Library(private val context: Context) :
         recount(ch)
     }
 
-    fun changeActor(book: Long, actor: Actor, mergeInto: String? = null) = write {
+    fun changeActor(
+        book: Long,
+        actor: Actor,
+        mergeInto: String? = null,
+        seriesSync: Boolean = false,
+    ): Unit = write {
         val previous = cast(book).firstOrNull { it.name == actor.name }
         if (mergeInto == null) {
             if (previous != null)
@@ -907,6 +1007,7 @@ class Library(private val context: Context) :
                     )
                 }
             putActor(book, actor)
+            if (!seriesSync) publishCast(book, actor.name)
             return@write
         }
         require(actor.name != NARRATOR && mergeInto != actor.name)

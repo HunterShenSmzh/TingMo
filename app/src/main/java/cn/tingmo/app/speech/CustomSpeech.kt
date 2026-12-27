@@ -175,18 +175,7 @@ internal suspend fun customCast(
             .map { it.role }
             .toSet()
     val missing = cast.filter { it.name in needs && it.hubBinding(cfg.voiceScope).isBlank() }
-    val briefs = mutableMapOf<String, String>()
-    if (cfg.custom.describe && "{{prompt}}" in cfg.custom.template) {
-        for (batch in
-            missing.filter { it.name != NARRATOR && it.rank <= 2 }.chunked(VoiceDirector.BATCH)) {
-            check(cfg.llmReady) { "请先配置 ${cfg.llmName}，或关闭自动拟写" }
-            report("${cfg.llmName} 拟写音色 · ${batch.size} 人")
-            briefs +=
-                api.describe(batch.map { VoiceDirector.context(it, lines) }, cast, cfg) {
-                    db.spend(ch.book, it)
-                }
-        }
-    }
+    val briefs = db.externalVoiceBriefs(api, ch, cfg, missing, cast, lines, report)
     val fresh = missing.map { a ->
         a.withHubBinding(
             cfg.voiceScope,
@@ -239,7 +228,7 @@ object CustomSpeech : SpeechProvider {
         require(text.isNotBlank()) { "第 ${cue.id} 句没有可读文字" }
         val readings = JSONArray()
         if (cue.lang == "Chinese")
-            (Script.dictionary(options.dict) +
+            (options.pronunciations() +
                     (if (cue.speech.isBlank()) cue.hints.readings else emptyList()))
                 .distinctBy { it.first }
                 .filter { it.first in text }
@@ -281,7 +270,9 @@ object CustomSpeech : SpeechProvider {
                     "language" to cue.lang,
                     "lang" to language,
                     "pitch" to cfg.pitch,
-                    "speed" to cfg.speed,
+                    "speed" to
+                        if (cue.hints.rate == 100) cfg.speed
+                        else cfg.speed * (cue.hints.rate / 100.0),
                     "pause_ms" to cue.pause * 100,
                     "pauses" to pauses,
                     "readings" to readings,

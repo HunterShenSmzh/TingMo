@@ -17,6 +17,7 @@ enum class Screen {
     Stats,
     Settings,
     Book,
+    Workshop,
     Chapter,
     Cast,
     Play,
@@ -34,9 +35,15 @@ data class PageData(
     val voices: List<Voice> = emptyList(),
     val bill: Bill = Bill(),
     val loaded: Boolean = false,
+    val series: Series? = null,
 )
 
-data class Route(val page: Screen = Screen.Home, val book: Long = 0, val chapter: Long = 0)
+data class Route(
+    val page: Screen = Screen.Home,
+    val book: Long = 0,
+    val chapter: Long = 0,
+    val cue: Int = 0,
+)
 
 class Reader(application: Application) : AndroidViewModel(application) {
     val app = application as TingMo
@@ -73,6 +80,23 @@ class Reader(application: Application) : AndroidViewModel(application) {
         go(Screen.Read, book.id)
     }
 
+    internal fun turnVolume(book: Book, step: Int, fromEnd: Boolean) {
+        val source = session
+        val auto = source.auto
+        run("打开相邻卷") {
+            val target = io { db.volumeEdge(book.id, step) }
+            if (session !== source || route != Route(Screen.Read, book.id)) return@run
+            if (target == null) {
+                source.auto = false
+                say(if (step > 0) "已读到系列末尾" else "已经是第一卷")
+                return@run
+            }
+            session =
+                ReadSession(target.id, if (fromEnd) Int.MAX_VALUE else 0).also { it.auto = auto }
+            navigate(Route(Screen.Read, target.book))
+        }
+    }
+
     // Switching between transcript and paper should not build a loop in the back stack.
     fun readAlong() {
         val current = app.listening.value ?: return
@@ -88,7 +112,11 @@ class Reader(application: Application) : AndroidViewModel(application) {
                 it.deckShown = true
             }
         val target = Route(Screen.Read, current.book.id)
-        if (stack.lastOrNull() == target) back() else go(target.page, target.book)
+        when {
+            route.page == Screen.Read -> navigate(target)
+            stack.lastOrNull() == target -> back()
+            else -> go(target.page, target.book)
+        }
     }
 
     fun openPlayer() {
@@ -205,6 +233,7 @@ class Reader(application: Application) : AndroidViewModel(application) {
                                 else emptyList(),
                                 if (r.page == Screen.Book) db.bill(r.book) else Bill(),
                                 true,
+                                if (book != null) db.seriesFor(book.id) else null,
                             )
                         }
                         if (r == route) data = result
@@ -245,8 +274,8 @@ class Reader(application: Application) : AndroidViewModel(application) {
         routing.value = next
     }
 
-    fun go(page: Screen, book: Long = 0, ch: Long = 0) {
-        if (route == Route(page, book, ch)) return
+    fun go(page: Screen, book: Long = 0, ch: Long = 0, cue: Int = 0) {
+        if (route == Route(page, book, ch, cue)) return
         if (page == Screen.Home) stack.clear()
         else if (
             page in listOf(Screen.Settings, Screen.Stats) &&
@@ -255,19 +284,19 @@ class Reader(application: Application) : AndroidViewModel(application) {
             stack.clear()
             stack += Route()
         } else stack += route
-        navigate(Route(page, book, ch))
+        navigate(Route(page, book, ch, cue))
     }
 
     fun back() = navigate(stack.removeLastOrNull() ?: Route())
 
-    fun play(ch: Long, line: Int = 0) {
+    fun play(ch: Long, line: Int = 0, offset: Long = 0) {
         if (ch == 0L) return
         val redub = app.active.value?.revoiceBook ?: 0L
         if (redub > 0 && data.chapters.any { it.id == ch && it.book == redub }) {
             say("请先暂停本书的重配")
             return
         }
-        val now = app.listening.value
+        val now = app.listening.value?.takeIf { it.sampleEnd == 0 }
         if (now?.ch?.id == ch && line == 0 && route.page == Screen.Home) {
             if (!now.playing) app.deck?.toggle()
             go(Screen.Play)
@@ -285,6 +314,7 @@ class Reader(application: Application) : AndroidViewModel(application) {
                     .setAction("listen")
                     .putExtra("ch", ch)
                     .putExtra("line", line)
+                    .putExtra("offset", offset)
             )
         go(Screen.Play)
     }
@@ -375,7 +405,7 @@ class Reader(application: Application) : AndroidViewModel(application) {
             else -> "保存配置"
         }
 
-    fun save(test: Int = 0) =
+    fun save(test: Int = 0, afterSave: () -> Unit = {}) =
         run(saveLabel(test)) {
             val config = draft.copy(moss = draft.moss.trim(), llm = draft.llm.trim())
             val ready =
@@ -412,6 +442,7 @@ class Reader(application: Application) : AndroidViewModel(application) {
                     )
                 else -> say(if (config.usesHub) "AudioCppHub 设置已保存" else "设置已保存，密钥已加密")
             }
+            afterSave()
         }
 
     internal fun prepare(
@@ -454,7 +485,7 @@ class Reader(application: Application) : AndroidViewModel(application) {
                 chapters.filter {
                     it.marked == 0 ||
                         it.marked < it.total ||
-                        it.listeningLanguage.enabled && it.ready == 0
+                        it.listeningLanguage.enabled && !it.done
                 }
             else selected.filter { !it.done }
         if (target.isEmpty()) {
@@ -462,6 +493,10 @@ class Reader(application: Application) : AndroidViewModel(application) {
             return
         }
         val language = target.first().listeningLanguage
+        if (mode == REVIEWED_AUDIO && target.any { !it.scripted }) {
+            say("还有未完成的台本，请先分析")
+            return
+        }
         if (target.any { it.languageConflict }) {
             say("第 ${target.first { it.languageConflict }.no} 章已有其他语言的音频，请先在台本页清除该章音频")
             return
@@ -470,27 +505,28 @@ class Reader(application: Application) : AndroidViewModel(application) {
             say("分开配音需要在设置的制作模式中选择多角色")
             return
         }
-        if (mode == 2)
+        if (mode != 1)
             try {
                 options.checkLanguage(language)
             } catch (e: Exception) {
                 say(e.userMessage())
                 return
             }
-        if (mode == 2 && target.any { it.ready > 0 && !it.sameEngine(options) }) {
+        if (mode != 1 && target.any { it.ready > 0 && !it.sameEngine(options) }) {
             say("已有其他模型的音频，请切回原模型或在台本页清除本章音频")
             return
         }
         val needsText =
-            (!planned.solo || language.enabled) &&
-                target.any { it.marked == 0 || it.marked < it.total }
-        val needsSolo = mode == 2 && planned.solo && planned.voice == "@hub"
+            mode != REVIEWED_AUDIO &&
+                (mode == 1 && language.enabled ||
+                    (!planned.solo || language.enabled) && target.any { !it.scripted })
+        val needsSolo = mode != 1 && planned.solo && planned.voice == "@hub"
         if (
             needsText && !options.llmReady ||
-                mode == 2 && !options.speechReady ||
+                mode != 1 && !options.speechReady ||
                 needsSolo && !options.externalVoice
         ) {
-            setupNeeds = SetupNeeds(needsText, mode == 2, needsSolo)
+            setupNeeds = SetupNeeds(needsText, mode != 1, needsSolo)
             go(Screen.Settings)
             return
         }
@@ -529,6 +565,7 @@ class Reader(application: Application) : AndroidViewModel(application) {
                     tasks.first().title,
                     "准备队列",
                     pageFirst = page?.first ?: 0,
+                    sampleEnd = page?.sampleEnd ?: 0,
                     queueMode = action,
                     onlyCue = onlyCue,
                 )
@@ -541,6 +578,7 @@ class Reader(application: Application) : AndroidViewModel(application) {
                 queued = true
                 val intent =
                     Intent(app, GenerateService::class.java)
+                        .putExtra("mode", action)
                         .putExtra("stream", follow)
                         .putExtra("only", onlyCue)
                         .putExtra("voice", planned.voice)
@@ -551,6 +589,7 @@ class Reader(application: Application) : AndroidViewModel(application) {
                         .setAction("page")
                         .putExtra("ch", page.chapter.id)
                         .putExtra("line", page.first)
+                        .putExtra("sampleEnd", page.sampleEnd)
                 ContextCompat.startForegroundService(app, intent)
             } catch (e: Exception) {
                 app.active.value = null
@@ -570,6 +609,25 @@ class Reader(application: Application) : AndroidViewModel(application) {
                 )
                 go(Screen.Play)
             }
+        }
+    }
+
+    internal fun startRetakes(plan: RetakePlan) {
+        if (working) return say("请先暂停当前任务")
+        if (app.listening.value?.book?.id == plan.book) app.deck?.close()
+        app.retakes.set(plan)
+        app.active.value = plan.progress()
+        try {
+            ContextCompat.startForegroundService(
+                app,
+                Intent(app, GenerateService::class.java)
+                    .setAction("retakes")
+                    .putExtra("cap", production.cap),
+            )
+        } catch (e: Exception) {
+            app.retakes.set(null)
+            app.active.value = null
+            say(e.userMessage())
         }
     }
 

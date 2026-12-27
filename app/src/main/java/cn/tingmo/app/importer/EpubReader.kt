@@ -48,7 +48,9 @@ private class EpubReader(private val zip: ZipFile) {
                 ?: error("缺少 EPUB 书籍信息")
         val info = doc(opf)
         val title =
-            info.selectFirst("dc|title, metadata > title")?.text().orEmpty().ifBlank { fallback }
+            info.selectFirst("dc|title, metadata > title")?.text()?.trim()?.takeUnless {
+                it.isEmpty() || it.equals("Unknown", true) || it.equals("Untitled", true)
+            } ?: fallback
         val author = info.selectFirst("dc|creator, metadata > creator")?.text().orEmpty()
         val items = info.select("manifest > item").associateBy { it.id() }
 
@@ -142,9 +144,13 @@ private class EpubReader(private val zip: ZipFile) {
                                 .substringBefore('.')
                                 .equals("cover", true))
                 }
-        return coverItem
-            ?.let { resolve(opf, it.attr("href"))?.path }
-            ?.takeIf { zip.getEntry(it) != null }
+        val href = coverItem?.attr("href")?.trim() ?: return null
+        val path = resolve(opf, href)?.path ?: return null
+        if (zip.getEntry(path) != null) return path
+        // Some editors put "/images/..." in an OPF under OPS/ for an OPS/images/ entry.
+        // Honor a valid root entry first. Only retry a single leading slash inside this ZIP.
+        if (!href.startsWith('/') || href.startsWith("//")) return null
+        return resolve(opf, href.drop(1))?.path?.takeIf { zip.getEntry(it) != null }
     }
 
     private fun Element.isNote(): Boolean {

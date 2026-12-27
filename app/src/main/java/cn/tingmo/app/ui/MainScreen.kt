@@ -218,6 +218,7 @@ fun MainScreen(vm: Reader) {
                                 Screen.Read -> ReadingScreen(vm)
                                 Screen.Home -> Home(vm)
                                 Screen.Book -> BookScreen(vm)
+                                Screen.Workshop -> WorkshopScreen(vm)
                                 Screen.Chapter -> ChapterScreen(vm)
                                 Screen.Cast -> CastScreen(vm)
                                 Screen.Settings -> Settings(vm)

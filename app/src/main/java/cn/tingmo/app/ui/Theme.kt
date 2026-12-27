@@ -192,38 +192,67 @@ fun Chips(choices: List<String>, selected: Int, select: (Int) -> Unit) {
         Modifier.horizontalScroll(rememberScrollState()),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        choices.forEachIndexed { i, s ->
-            FilterChip(
-                i == selected,
-                { select(i) },
-                { Text(s, fontWeight = if (i == selected) FontWeight.Bold else FontWeight.Normal) },
-                shape = small,
-                border = null,
-                colors =
-                    FilterChipDefaults.filterChipColors(
-                        containerColor = colors.surfaceContainer,
-                        labelColor = colors.onSurfaceVariant,
-                        selectedContainerColor = colors.primaryContainer,
-                        selectedLabelColor = colors.onPrimaryContainer,
-                    ),
-            )
-        }
+        ChipOptions(choices, selected, select)
+    }
+}
+
+@Composable
+internal fun WrappedChips(choices: List<String>, selected: Int, select: (Int) -> Unit) {
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        ChipOptions(choices, selected, select)
+    }
+}
+
+@Composable
+internal fun ChipOptions(choices: List<String>, selected: Int, select: (Int) -> Unit) {
+    choices.forEachIndexed { i, s ->
+        FilterChip(
+            i == selected,
+            { select(i) },
+            { Text(s, fontWeight = if (i == selected) FontWeight.Bold else FontWeight.Normal) },
+            shape = small,
+            border = null,
+            colors =
+                FilterChipDefaults.filterChipColors(
+                    containerColor = colors.surfaceContainer,
+                    labelColor = colors.onSurfaceVariant,
+                    selectedContainerColor = colors.primaryContainer,
+                    selectedLabelColor = colors.onPrimaryContainer,
+                ),
+        )
+    }
+}
+
+// Keep the actions together on a second line when the title needs the space.
+@Composable
+internal fun AdaptiveToolbar(
+    modifier: Modifier = Modifier,
+    title: @Composable RowScope.() -> Unit,
+    actions: @Composable RowScope.() -> Unit,
+) {
+    FlowRow(
+        modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.End,
+        verticalArrangement = Arrangement.Center,
+        itemVerticalAlignment = Alignment.CenterVertically,
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, content = title)
+        Spacer(Modifier.weight(1f))
+        Row(verticalAlignment = Alignment.CenterVertically, content = actions)
     }
 }
 
 @Composable
 fun Bar(title: String, back: (() -> Unit)? = null, slot: @Composable RowScope.() -> Unit = {}) {
-    Row(
-        Modifier.fillMaxWidth()
-            .padding(start = if (back == null) 20.dp else 6.dp, end = 10.dp)
+    AdaptiveToolbar(
+        Modifier.padding(start = if (back == null) 20.dp else 6.dp, end = 10.dp)
             .heightIn(min = 62.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        if (back != null) Act(Icons.AutoMirrored.Rounded.ArrowBack, "返回", click = back)
-        else if (title == "听墨") InkMark()
-        Heading(title, Modifier.weight(1f), if (back != null) 19 else 26, 1)
-        slot()
-    }
+        title = {
+            if (back != null) Act(Icons.AutoMirrored.Rounded.ArrowBack, "返回", click = back)
+            Heading(title, size = if (back != null) 19 else 26, limit = 1)
+        },
+        actions = slot,
+    )
 }
 
 @Composable
@@ -238,29 +267,31 @@ fun Confirm(title: String, body: String, button: String, close: () -> Unit, clic
 }
 
 @Composable
-fun Cover(book: Book, w: Int = 68) {
+internal fun rememberCoverImage(
+    book: Book,
+    initial: android.graphics.Bitmap? = null,
+): android.graphics.Bitmap? {
+    val app = LocalContext.current.applicationContext as? TingMo ?: return null
+    val changes by app.db.changes.collectAsStateWithLifecycle()
+    return key(book.id) {
+        val cover by
+            produceState<android.graphics.Bitmap?>(initial, changes) {
+                value =
+                    withContext(Dispatchers.IO) {
+                        app.db.coverImage(book.id)?.let { ArtBitmaps.decode(app, it, 384) }
+                    }
+            }
+        cover
+    }
+}
+
+@Composable
+fun Cover(book: Book, w: Int = 68, image: android.graphics.Bitmap? = rememberCoverImage(book)) {
     Box(
         Modifier.width(w.dp)
             .height((w * 1.38f).dp)
             .clip(RoundedCornerShape(5.dp, 11.dp, 11.dp, 5.dp))
     ) {
-        val app = LocalContext.current.applicationContext as? TingMo
-        val image =
-            if (app == null) null
-            else
-                key(book.id) {
-                    val changes by app.db.changes.collectAsStateWithLifecycle()
-                    val cover by
-                        produceState<android.graphics.Bitmap?>(null, changes) {
-                            value =
-                                withContext(Dispatchers.IO) {
-                                    app.db.coverImage(book.id)?.let {
-                                        ArtBitmaps.decode(app, it, 384)
-                                    }
-                                }
-                        }
-                    cover
-                }
         if (image != null) {
             Image(
                 image.asImageBitmap(),
@@ -272,15 +303,18 @@ fun Cover(book: Book, w: Int = 68) {
         }
         ClothCover(Modifier.fillMaxSize(), book.name.hashCode())
         Box(Modifier.fillMaxHeight().width(5.dp).background(Color.Black.copy(.12f)))
+        val glyphs = book.name.filterNot { it.isWhitespace() }.codePoints().limit(10).toArray()
+        val step = 1.11f / glyphs.size.coerceAtLeast(6)
         Text(
-            book.name.filterNot { it.isWhitespace() }.take(6).toCharArray().joinToString("\n"),
+            glyphs.take(9).joinToString("\n") { String(Character.toChars(it)) } +
+                if (glyphs.size > 9) "\n⋮" else "",
             Modifier.padding(start = (w * .16f).dp, top = (w * .12f).dp),
             color = Color.White,
             fontFamily = FontFamily.Serif,
             fontWeight = FontWeight.Bold,
-            fontSize = (w * .15f / LocalDensity.current.fontScale).sp,
-            lineHeight = (w * .185f / LocalDensity.current.fontScale).sp,
-            maxLines = 6,
+            fontSize = (w * step * .81f / LocalDensity.current.fontScale).sp,
+            lineHeight = (w * step / LocalDensity.current.fontScale).sp,
+            maxLines = 10,
         )
     }
 }

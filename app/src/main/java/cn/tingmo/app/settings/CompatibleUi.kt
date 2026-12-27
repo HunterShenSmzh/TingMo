@@ -220,9 +220,13 @@ internal fun CustomVoiceSettings(vm: Reader) {
 }
 
 @Composable
-internal fun CustomActorDialog(vm: Reader, actor: Actor, close: () -> Unit) {
+internal fun CustomActorDialog(
+    vm: Reader,
+    actor: Actor,
+    pick: ((String) -> Unit)? = null,
+    close: () -> Unit,
+) {
     val cfg = vm.options
-    val book = vm.data.book!!.id
     val first = remember(actor, cfg.voiceScope) { CustomVoice.forActor(actor, cfg.custom) }
     var name by remember { mutableStateOf(actor.name) }
     var aliases by remember { mutableStateOf(actor.aliases.joinToString("，")) }
@@ -232,14 +236,17 @@ internal fun CustomActorDialog(vm: Reader, actor: Actor, close: () -> Unit) {
         vm.data.people.filter { it.name != actor.name }.flatMap { it.aliases + it.name }.toSet()
     val alias = aliases.split('，', ',', '、').map { it.trim() }.filter { it.isNotEmpty() }.distinct()
     val valid =
-        name.isNotBlank() &&
-            name.trim() !in other &&
-            alias.size <= 16 &&
-            alias.none { it in other || it.length > 20 } &&
+        (pick != null ||
+            (name.isNotBlank() &&
+                name.trim() !in other &&
+                alias.size <= 16 &&
+                alias.none { it in other || it.length > 20 })) &&
             vm.apiSecrets.none {
                 it.length >= 6 && (it in v.id || it in v.prompt || it in name || it in aliases)
             }
     fun save(value: String) {
+        if (pick != null) return pick(value)
+        val book = vm.data.book!!.id
         val next =
             actor
                 .copy(name = name.trim(), aliases = alias, priority = rank)
@@ -249,7 +256,7 @@ internal fun CustomActorDialog(vm: Reader, actor: Actor, close: () -> Unit) {
     }
     Modal(actor.name.ifBlank { "新角色" } + " · 自定义 TTS", close) {
         if (actor.name.isEmpty()) Field("角色名", name) { name = it.take(32) }
-        if (actor.name != NARRATOR) {
+        if (pick == null && actor.name != NARRATOR) {
             Chips(rankNames, rank) { rank = it }
             Field("别名，逗号分隔", aliases) { aliases = it }
         }
@@ -260,8 +267,14 @@ internal fun CustomActorDialog(vm: Reader, actor: Actor, close: () -> Unit) {
         else CustomTry(vm, cfg, v, name.trim())
         if (actor.appearances > 0 && actor.hubBinding(cfg.voiceScope) != v.encode())
             Hint("保存后可在角色卡片重配旧音频。")
-        MainButton("保存音色", Modifier.fillMaxWidth(), valid && !vm.working) { save(v.encode()) }
-        if (actor.hubBinding(cfg.voiceScope).isNotBlank())
+        MainButton(
+            if (pick == null) "保存音色" else "选用此音色",
+            Modifier.fillMaxWidth(),
+            valid && !vm.working,
+        ) {
+            save(v.encode())
+        }
+        if (pick == null && actor.hubBinding(cfg.voiceScope).isNotBlank())
             TextButton({ save("") }, enabled = valid && !vm.working) { Text("清除此接口的绑定") }
     }
 }

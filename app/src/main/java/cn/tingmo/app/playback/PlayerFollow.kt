@@ -67,23 +67,50 @@ private fun TextLayoutResult.focusY(fraction: Float): Float {
     return if (line == lineCount - 1) y else y + part * (center(line + 1) - y)
 }
 
+/** A visual sentence can span several independently seekable and editable script rows. */
+internal class TranscriptBlock(val first: Int, pieces: List<Cue>) {
+    val text = pieces.joinToString("") { it.transcript }
+    private val offsets = pieces.runningFold(0) { offset, cue -> offset + cue.transcript.length }
+    val last = first + pieces.lastIndex
+
+    fun indexAt(offset: Int): Int =
+        first + offsets.indexOfLast { it <= offset }.coerceIn(0, last - first)
+
+    fun fraction(state: Listening): Float {
+        val i = state.index - first
+        return (offsets[i] + state.speechFraction() * (offsets[i + 1] - offsets[i])) /
+            text.length.coerceAtLeast(1)
+    }
+}
+
+internal fun transcriptBlocks(lines: List<Cue>): List<TranscriptBlock> = buildList {
+    var start = 0
+    while (start < lines.size) {
+        var end = start + 1
+        while (end < lines.size && Pacing.continues(lines[end - 1], lines[end])) end++
+        add(TranscriptBlock(start, lines.subList(start, end)))
+        start = end
+    }
+}
+
 @Composable
 internal fun FollowTranscript(
     list: LazyListState,
-    state: Listening,
+    chapter: Long,
+    index: Int,
+    fraction: Float,
     layout: TextLayoutResult?,
     enabled: Boolean,
     onDrag: () -> Unit,
 ) {
-    val playback by rememberUpdatedState(state)
+    val progress by rememberUpdatedState(fraction)
     val text by rememberUpdatedState(layout)
     val drag by rememberUpdatedState(onDrag)
     val inset = with(LocalDensity.current) { 12.dp.roundToPx() }
     LaunchedEffect(list) {
         list.interactionSource.interactions.collect { if (it is DragInteraction.Start) drag() }
     }
-    val index = state.index
-    LaunchedEffect(list, state.ch.id, index, state.current.id, enabled, inset) {
+    LaunchedEffect(list, chapter, index, enabled, inset) {
         if (!enabled) return@LaunchedEffect
         snapshotFlow { list.layoutInfo.totalItemsCount }.first { it > index }
         if (list.layoutInfo.visibleItemsInfo.none { it.index == index }) list.scrollToItem(index)
@@ -96,9 +123,8 @@ internal fun FollowTranscript(
             val item =
                 info.visibleItemsInfo.firstOrNull { it.index == index } ?: return@snapshotFlow null
             val block = text ?: return@snapshotFlow null
-            if (height <= 0 || playback.index != index) return@snapshotFlow null
-            val focus =
-                item.size - inset - block.size.height + block.focusY(playback.speechFraction())
+            if (height <= 0) return@snapshotFlow null
+            val focus = item.size - inset - block.size.height + block.focusY(progress)
             transcriptTop(height, item.size, focus)
         }
             .collectLatest { top ->

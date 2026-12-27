@@ -34,6 +34,7 @@ internal enum class ShelfOrder(val label: String) {
     AUTHOR("作者"),
     LENGTH("字数"),
     READY("已缓存章数"),
+    MANUAL("手动排序"),
 }
 
 internal data class ShelfIndex(
@@ -41,6 +42,7 @@ internal data class ShelfIndex(
     val labels: Map<Long, Set<Long>> = emptyMap(),
     val pinned: Set<Long> = emptySet(),
     val loaded: Boolean = true,
+    val series: List<Series> = emptyList(),
 ) {
     fun arrange(
         all: List<Book>,
@@ -50,6 +52,9 @@ internal data class ShelfIndex(
         reverse: Boolean,
     ): List<Book> {
         val keyword = query.trim()
+        val bySeries =
+            if (keyword.isEmpty()) emptySet()
+            else series.filter { it.title.contains(keyword, true) }.flatMap { it.books }.toSet()
         val matches = all.filter { b ->
             val belongs =
                 when (group) {
@@ -57,11 +62,15 @@ internal data class ShelfIndex(
                     in groups -> labels[b.id]?.contains(group) == true
                     else -> true
                 }
-            belongs && (b.name.contains(keyword, true) || b.author.contains(keyword, true))
+            belongs &&
+                (b.name.contains(keyword, true) ||
+                    b.author.contains(keyword, true) ||
+                    b.id in bySeries)
         }
         val collator = Collator.getInstance(Locale.SIMPLIFIED_CHINESE)
         val sorter: Comparator<Book> =
             when (order) {
+                ShelfOrder.MANUAL,
                 ShelfOrder.RECENT ->
                     Comparator { _, _ -> 0 } // Library.books() is already in activity order.
                 ShelfOrder.ADDED -> compareByDescending { it.id }
@@ -70,7 +79,10 @@ internal data class ShelfIndex(
                 ShelfOrder.LENGTH -> compareByDescending { it.chars }
                 ShelfOrder.READY -> compareByDescending { it.ready }
             }
-        val sorted = matches.sortedWith(sorter).let { if (reverse) it.asReversed() else it }
+        val sorted =
+            matches.sortedWith(sorter).let {
+                if (reverse && order != ShelfOrder.MANUAL) it.asReversed() else it
+            }
         return sorted.sortedByDescending { it.id in pinned }
     }
 }
@@ -88,7 +100,7 @@ internal fun Library.shelfIndex(): ShelfIndex {
     readableDatabase.rawQuery("SELECT book FROM shelf_details WHERE pinned=1", null).use { c ->
         while (c.moveToNext()) pinned += c.getLong(0)
     }
-    return ShelfIndex(groups, labels, pinned)
+    return ShelfIndex(groups, labels, pinned, series = allSeries())
 }
 
 private inline fun Library.modifyShelf(block: SQLiteDatabase.() -> Unit) {

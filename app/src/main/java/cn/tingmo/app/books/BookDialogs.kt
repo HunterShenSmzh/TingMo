@@ -6,15 +6,20 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.*
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.*
 import androidx.compose.ui.geometry.*
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.platform.*
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.*
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.*
 import androidx.compose.ui.unit.*
 import kotlinx.coroutines.*
@@ -67,6 +72,9 @@ internal fun BookManagement(
                 Text(if (pinned) "取消置顶" else "置顶")
             }
         }
+        var pronunciation by remember { mutableStateOf(false) }
+        if (pronunciation) PronunciationDialog(vm, b, vm.data.series) { pronunciation = false }
+        OutlinedButton({ pronunciation = true }, Modifier.fillMaxWidth()) { Text("读音词典") }
         BookTools(vm, b)
         SourceRefresh(vm, b)
         ChapterExport(vm, b)
@@ -94,73 +102,116 @@ internal fun BookManagement(
 }
 
 @Composable
-internal fun BatchProduction(vm: Reader, b: Book, chapters: List<Chapter>, close: () -> Unit) {
-    Modal("批量制作", { close() }) {
-        chapters.firstOrNull()?.let { LanguageChoice(vm, it) }
-        val first = chapters.firstOrNull { it.chars > 0 && !it.done }?.no ?: 1
-        var start by remember { mutableStateOf(first.toString()) }
-        var end by remember { mutableStateOf(minOf(first + 4, b.count).toString()) }
+internal fun ChapterSelection(
+    chapters: List<Chapter>,
+    current: List<Chapter>,
+    focus: Chapter,
+    close: () -> Unit,
+    apply: (List<Long>) -> Unit,
+) {
+    val initial = current.ifEmpty { listOf(focus) }
+    var start by rememberSaveable { mutableStateOf(initial.first().no.toString()) }
+    var end by rememberSaveable { mutableStateOf(initial.last().no.toString()) }
+    var excluded by rememberSaveable {
+        val ids = initial.map { it.id }.toSet()
+        mutableStateOf(
+            chapters
+                .filter { it.no in initial.first().no..initial.last().no && it.id !in ids }
+                .map { it.id }
+        )
+    }
+    val range = (start.toIntOrNull() ?: 0)..(end.toIntOrNull() ?: 0)
+    val valid = !range.isEmpty() && range.first >= 1 && range.last <= chapters.last().no
+    val rows = if (valid) chapters.filter { it.no in range && it.chars > 0 } else emptyList()
+    val chosen = rows.map { it.id }.filterNot { it in excluded }
+    fun setRange(first: Int, last: Int) {
+        start = first.toString()
+        end = last.toString()
+        excluded = emptyList()
+    }
+    SeriesForm(
+        "选择章节",
+        close,
+        save = {
+            MainButton("选好 ${chosen.size} 章", Modifier.fillMaxWidth(), chosen.isNotEmpty()) {
+                apply(chosen)
+            }
+        },
+    ) {
+        val large = LocalDensity.current.fontScale > 1.35f
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             OutlinedTextField(
                 start,
-                { start = it.filter(Char::isDigit).take(6) },
+                {
+                    start = it.filter(Char::isDigit).take(6)
+                    excluded = emptyList()
+                },
                 Modifier.weight(1f),
-                label = { Text("起始序号") },
+                label = { Text(if (large) "起始" else "起始序号") },
                 singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
             )
             OutlinedTextField(
                 end,
-                { end = it.filter(Char::isDigit).take(6) },
+                {
+                    end = it.filter(Char::isDigit).take(6)
+                    excluded = emptyList()
+                },
                 Modifier.weight(1f),
-                label = { Text("结束序号") },
+                label = { Text(if (large) "结束" else "结束序号") },
                 singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
             )
         }
-        val range = (start.toIntOrNull() ?: 0)..(end.toIntOrNull() ?: 0)
-        val eligible =
-            if (range.first >= 1 && range.last <= b.count)
-                chapters.filter { it.no in range && it.chars > 0 && !it.done }
-            else emptyList()
-        val optional = eligible.filter { it.isAppendix() }
-        var excluded by remember(b.id) { mutableStateOf(emptySet<Long>()) }
-        val targets = eligible.filterNot { it.id in excluded }
-        if (optional.isNotEmpty()) {
-            Hint("后记与附录")
-            LazyColumn(Modifier.heightIn(max = 208.dp)) {
-                items(optional, key = { it.id }) { ch ->
-                    val checked = ch.id !in excluded
-                    Row(
-                        Modifier.fillMaxWidth().clickable {
-                            excluded = if (checked) excluded + ch.id else excluded - ch.id
-                        },
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Checkbox(checked, null, Modifier.padding(12.dp))
-                        Text("${ch.no}  ${ch.title}", maxLines = 2, fontSize = 14.sp)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            TextButton({ setRange(focus.no, focus.no) }) { Text("第 ${focus.no} 章") }
+            TextButton({ setRange(focus.no, minOf(focus.no + 4, chapters.last().no)) }) {
+                Text("从这章起 5 章")
+            }
+            TextButton({ setRange(1, chapters.last().no) }) { Text("全选") }
+        }
+        when {
+            !valid -> Hint("请输入 1 到 ${chapters.last().no} 之间的序号，结束序号不能小于起始序号。", tint = colors.error)
+            rows.isEmpty() -> Hint("所选范围没有可朗读的文字。")
+            else -> {
+                val optional = rows.filter { it.isAppendix() }.map { it.id }
+                if (optional.isNotEmpty())
+                    Toggle("包括后记和附录", optional.all { it !in excluded }) { include ->
+                        excluded =
+                            if (include) excluded - optional.toSet()
+                            else (excluded + optional).distinct()
+                    }
+                key(range) {
+                    LazyColumn(Modifier.fillMaxWidth().heightIn(max = 296.dp)) {
+                        items(rows, key = { it.id }) { ch ->
+                            val checked = ch.id !in excluded
+                            Row(
+                                Modifier.fillMaxWidth()
+                                    .toggleable(checked, role = Role.Checkbox) {
+                                        excluded = if (it) excluded - ch.id else excluded + ch.id
+                                    }
+                                    .heightIn(min = 50.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Checkbox(checked, null, Modifier.padding(end = 12.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        "${ch.no}  ${ch.title}",
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                        fontSize = 15.sp,
+                                    )
+                                    if (ch.done || ch.scripted || ch.isAppendix())
+                                        Hint(
+                                            if (ch.done) "已有录音"
+                                            else if (ch.scripted) "已有台本" else "后记或附录"
+                                        )
+                                }
+                            }
+                        }
                     }
                 }
             }
-        }
-        val skipped = chapters.count { it.no in range && (it.done || it.chars == 0) }
-        Hint(
-            if (targets.isEmpty()) "请选择 1 到 ${b.count} 之间尚未完成的章节。"
-            else "共 ${targets.size} 章" + if (skipped > 0) " · 跳过 $skipped 章纯图或已完成内容" else ""
-        )
-        MainButton("生成离线音频", Modifier.fillMaxWidth(), targets.isNotEmpty()) {
-            close()
-            vm.prepare(targets, expand = false)
-        }
-        OutlinedButton(
-            {
-                close()
-                vm.prepare(targets, 1)
-            },
-            Modifier.fillMaxWidth(),
-            enabled = targets.isNotEmpty(),
-        ) {
-            Text(
-                if (targets.firstOrNull()?.listeningLanguage?.enabled == true) "仅生成译稿" else "仅生成台本"
-            )
         }
     }
 }

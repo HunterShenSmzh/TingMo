@@ -15,6 +15,7 @@ data class Progress(
     val pageFirst: Int = 0,
     val queueMode: Int = 0,
     val onlyCue: Int = 0,
+    val sampleEnd: Int = 0,
 ) {
     val label
         get() = if (total == 0) step else "$step · $done/$total"
@@ -32,6 +33,8 @@ internal fun duration(file: File): Long {
     }
 }
 
+internal class ChapterInputError(message: String) : IllegalArgumentException(message)
+
 class Studio(
     private val db: Library,
     private val api: Cloud,
@@ -44,7 +47,8 @@ class Studio(
     private val casting = VoiceCasting(db, api, gate)
     private var session: Pair<HubSettings, HubSession>? = null
 
-    private fun settingsFor(book: Long, cfg: Options): Options {
+    private fun settingsFor(book: Long, base: Options): Options {
+        val cfg = db.forVolume(book, base)
         if (!cfg.usesHub) return cfg
         cfg.hub.validate()
         val hub =
@@ -53,6 +57,34 @@ class Studio(
                 ?: db.hubSession(cfg.hub).also { session = cfg.hub to it }
         hub.onDesign = { db.spend(book, it) }
         return cfg.copy(hubSession = hub)
+    }
+
+    internal suspend fun retake(plan: RetakePlan, cfg: Options, report: (Progress) -> Unit) {
+        check(db.planRetakes(plan.book, plan.chosen, cfg) == plan) { "台本、录音或费用已变化，请重新确认" }
+        val source = RetakeSource(db, plan.book, cfg)
+        val settings = settingsFor(plan.book, cfg)
+        val byChapter = plan.chosen.groupBy { it.chapter }
+        var done = 0
+        for (ch in source.chapters) {
+            val selected = byChapter[ch.id] ?: continue
+            currentCoroutineContext().ensureActive()
+            val old = source.selected(ch, selected.mapTo(hashSetOf()) { it.line })
+            val before = old.associate { it.id to it.clip }
+            val silent = mutableListOf<Cue>()
+            val reads = old.mapNotNull {
+                source.prepare(it)
+                    ?: run {
+                        silent.add(it)
+                        null
+                    }
+            }
+            if (silent.isNotEmpty()) audio.silence(ch, silent, replacing = before)
+            done += silent.size
+            audio.run(ch, reads, source.roles, settings, replacing = before) { label, n ->
+                report(plan.progress(ch.id, "第 ${ch.no} 章 · $label", done + n))
+            }
+            done += reads.size
+        }
     }
 
     internal suspend fun revoice(
@@ -96,6 +128,7 @@ class Studio(
         only: Int = 0,
         fromCue: Int = 0,
         revision: CueRevision? = null,
+        throughCue: Int = 0,
         report: (Progress) -> Unit,
     ) {
         if (ch.queue != 1) cfg.checkLanguage(ch.listeningLanguage)
@@ -114,6 +147,10 @@ class Studio(
                 "台本已变化，请重新确认"
             }
         }
+        if (ch.queue == REVIEWED_AUDIO) {
+            check(only == 0 && fromCue == 0 && ch.scripted) { "第 ${ch.no} 章缺少完整校对稿" }
+            db.checkReviewed(ch, cfg)
+        }
         db.startLanguage(ch)
         val lines = db.lines(ch.id).toMutableList()
         val complete = ch.total > 0 && lines.size == ch.total
@@ -122,15 +159,18 @@ class Studio(
         require(fromCue == 0 || only == 0 && fromCue in 1..units.size && ch.queue != 1) {
             "本页起点已变化，请重新选择"
         }
-        require(only == 0 || complete && lines.any { it.id == only }) { "请先拆完本章台本" }
-        require(units.isNotEmpty()) { "本章没有可朗读文本" }
-        check(lines.size <= units.size && lines.indices.all { lines[it].text == units[it].text }) {
-            "分段规则已改变，请先核对旧台本，再重置本章"
+        require(throughCue == 0 || fromCue > 0 && throughCue in fromCue..units.size) {
+            "试听范围已变化，请重新选择"
         }
+        require(only == 0 || complete && lines.any { it.id == only }) { "请先拆完本章台本" }
+        if (units.isEmpty()) throw ChapterInputError("本章没有可朗读文本")
+        if (lines.size > units.size || lines.indices.any { lines[it].text != units[it].text })
+            throw ChapterInputError("分段规则已改变，请先核对旧台本，再重置本章")
 
         fun reportStep(label: String, n: Int) =
             report(Progress(ch.id, ch.title, label, n, units.size))
-        ChapterMarking(db, api, ch, cfg, rules, units, lines, ::reportStep).finish(complete)
+        if (ch.queue == REVIEWED_AUDIO) db.ensureVoice(ch, cfg, false)
+        else ChapterMarking(db, api, ch, cfg, rules, units, lines, ::reportStep).finish(complete)
         if (ch.queue == 1 && !ch.listeningLanguage.enabled) return
         val retake =
             if (only == 0) null
@@ -156,10 +196,11 @@ class Studio(
         val selected =
             when {
                 retake != null -> listOf(retake.after)
-                fromCue > 0 -> lines.drop(fromCue - 1)
+                fromCue > 0 ->
+                    lines.subList(fromCue - 1, throughCue.takeIf { it > 0 } ?: lines.size)
                 else -> lines
             }
-        val (silent, reads) = selected.partition(rules::silences)
+        val (silent, reads) = selected.partition { !db.hasClip(it) && rules.silences(it) }
         if (ch.queue == 1) {
             Translation.prepare(db, api, ch, cfg, lines, reads, rules) { reportStep(it, 0) }
             return
@@ -204,18 +245,20 @@ class Studio(
                     )
             }
             val spoken =
-                Translation.prepare(
-                    db,
-                    api,
-                    ch,
-                    cfg,
-                    lines,
-                    part,
-                    rules,
-                    persist = retake == null,
-                ) {
-                    progress(it, 0)
-                }
+                if (ch.queue == REVIEWED_AUDIO) part
+                else
+                    Translation.prepare(
+                        db,
+                        api,
+                        ch,
+                        cfg,
+                        lines,
+                        part,
+                        rules,
+                        persist = retake == null,
+                    ) {
+                        progress(it, 0)
+                    }
             audio.run(
                 ch,
                 spoken.map { rules.forSpeech(it) },

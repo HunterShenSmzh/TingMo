@@ -298,6 +298,166 @@ class ArchiveTest {
     }
 
     @Test
+    fun seriesOrderCastOverridesAndDictionariesRoundTrip() {
+        Library(app).use { db ->
+            val ch = db.prepare()
+            val side = db.add(Importer.text("外传", "晴推开窗。"))
+            val sid = db.saveSeries(Series(0, "月光", listOf(side, ch.book)))
+            val p =
+                db.seriesPeople(sid)
+                    .single { it.actor.name == "晴" }
+                    .copy(relations = "桐的姐姐", habits = "口头禅是好呀")
+            db.savePerson(sid, p, ch.book, VoiceChoice.LOCAL)
+            val words = Pronunciation("行=hang2", "晴=qing2")
+            db.savePronunciation(ch.book, sid, words)
+            val backup = db.backup(ArchiveSpec(keys = false))
+            db.dissolveSeries(sid)
+            LocalArchive.restore(app, db, backup.inputStream())
+            assertEquals(listOf(side, ch.book), db.seriesFor(side)?.books)
+            assertEquals(p, db.seriesPeople(sid).single { it.actor.name == "晴" })
+            assertEquals(setOf("晴"), db.localVoices(ch.book))
+            assertEquals(words, db.pronunciation(ch.book))
+            assertTrue(db.lines(ch.id).all(db::hasClip))
+        }
+    }
+
+    @Test
+    fun privateNamesAndRemovalSurviveUpgradeSyncAndBackupWithoutSampleUrls() {
+        val key = "user1-fixture"
+        val older =
+            Voice(
+                "bound",
+                "年轻女声，平静、吐字清楚",
+                sample = "https://invalid.example/secret-sample",
+                personal = true,
+            )
+        val legacy =
+            Library(app).use { db ->
+                db.prepare()
+                db.rememberVoices(key, listOf(older))
+                val entries = db.backup(ArchiveSpec(keys = false)).entries().toMutableMap()
+                val manifest = JSONObject(entries.getValue("manifest.json").decodeToString())
+                entries["manifest.json"] = manifest.put("schema", 19).toString().encodeToByteArray()
+                val rows = entries.getValue("tables.bin")
+                val begin = rows.toString(Charsets.ISO_8859_1).indexOf("\u0000\u000cvoice_labels")
+                require(begin > 0)
+                entries["tables.bin"] = rows.copyOfRange(0, begin)
+                db.writableDatabase.apply {
+                    execSQL("DROP TABLE voice_labels")
+                    version = 19
+                }
+                entries.pack()
+            }
+        Library(app).use { db ->
+            fun voice() = db.personal(key).single()
+            assertEquals("晴", voice().name)
+            assertTrue(voice().matchesVoice("晴"))
+            db.editPrivateVoice(key, "bound", "晴（成年）")
+            db.editPrivateVoice(key, "bound", hidden = true)
+            db.rememberVoices(key, listOf(older.copy(name = "41883620")), sync = true)
+            assertEquals("晴（成年）", voice().name)
+            assertTrue(voice().hidden)
+            db.rememberVoices("second", listOf(older))
+            assertFalse(db.personal("second").single().hidden)
+            assertNotEquals(voice().name, db.personal("second").single().name)
+            LocalArchive.restore(app, db, legacy.inputStream())
+            assertTrue(voice().hidden)
+            assertEquals("晴（成年）", voice().name)
+            db.spend(0L, MossSpeech.charge(12))
+            val backup = db.backup(ArchiveSpec(keys = false))
+            val tables = backup.entries().getValue("tables.bin").decodeToString()
+            assertFalse(tables.contains("secret-sample"))
+            assertFalse(tables.contains(key))
+            db.editPrivateVoice(key, "bound", "随意", false)
+            db.rememberVoices(key, emptyList(), sync = true)
+            LocalArchive.restore(app, db, backup.inputStream())
+            db.rememberVoices(key, listOf(older), sync = true)
+            assertTrue(voice().hidden)
+            assertEquals("晴（成年）", voice().name)
+            db.editPrivateVoice(key, "bound", hidden = false)
+            assertFalse(voice().hidden)
+            val book = db.books().single().id
+            assertEquals("bound", db.cast(book).single { it.name == "晴" }.voice)
+            assertTrue(db.lines(db.chapters(book).single().id).all(db::hasClip))
+            assertEquals(
+                12L,
+                db.charges().sumOf { it.charge.quantity } -
+                    db.charges(book).sumOf { it.charge.quantity },
+            )
+        }
+    }
+
+    @Test
+    fun schema16UpgradesAndRestoresWithoutReviewTables() {
+        val legacy =
+            Library(app).use { db ->
+                db.prepare()
+                val entries = db.backup(ArchiveSpec(keys = false)).entries().toMutableMap()
+                val manifest = JSONObject(entries.getValue("manifest.json").decodeToString())
+                entries["manifest.json"] = manifest.put("schema", 16).toString().encodeToByteArray()
+                // Reconstruct the version 16 fixture by excluding the new empty table header.
+                val rows = entries.getValue("tables.bin")
+                val raw = rows.toString(Charsets.ISO_8859_1)
+                val begin = raw.indexOf("\u0000\u0009cue_flags")
+                val end = raw.indexOf("\u0000\u0007reading", begin)
+                val series = raw.indexOf("\u0000\u0006series", end)
+                require(begin > 0 && end > begin && series > end)
+                entries["tables.bin"] = rows.copyOfRange(0, begin) + rows.copyOfRange(end, series)
+                db.writableDatabase.apply {
+                    seriesTables.asReversed().forEach { execSQL("DROP TABLE $it") }
+                    execSQL("DROP TABLE cue_flags")
+                    execSQL("DROP TABLE listen_history")
+                    version = 16
+                }
+                entries.pack()
+            }
+        Library(app).use { db ->
+            assertEquals(Library.VERSION, db.writableDatabase.version)
+            val book = db.books().single()
+            val ch = db.chapters(book.id).single()
+            db.flagCue(ch.id, 2, true)
+            assertEquals(setOf(2), db.flaggedLines(ch.id))
+            LocalArchive.restore(app, db, legacy.inputStream())
+            assertTrue(db.flaggedLines(ch.id).isEmpty())
+            assertEquals(book, db.books().single())
+            assertTrue(db.lines(ch.id).all(db::hasClip))
+        }
+    }
+
+    @Test
+    fun listeningFlagsAndPreferencesMoveWithBackupButJumpsStayLocal() {
+        Library(app).use { db ->
+            val chapter = db.prepare()
+            val lines = db.lines(chapter.id)
+            db.flagCue(chapter.id, 1, true)
+            db.rememberJump(Listening(db.books().single(), chapter, lines, starts(lines)))
+            val controls = app.getSharedPreferences("listen", 0)
+            controls.edit().putInt("forwardSeconds", 30).putInt("backSeconds", 5).apply()
+            val shelf = app.getSharedPreferences("shelf-ui", 0)
+            shelf
+                .edit()
+                .putInt("columns", 3)
+                .putInt("covers", 2)
+                .putInt("sort", ShelfOrder.MANUAL.ordinal)
+                .putString("positions", "series-1,1,2")
+                .apply()
+            val backup = db.backup(ArchiveSpec(keys = false))
+            db.flagCue(chapter.id, 1, false)
+            controls.edit().clear().apply()
+            shelf.edit().clear().apply()
+            LocalArchive.restore(app, db, backup.inputStream())
+            assertEquals(1, db.listeningPoints(chapter.book, true).single().line)
+            assertTrue(db.listeningPoints(chapter.book, false).isEmpty())
+            assertEquals(30, controls.jumpSeconds(true))
+            assertEquals(5, controls.jumpSeconds(false))
+            assertEquals(3, shelf.getInt("columns", 0))
+            assertEquals(2, shelf.getInt("covers", 0))
+            assertEquals(ShelfOrder.MANUAL.ordinal, shelf.getInt("sort", -1))
+            assertEquals("series-1,1,2", shelf.getString("positions", ""))
+        }
+    }
+
+    @Test
     fun translationRoundTripKeepsOriginalAndRecordedMode() {
         Library(app).use { db ->
             val book = db.add(Importer.text("序", "A new day."))
@@ -442,6 +602,39 @@ class ArchiveTest {
             assertEquals(2, db.lines(ch.id).size)
             assertTrue(db.lines(ch.id).all { it.clip.isBlank() && it.size == 0L })
             assertEquals(0, db.chapter(ch.id)!!.ready)
+        }
+    }
+
+    @Test
+    fun restoredSeriesVolumeExportsOrderedZipWithTwoWavChapters() {
+        Library(app).use { db ->
+            val first = db.prepare()
+            val volume = db.add(Importer.text("雾港 2", "第一章 潮汐\n海风吹来。\n第二章 灯塔\n远处亮了。"))
+            db.saveSeries(Series(0, "雾港", listOf(first.book, volume)))
+            val chapters = db.chapters(volume)
+            assertEquals(2, chapters.size)
+            for (ch in chapters) {
+                db.append(ch, Page(db.cast(volume), listOf(Cue(1, db.body(ch.id)))), 1)
+                val key = "volume-${ch.no}".digest()
+                val wav = File(db.file(key).parentFile!!, "$key.wav")
+                wav.writeBytes(Pcm(16000, ByteArray(3200 * ch.no), 0).wav())
+                db.clip(ch.id, 1, key, ch.no * 100L, wav.length())
+            }
+            val backup = db.backup(ArchiveSpec(keys = false))
+            LocalArchive.restore(app, db, backup.inputStream())
+            val restored = db.chapters(db.volumeEdge(first.book, 1)!!.book)
+            val output = ByteArrayOutputStream()
+            ArchiveAudio.export(app, db, restored, 0, output)
+            val entries = output.toByteArray().entries()
+            assertEquals(chapters.map(ArchiveAudio::filename), entries.keys.toList())
+            entries.values.forEachIndexed { index, bytes ->
+                assertEquals("RIFF", bytes.copyOfRange(0, 4).decodeToString())
+                assertEquals("WAVE", bytes.copyOfRange(8, 12).decodeToString())
+                val wave = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+                assertEquals(48000, wave.getInt(24))
+                assertEquals(9600 * (index + 1), wave.getInt(40))
+                assertEquals(44 + wave.getInt(40), bytes.size)
+            }
         }
     }
 

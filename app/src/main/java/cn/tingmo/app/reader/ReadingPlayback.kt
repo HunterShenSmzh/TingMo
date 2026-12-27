@@ -30,6 +30,19 @@ internal fun rememberReadingPlayback(
     lines: List<Cue>,
 ): ReadingPlayback {
     val listening = vm.app.listening.collectAsStateWithLifecycle()
+    val live = listening.value
+    LaunchedEffect(live?.book?.id, session.follow) {
+        if (
+            live != null &&
+                session.follow &&
+                session.deckShown &&
+                live.sampleEnd == 0 &&
+                vm.data.series?.neighbor(book.id, 1) == live.book.id &&
+                chapter.no == book.count
+        ) {
+            vm.readAlong()
+        }
+    }
     val thisBook = listening.value?.takeIf { it.book.id == book.id }
     val starts =
         remember(raw, lines) { if (raw == null) intArrayOf() else cuePositions(raw, lines) }

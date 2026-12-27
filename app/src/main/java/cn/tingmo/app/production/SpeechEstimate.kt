@@ -31,6 +31,7 @@ internal data class SpeechEstimate(
     val unpriced: Boolean,
     val provisional: Boolean,
     val translating: Boolean,
+    val voices: ReviewedVoices? = null,
 ) {
     fun cost(cfg: Options) =
         when {
@@ -43,7 +44,8 @@ internal data class SpeechEstimate(
         append("预计合成 $missing 句 · $characters 字符")
         if (reused > 0) append(" · 复用 $reused 句")
         if (silent > 0) append(" · 静音 $silent 句")
-        if (provisional) append("\n未定台本、译文或音色按现有文本估算，实际用量可能变化。")
+        if (provisional)
+            append(if (voices != null) "\n音色确定后，实际用量可能变化。" else "\n未定台本、译文或音色按现有文本估算，实际用量可能变化。")
     }
 }
 
@@ -54,8 +56,10 @@ internal suspend fun Library.estimateSpeech(
     only: Int = 0,
     fromCue: Int = 0,
     revision: CueRevision? = null,
+    throughCue: Int = 0,
 ): SpeechEstimate {
     val book = chapters.first().book
+    val effective = forVolume(book, cfg)
     require(chapters.all { it.book == book })
     val rules = filters(book)
     val actors = cast(book).associateBy { it.name }
@@ -80,6 +84,15 @@ internal suspend fun Library.estimateSpeech(
         val saved = lines(ch.id)
         val units = scriptUnits(ch, saved)
         require(
+            throughCue == 0 ||
+                (chapters.size == 1 &&
+                    only == 0 &&
+                    fromCue > 0 &&
+                    throughCue in fromCue..units.size)
+        ) {
+            "试听范围已变化，请重新选择"
+        }
+        require(
             units.isNotEmpty() &&
                 saved.size <= units.size &&
                 saved.indices.all { saved[it].text == units[it].text }
@@ -89,6 +102,7 @@ internal suspend fun Library.estimateSpeech(
         val unknown = mutableSetOf<Int>()
         val reads = mutableListOf<Cue>()
         for (unit in units) {
+            if (throughCue > 0 && unit.id > throughCue) break
             if (only > 0 && unit.id != only || unit.id < fromCue) continue
             val old = saved.getOrNull(unit.id - 1)
             val row =
@@ -133,10 +147,10 @@ internal suspend fun Library.estimateSpeech(
             }
             if (unknown.isNotEmpty()) provisional = true
             if (todo.all { it.id in unknown } && (saved.isEmpty() || cfg.usesHub)) {
-                for (line in todo) add(1, cfg.provider.input(line, cfg).characters())
+                for (line in todo) add(1, effective.provider.input(line, effective).characters())
                 continue
             }
-            for (take in Takes.plan(todo, voices, cfg)) {
+            for (take in Takes.plan(todo, voices, effective)) {
                 currentCoroutineContext().ensureActive()
                 if (only == 0 && take.cues.none { it.id in unknown } && cache.hit(take)) {
                     reused += take.cues.size

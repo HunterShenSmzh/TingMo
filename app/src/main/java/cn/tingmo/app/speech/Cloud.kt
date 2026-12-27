@@ -132,6 +132,36 @@ class Cloud(
         error("请求失败")
     }
 
+    // A signed asset URL authenticates itself. Never forward API credentials to the CDN.
+    internal suspend fun sampleAudio(link: String): ByteArray {
+        val url = link.toHttpUrl()
+        require(url.isHttps && url.username.isEmpty() && url.password.isEmpty())
+        val call = http.newCall(Request.Builder().url(url).build())
+        return suspendCancellableCoroutine { cont ->
+            cont.invokeOnCancellation { call.cancel() }
+            call.enqueue(
+                object : Callback {
+                    override fun onFailure(call: Call, e: IOException) {
+                        cont.resumeWithException(IOException("无法读取试听样音"))
+                    }
+
+                    override fun onResponse(call: Call, response: Response) {
+                        try {
+                            val audio = response.use { r ->
+                                check(r.isSuccessful)
+                                checkNotNull(r.body).byteStream().readLimited(12 * 1024 * 1024)
+                            }
+                            check(audio.isNotEmpty())
+                            cont.resume(audio)
+                        } catch (_: Exception) {
+                            cont.resumeWithException(IOException("样音不可用"))
+                        }
+                    }
+                }
+            )
+        }
+    }
+
     suspend fun balance(key: String): String {
         val result = JSONObject(String(fetch("$ds/user/balance", key)))
         val currency = result.optJSONArray("balance_infos")?.optJSONObject(0)
@@ -140,7 +170,7 @@ class Cloud(
         else "DeepSeek 余额 ${currency.optString("total_balance")} ${currency.optString("currency")}"
     }
 
-    suspend fun voices(key: String, personal: Boolean = false): List<Voice> {
+    suspend fun voices(key: String, personal: Boolean = false, keyword: String = ""): List<Voice> {
         val results = linkedMapOf<String, Voice>()
         val seen = mutableSetOf<String>()
         var after = ""
@@ -152,12 +182,15 @@ class Cloud(
                     .newBuilder()
                     .apply { if (!personal) addQueryParameter("language", "zh-CN") }
                     .addQueryParameter("limit", "150")
+            if (keyword.isNotBlank()) url.addQueryParameter("keyword", keyword)
             if (after.isNotEmpty()) url.addQueryParameter("after", after)
             val page = JSONObject(String(fetch(url.build().toString(), key)))
             val entries = page.getJSONArray("data")
             for (i in 0 until entries.length()) {
                 val entry = entries.getJSONObject(i)
-                val id = entry.optString("id").ifBlank { entry.optString("voice_id") }
+                val id =
+                    entry.optString("id").takeUnless { it.isBlank() || it == "null" }
+                        ?: entry.optString("voice_id").takeUnless { it == "null" }.orEmpty()
                 if (id.isBlank()) continue
                 fun field(k: String) =
                     entry.optString(k).takeUnless { it.isBlank() || it == "null" }
@@ -173,17 +206,15 @@ class Cloud(
                         tags += t.optString("label_zh")
                     }
                 }
-                val sample =
-                    field("preview_audio_url")
-                        .ifBlank {
-                            entry
-                                .optJSONObject("display_assets")
-                                ?.optString("preview_audio_url")
-                                .orEmpty()
-                                .ifBlank { field("audio_sample_url") }
+                val assets = entry.optJSONObject("display_assets")
+                val samples =
+                    listOf("preview_audio_url", "audio_sample_url")
+                        .flatMap { field ->
+                            listOf(entry.optString(field), assets?.optString(field).orEmpty())
                         }
-                        .takeIf { it.startsWith("https://") }
-                        .orEmpty()
+                        .map { it.trim() }
+                        .filter { it.startsWith("https://") }
+                        .distinct()
                 results[id] =
                     Voice(
                         id,
@@ -192,11 +223,12 @@ class Cloud(
                         field("age_range"),
                         tags.filter { it.isNotBlank() }.joinToString(" "),
                         field("accent"),
-                        sample,
+                        samples.firstOrNull().orEmpty(),
                         personal,
                         field("status")
                             .ifBlank { if (personal) "UNKNOWN" else "ACTIVE" }
                             .uppercase(),
+                        alternateSamples = samples.drop(1),
                     )
             }
             if (!page.optBoolean("has_more")) break
@@ -233,8 +265,7 @@ class Cloud(
         require(if (save) id != null else link.isNotEmpty()) { "未返回试听或音色，请先同步私有音色后再试" }
         return DesignResult(
             link,
-            if (save && id != null)
-                Voice(id, description.trim().take(24), sample = link, personal = true)
+            if (save && id != null) Voice(id, privateName(id, ""), sample = link, personal = true)
             else null,
         )
     }
@@ -264,7 +295,7 @@ class Cloud(
             )
         val id = obj.getString("id")
         require(id.isNotBlank() && id != "null") { "请先同步私有音色，检查是否已注册" }
-        return Voice(id, obj.optString("name").ifBlank { name.ifBlank { id } }, personal = true)
+        return Voice(id, privateName(id, name.ifBlank { obj.optString("name") }), personal = true)
     }
 
     suspend fun stream(

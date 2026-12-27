@@ -24,6 +24,9 @@ import kotlinx.coroutines.*
 fun CastScreen(vm: Reader) {
     val data = vm.data
     val book = data.book!!
+    var shared by remember { mutableStateOf(false) }
+    val series = data.series
+    if (series != null && shared) SeriesProfiles(vm, series, book) { shared = false }
     var edit by remember { mutableStateOf<Actor?>(null) }
     var merge by remember { mutableStateOf<Actor?>(null) }
     var name by remember { mutableStateOf("") }
@@ -32,6 +35,11 @@ fun CastScreen(vm: Reader) {
     var filter by rememberSaveable { mutableStateOf("") }
     val voices = data.voices.associateBy { it.id }
     val policy = vm.options.casting
+    fun needsChoice(a: Actor) =
+        !vm.options.externalVoice &&
+            a.voice.isBlank() &&
+            !a.designPending &&
+            policy.mode(a) == VoiceMode.MANUAL
     val hub = vm.options.externalVoice
     val custom = vm.options.usesCustom
     val scope = vm.options.voiceScope
@@ -129,8 +137,16 @@ fun CastScreen(vm: Reader) {
                     )
                 }
                 Hint(if (hub) "${vm.options.engineName} · 音色按本书跨章节沿用" else policy.summary())
+                if (data.people.none { it.name != NARRATOR }) Hint("分析章节后会列出更多角色，也可以点右上角添加角色。")
+                val missing = data.people.count(::needsChoice)
+                if (missing > 0)
+                    Hint("还有 $missing 位角色未手选，已排在前面。按校对稿配音时会自动匹配公用音色。", tint = colors.primary)
+                if (series != null)
+                    OutlinedButton({ shared = true }, Modifier.fillMaxWidth()) {
+                        Text("系列角色档案")
+                    }
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    ShortAction("自动选声", Icons.Rounded.AutoAwesome, Modifier.weight(1f)) {
+                    ShortAction("选声设置", Icons.Rounded.Tune, Modifier.weight(1f)) {
                         vm.go(Screen.Settings)
                     }
                     if (!hub)
@@ -163,7 +179,10 @@ fun CastScreen(vm: Reader) {
                     )
             }
         }
-        items(people.sortedBy { it.rank }, key = { it.name }) { a ->
+        items(
+            people.sortedWith(compareByDescending<Actor>(::needsChoice).thenBy { it.rank }),
+            key = { it.name },
+        ) { a ->
             Panel {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(
