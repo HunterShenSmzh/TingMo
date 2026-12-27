@@ -113,6 +113,8 @@ class BookToolsUiTest {
                 moveBy((end - start) / 2f, 24)
                 moveBy((end - start) / 2f, 24)
             }
+            // The hover timer starts when the drag overlay enters composition.
+            ui.onNodeWithTag("shelf-lift").assertIsDisplayed()
             if (creating) ui.mainClock.advanceTimeBy(650)
             ui.waitForIdle()
             capture(shot)
@@ -495,7 +497,11 @@ class BookToolsUiTest {
             capture("series-detail$suffix")
             ui.onNodeWithText("系列角色档案").performScrollTo().performClick()
             waitFor("许舟")
-            ui.onNodeWithText("许舟").performScrollTo().performClick()
+            // Large type can put the separate voice button over the center of the row.
+            ui.onNodeWithText("许舟", useUnmergedTree = true)
+                .performScrollTo()
+                .assertIsDisplayed()
+                .performTouchInput { click() }
             waitFor("保存档案")
             capture("series-profile$suffix")
             ui.onNodeWithText("保存档案").assertIsDisplayed()
@@ -954,7 +960,7 @@ class BookToolsUiTest {
             capture("15")
             ui.onNodeWithText("生成离线音频").performClick()
             waitFor("生成 4 章音频")
-            ui.onNodeWithText("拆分、翻译另计", substring = true).assertIsDisplayed()
+            ui.onNodeWithText("拆分、翻译，费用另计", substring = true).assertIsDisplayed()
             capture("16")
             ui.onNodeWithText("取消").performClick()
             Assert.assertNull(vm.db.pending())

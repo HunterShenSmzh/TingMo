@@ -112,11 +112,22 @@ class FirstTest {
                 json.replace("2,", "9,"),
                 json.replace("3,5", "12,5"),
                 json.replace("]]}", "],[2,\"旁白\",0,0,0]]}"),
-                json.replace("[2,\"小夏\"", "[2,\"某人\""),
             )
         bad.forEach {
             assertThrows(MarkError::class.java) { Script.decode(it, units, emptyList(), Options()) }
         }
+    }
+
+    @Test
+    fun anonymousSpeakerKeepsTheQuoteAndRequiresReview() {
+        val anonymous = json.replace("[2,\"小夏\"", "[2,\"某人\"")
+        val page = Script.decode(anonymous, units, emptyList(), Options())
+        assertEquals(text, page.lines.joinToString("") { it.text })
+        val quote = page.lines[1]
+        assertTrue(quote.role.startsWith("未具名·待确认·"))
+        assertEquals(quote.role, quote.hints.checkSpeaker)
+        assertEquals("", page.cast.single { it.name == quote.role }.voice)
+        assertEquals(listOf("旁白", quote.role, "旁白"), page.lines.map { it.role })
     }
 
     @Test
