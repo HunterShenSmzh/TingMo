@@ -37,6 +37,13 @@ internal fun BookManagement(
 ) {
     Modal("管理书籍", { close() }) {
         Heading(b.name)
+        var panel by remember { mutableIntStateOf(0) }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton({ panel = 1 }, Modifier.weight(1f)) { Text("连续收听") }
+            OutlinedButton({ panel = 2 }, Modifier.weight(1f)) { Text("缓存管理") }
+        }
+        if (panel == 1) ContinuousDialog(vm, b.id) { panel = 0 }
+        if (panel == 2) CacheManager(vm, b) { panel = 0 }
         Hint("${b.format} · ${b.chars} 字 · ${b.count} 章")
         if (!description.isNullOrBlank()) Text(description.orEmpty())
         OutlinedButton(

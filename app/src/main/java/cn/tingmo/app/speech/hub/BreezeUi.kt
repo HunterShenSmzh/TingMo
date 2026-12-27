@@ -543,6 +543,7 @@ internal fun HubActorDialog(
     vm: Reader,
     actor: Actor,
     pick: ((String) -> Unit)? = null,
+    data: PageData = vm.data,
     close: () -> Unit,
 ) {
     val cfg = vm.options
@@ -557,7 +558,7 @@ internal fun HubActorDialog(
     var ref by remember { mutableStateOf(first.ref) }
     var seed by remember { mutableStateOf(first.seed.toString()) }
     val other =
-        vm.data.people.filter { it.name != actor.name }.flatMap { it.aliases + it.name }.toSet()
+        data.people.filter { it.name != actor.name }.flatMap { it.aliases + it.name }.toSet()
     val alias = aliases.split('，', ',', '、').map { it.trim() }.filter { it.isNotEmpty() }.distinct()
     val valid =
         (pick != null ||
@@ -573,7 +574,7 @@ internal fun HubActorDialog(
         .getOrNull()
     fun save(value: String) {
         if (pick != null) return pick(value)
-        val book = vm.data.book!!.id
+        val book = data.book!!.id
         val next =
             actor
                 .copy(name = name.trim(), aliases = alias, priority = rank)

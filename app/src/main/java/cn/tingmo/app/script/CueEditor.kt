@@ -58,7 +58,9 @@ private fun PickCueValue(label: String, value: String, choices: List<String>, se
 }
 
 @Composable
-internal fun CueEditor(vm: Reader, c: Chapter, l: Cue, close: () -> Unit) {
+internal fun CueEditor(
+    vm: Reader, c: Chapter, l: Cue, people: List<Actor> = vm.data.people, close: () -> Unit,
+) {
     val pronunciation by
         produceState(vm.options, c.book, vm.options, vm.textRevision) {
             value = vm.io { vm.db.forVolume(c.book, vm.options) }
@@ -79,7 +81,7 @@ internal fun CueEditor(vm: Reader, c: Chapter, l: Cue, close: () -> Unit) {
             Column(Modifier.padding(horizontal = 18.dp, vertical = 10.dp)) {
                 var line by remember { mutableStateOf(l) }
                 var redo by remember { mutableStateOf(false) }
-                val roles = vm.data.people.map { it.name }
+                val roles = people.map { it.name }
                 var annotation by
                     remember(l) {
                         mutableStateOf(
@@ -328,7 +330,7 @@ internal fun CueEditor(vm: Reader, c: Chapter, l: Cue, close: () -> Unit) {
 }
 
 @Composable
-private fun RecordingVersions(vm: Reader, chapter: Chapter, current: Cue, close: () -> Unit) {
+internal fun RecordingVersions(vm: Reader, chapter: Chapter, current: Cue, close: () -> Unit) {
     val previous by
         produceState<Cue?>(null, chapter.id, current) {
             value = vm.io { vm.db.previousRecording(chapter.id, current.id) }

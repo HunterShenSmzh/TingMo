@@ -26,9 +26,18 @@ internal fun EngineChapter(vm: Reader, ch: Chapter, primary: Boolean = ch.ready 
 @Composable
 internal fun chapterNarration(vm: Reader, ch: Chapter): () -> Unit {
     var text by remember(ch.id) { mutableStateOf<Filtered?>(null) }
-    text?.let { EngineDialog(vm, it, ch.id, ch.title) { text = null } }
+    var continuous by remember(ch.id) { mutableStateOf(false) }
+    if (continuous) ContinuousDialog(vm, ch.book, { text = null; vm.autoListen(ch) }) {
+        continuous = false
+    } else text?.let {
+        EngineDialog(vm, it, ch.id, ch.title, continuous = { continuous = true }) { text = null }
+    }
     return {
         vm.run("读取正文") {
+            if (vm.io { vm.app.plans.read(ch.book).enabled }) {
+                vm.autoListen(ch)
+                return@run
+            }
             val words = vm.io {
                 vm.db
                     .filters(ch.book)

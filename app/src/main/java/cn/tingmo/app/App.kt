@@ -9,6 +9,8 @@ class TingMo : Application() {
     val vault by lazy { Vault(this) }
     val api by lazy { Cloud() }
     val listening = MutableStateFlow<Listening?>(null)
+    internal val plans by lazy { ListeningPlans(this, db) }
+    internal val buffering = MutableStateFlow("")
     var deck: ListenService? = null
     val notice = MutableStateFlow("")
     val active = MutableStateFlow<Progress?>(null)

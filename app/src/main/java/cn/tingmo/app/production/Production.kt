@@ -7,13 +7,17 @@ import android.database.sqlite.SQLiteDatabase
 internal const val REVIEWED_AUDIO = 3
 
 // Each queue owns one allowance. Outstanding reservations count even when requests run in parallel.
-class Allowance(val cap: Double) {
+class Allowance(
+    val cap: Double,
+    initial: Double = 0.0,
+    private val persist: (Double) -> Unit = {},
+) {
     @Volatile
-    var total = 0.0
+    var total = initial
         private set
 
     init {
-        require(cap.isFinite() && cap >= 0)
+        require(cap.isFinite() && cap >= 0 && initial.isFinite() && initial >= 0)
     }
 
     @Synchronized
@@ -23,6 +27,7 @@ class Allowance(val cap: Double) {
             "本次预算 ${cap.yuan()} 不足。已用及预留 ${total.yuan()}，下一次请求需预留 ${cost.yuan()}。已保存进度"
         }
         total += cost
+        persist(total)
         return cost
     }
 
@@ -30,6 +35,7 @@ class Allowance(val cap: Double) {
     fun settle(held: Double, actual: Double) {
         require(held >= 0 && actual.isFinite() && actual >= 0)
         total = (total - held).coerceAtLeast(0.0) + actual
+        persist(total)
     }
 }
 

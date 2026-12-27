@@ -87,7 +87,7 @@ internal fun SelectionTools(vm: Reader, selection: ReadingSelection) {
             }
         }
         TextButton({ rules = true }) { Text("用选文创建净化规则") }
-        if (edit && l != null) CueEditor(vm, c, l, ::close)
+        if (edit && l != null) CueEditor(vm, c, l, close = ::close)
         if (rules)
             RuleEditor(
                 vm,

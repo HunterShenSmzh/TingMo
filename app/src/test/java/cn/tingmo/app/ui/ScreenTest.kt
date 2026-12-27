@@ -22,7 +22,7 @@ class ScreenTest {
             val vm = androidx.lifecycle.ViewModelProvider(ui.activity)[Reader::class.java]
             throw AssertionError(
                 "Waiting for $text, loaded=${vm.data.loaded}, books=${vm.data.books.size}, stored=${vm.db.books().size}, changes=${vm.db.changes.value}, route=${vm.route}\n" +
-                    ui.onRoot().printToString(),
+                    ui.onAllNodes(isRoot()).printToString(),
                 e,
             )
         }
@@ -154,6 +154,8 @@ class ScreenTest {
         ui.onNodeWithText("设计").performClick()
         waitFor("声音描述")
         ui.onNodeWithText("声音描述").performTextInput("平静温柔")
+        ui.onNodeWithText("生成并保存音色", substring = true).assertIsNotEnabled()
+        ui.onNodeWithText("音色名称 · 仅在听墨显示").performTextInput("林晓")
         ui.onNodeWithText("生成并保存音色", substring = true).performScrollTo().performClick()
         waitFor("生成并保存到 MOSS")
         ui.onNodeWithText("取消").performClick()
@@ -246,7 +248,7 @@ class ScreenTest {
         ui.onNodeWithText("2  后记").performClick()
         ui.onNodeWithText("选好 1 章").performClick()
         ui.onNodeWithText("直接配音").performClick()
-        ui.onNodeWithText("共 1 章", substring = true).assertExists()
+        ui.onNodeWithText("自动补齐台本并配音，共 1 章。已有录音会保留。").assertExists()
         ui.onNodeWithText("生成离线音频").performClick()
         waitFor("生成离线音频 · 1 章")
         ui.onNodeWithText("取消").performClick()

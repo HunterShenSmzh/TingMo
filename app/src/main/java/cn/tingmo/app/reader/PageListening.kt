@@ -154,6 +154,8 @@ internal fun Reader.listenHere(ch: Chapter, make: Boolean, fromBook: Book? = nul
             return@run
         }
         when {
+            !plan.cachedStart && io { app.plans.read(ch.book).enabled } ->
+                autoListen(ch, plan.first)
             !make && !plan.cachedStart && fromBook != null ->
                 go(Screen.Workshop, fromBook.id, ch.id)
             !make && !plan.cachedStart -> say("本页还没有配音，请选择从本页边配边听")

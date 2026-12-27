@@ -16,6 +16,7 @@ data class Progress(
     val queueMode: Int = 0,
     val onlyCue: Int = 0,
     val sampleEnd: Int = 0,
+    val automatic: Boolean = false,
 ) {
     val label
         get() = if (total == 0) step else "$step · $done/$total"
@@ -129,6 +130,7 @@ class Studio(
         fromCue: Int = 0,
         revision: CueRevision? = null,
         throughCue: Int = 0,
+        automatic: Boolean = false,
         report: (Progress) -> Unit,
     ) {
         if (ch.queue != 1) cfg.checkLanguage(ch.listeningLanguage)
@@ -224,7 +226,11 @@ class Studio(
                 }
                 cfg.usesCustom -> customCast(db, api, ch, forCast, cfg) { reportStep(it, ch.ready) }
                 cfg.usesHub -> hubCast(db, api, ch, forCast, cfg) { reportStep(it, ch.ready) }
-                else -> casting.resolve(ch, forCast, cfg) { reportStep(it, ch.ready) }
+                else -> casting.resolve(
+                    if (automatic) ch.copy(queue = REVIEWED_AUDIO) else ch,
+                    forCast,
+                    cfg,
+                ) { reportStep(it, ch.ready) }
             }
         var completed = 0
         // The first page can start playing before the rest of the translated chapter arrives.

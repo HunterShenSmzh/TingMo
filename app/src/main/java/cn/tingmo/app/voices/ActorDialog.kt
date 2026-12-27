@@ -49,8 +49,7 @@ internal fun VoiceOption(v: Voice, choice: String, preview: VoicePreview, select
 }
 
 @Composable
-fun ActorDialog(vm: Reader, actor: Actor, close: () -> Unit) {
-    val data = vm.data
+fun ActorDialog(vm: Reader, actor: Actor, data: PageData = vm.data, close: () -> Unit) {
     val id = data.book!!.id
     var name by remember { mutableStateOf(actor.name) }
     var alias by remember { mutableStateOf(actor.aliases.joinToString("，")) }

@@ -94,35 +94,3 @@ internal fun JumpButton(forward: Boolean, seconds: Int, click: () -> Unit) {
         }
     }
 }
-
-@Composable
-internal fun NextAudio(vm: Reader, s: Listening) {
-    val revision by vm.db.changes.collectAsStateWithLifecycle()
-    val info by
-        produceState("", s.ch.id, revision) {
-            value = vm.io {
-                val chapters = vm.db.chapters(s.book.id)
-                val queue = vm.db.playlist(s.book.id)
-                val current = queue.indexOf(s.ch.id)
-                if (current >= 0) {
-                    val ready = chapters.filter { it.done }.map { it.id }.toSet()
-                    val count = queue.drop(current + 1).count { it in ready }
-                    return@io if (count == 0) "队列末章" else "队列后续 $count 章"
-                }
-                val following = chapters.dropWhile { it.no <= s.ch.no }
-                val ready = following.takeWhile { it.done }.size
-                when {
-                    following.isEmpty() ->
-                        when (vm.db.volumeEdge(s.book.id, 1)?.done) {
-                            true -> "下一卷首章已缓存"
-                            false -> "下一卷首章未缓存"
-                            null -> "最后一章"
-                        }
-                    ready > 0 -> "后续已缓存 $ready 章"
-                    following.first().makingAudio -> "下章制作中"
-                    else -> "下章未缓存"
-                }
-            }
-        }
-    Hint(info, limit = 1)
-}

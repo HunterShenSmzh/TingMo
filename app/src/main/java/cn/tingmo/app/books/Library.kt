@@ -1109,7 +1109,29 @@ class Library(private val context: Context) :
 
     fun clear(book: Long, remove: Boolean = false) = clearShelfBooks(setOf(book), remove)
 
-    fun clearChapterAudio(ch: Long) = write {
+    internal fun cacheBytes(bookIds: List<Long>, range: IntRange, history: Boolean = false): Long {
+        require(bookIds.isNotEmpty() && !range.isEmpty())
+        val where = " WHERE book IN (${bookIds.joinToString(",")}) AND chapters.num BETWEEN ? AND ?"
+        fun clips(table: String) =
+            "SELECT DISTINCT clip,size FROM $table JOIN chapters ON ch=chapters.id$where AND clip!=''"
+        val sql = if (history) clips("cue_history") else clips("lines") + " UNION " + clips("cue_history")
+        val args = if (history) arrayOf(range.first, range.last)
+            else arrayOf(range.first, range.last, range.first, range.last)
+        return query("SELECT sum(size) FROM ($sql)", *args) { getLong(0) }.single()
+    }
+
+    internal fun clearAudioRange(book: Long, range: IntRange, history: Boolean) = write {
+        val selected = chapters(book).filter { it.no in range }
+        require(range.first > 0 && selected.isNotEmpty() && selected.last().no == range.last)
+        check(selected.all { it.queue == 0 }) { "所选章节正在制作，请先暂停" }
+        for (chapter in selected) {
+            if (history) clearHistory(chapter.id) else clearRecordings(chapter.id)
+        }
+    }
+
+    fun clearChapterAudio(ch: Long) = write { clearRecordings(ch) }
+
+    private fun SQLiteDatabase.clearRecordings(ch: Long) {
         clearHistory(ch)
         execSQL(
             "UPDATE lines SET clip='',size=0,duration=0,prior_voice='' WHERE ch=?",

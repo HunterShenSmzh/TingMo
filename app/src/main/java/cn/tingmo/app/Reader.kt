@@ -459,23 +459,8 @@ class Reader(application: Application) : AndroidViewModel(application) {
             return
         }
         planned =
-            when {
-                mode == 1 -> production.copy(voice = "", ahead = 0)
-                options.usesCustom && production.solo ->
-                    production.copy(
-                        voice =
-                            "custom-" +
-                                (options.voiceScope + options.custom.solo().encode()).digest()
-                    )
-                options.usesHub && production.solo ->
-                    production.copy(
-                        voice =
-                            (if (options.hub.modelId == BREEZE_MODEL) "breeze-"
-                            else "hub-${options.hub.modelId}-") +
-                                options.hub.solo().encode().digest()
-                    )
-                else -> production
-            }
+            if (mode == 1) production.copy(voice = "", ahead = 0)
+            else production.forPlayback(options)
         val selected =
             if (mode == 2 && expand && only == 0) planned.expand(chapters, data.chapters)
             else chapters
@@ -655,6 +640,10 @@ class Reader(application: Application) : AndroidViewModel(application) {
     }
 
     fun pause() {
+        if (app.active.value?.automatic == true) {
+            app.deck?.holdBuffer()
+            return
+        }
         app.startService(Intent(app, GenerateService::class.java).setAction("pause"))
     }
 

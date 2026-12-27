@@ -63,6 +63,7 @@ internal fun EngineDialog(
     chapter: Long,
     title: String,
     onStart: () -> Unit = {},
+    continuous: (() -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
     val store = remember { EngineStore(vm.app) }
@@ -86,6 +87,10 @@ internal fun EngineDialog(
         return
     }
     Modal(title, onDismiss) {
+        if (continuous != null) {
+            OutlinedButton(continuous, Modifier.fillMaxWidth()) { Text("连续收听与自动合成") }
+            HorizontalDivider()
+        }
         EngineMini(vm)
         val active = vm.speech.status?.finished == false
         Heading(if (cfg.http) "自定义 HTTP 语音" else "系统文字转语音")

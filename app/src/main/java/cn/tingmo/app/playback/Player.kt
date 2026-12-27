@@ -92,6 +92,8 @@ private fun AudioCatalog(vm: Reader, state: Listening, close: () -> Unit) {
 @Composable
 internal fun ColumnScope.Player(vm: Reader, s: Listening?) {
     val deck = vm.app.deck
+    var repair by remember { mutableStateOf<RepairPoint?>(null) }
+    repair?.let { point -> PlayerRepair(vm, point) { repair = null } }
     var popup by remember { mutableIntStateOf(0) }
     val largeFont = LocalDensity.current.fontScale > 1.3f
     val short =
@@ -109,7 +111,8 @@ internal fun ColumnScope.Player(vm: Reader, s: Listening?) {
     if (s == null) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             val active by vm.app.active.collectAsState()
-            if (active != null && vm.follow)
+            if (repair != null) Text("正在处理这句录音")
+            else if (active != null && (vm.follow || active?.automatic == true))
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = gap,
@@ -120,7 +123,7 @@ internal fun ColumnScope.Player(vm: Reader, s: Listening?) {
                         vm.app.deck?.close()
                         vm.back()
                     }) {
-                        Text("取消自动播放，继续制作")
+                        Text(if (active?.automatic == true) "停止自动合成" else "取消自动播放，继续制作")
                     }
                 }
             else TextButton(vm::back) { Text("暂无播放内容，返回书架") }
@@ -140,9 +143,14 @@ internal fun ColumnScope.Player(vm: Reader, s: Listening?) {
     val prefs = vm.app.getSharedPreferences("listen", 0)
     var back by remember { mutableIntStateOf(prefs.jumpSeconds(false)) }
     var forward by remember { mutableIntStateOf(prefs.jumpSeconds(true)) }
+    var byChapter by remember { mutableStateOf(prefs.chapterButtons()) }
+    if (popup == 6) ContinuousDialog(vm, s.book.id) { popup = 0 }
     if (popup == 1)
-        PlaybackSettings(vm, s, deck, back, forward, { back = it }, { forward = it }) { popup = 0 }
-    if (popup == 2) SleepTimer(deck) { popup = 0 }
+        PlaybackSettings(vm, s, deck, back, forward, { back = it }, { forward = it },
+            byChapter, { byChapter = it; prefs.edit().putBoolean("chapterButtons", it).apply() },
+            { popup = 6 },
+        ) { popup = 0 }
+    if (popup == 2) SleepTimer(deck, prefs) { popup = 0 }
     var seek by remember(s.ch.id) { mutableStateOf<Float?>(null) }
     val time = seek?.toLong() ?: s.time
     val controls: @Composable () -> Unit = {
@@ -176,9 +184,9 @@ internal fun ColumnScope.Player(vm: Reader, s: Listening?) {
                     horizontalArrangement = Arrangement.SpaceEvenly,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Act(Icons.Rounded.SkipPrevious, "上一句", s.index > 0) {
+                    StepControl(-1, byChapter, s.index > 0, s.sampleEnd == 0) { chapters ->
                         following = true
-                        deck?.step(-1)
+                        deck?.step(-1, chapters)
                     }
                     JumpButton(false, back) {
                         following = true
@@ -196,9 +204,9 @@ internal fun ColumnScope.Player(vm: Reader, s: Listening?) {
                         following = true
                         deck?.jump(true)
                     }
-                    Act(Icons.Rounded.SkipNext, "下一句", s.index < s.lines.lastIndex) {
+                    StepControl(1, byChapter, s.index < s.lines.lastIndex, s.sampleEnd == 0) { chapters ->
                         following = true
-                        deck?.step(1)
+                        deck?.step(1, chapters)
                     }
                 }
                 FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
@@ -228,6 +236,7 @@ internal fun ColumnScope.Player(vm: Reader, s: Listening?) {
                             when (s.sleep) {
                                 0L -> "定时"
                                 -1L -> "本章结束"
+                                -2L, -3L, -5L -> "${-s.sleep} 章后"
                                 else -> s.sleep.clock()
                             }
                         Text(sleepLabel)
@@ -242,9 +251,9 @@ internal fun ColumnScope.Player(vm: Reader, s: Listening?) {
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(Modifier.weight(1f)) {
-                Hint(s.book.name, limit = 1)
+                ListeningTitle(s.book)
                 Heading(s.ch.title, size = 16, limit = 1)
-                if (s.sampleEnd > 0) Hint("配音样片", tint = colors.primary) else NextAudio(vm, s)
+                if (s.sampleEnd > 0) Hint("配音样片", tint = colors.primary) else NextAudio(vm, s) { popup = 6 }
             }
             TextButton(vm::readAlong) { Text("读原文") }
         }
@@ -258,7 +267,7 @@ internal fun ColumnScope.Player(vm: Reader, s: Listening?) {
                 Modifier.weight(1f).padding(start = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(3.dp),
             ) {
-                Hint(s.book.name, limit = 1)
+                ListeningTitle(s.book)
                 Heading(s.ch.title, size = 21)
                 val status =
                     when {
@@ -269,7 +278,7 @@ internal fun ColumnScope.Player(vm: Reader, s: Listening?) {
                         else -> "试听已合成片段"
                     }
                 Hint(status, tint = colors.primary)
-                if (s.sampleEnd == 0) NextAudio(vm, s)
+                if (s.sampleEnd == 0) NextAudio(vm, s) { popup = 6 }
             }
             TextButton(vm::readAlong, contentPadding = PaddingValues(horizontal = 6.dp)) {
                 Icon(Icons.Rounded.AutoStories, null, Modifier.size(17.dp))
@@ -279,8 +288,20 @@ internal fun ColumnScope.Player(vm: Reader, s: Listening?) {
         }
     }
 
-    PlayerTranscript(s, deck, following, seek == null) { following = it }
+    PlayerTranscript(s, deck, following, seek == null, { following = it }) { line ->
+        deck?.pause()
+        repair = RepairPoint(s.book, s.ch, line)
+    }
     controls()
+}
+
+@Composable
+private fun ListeningTitle(book: Book) {
+    val volume = remember(book.name) { volumeTitle(book.name) }
+    Row {
+        Hint(volume?.series ?: book.name, Modifier.weight(1f, fill = false), limit = 1)
+        if (volume != null) Hint(" · 第 ${volume.number} 卷", limit = 1)
+    }
 }
 
 @Composable
@@ -290,6 +311,7 @@ private fun ColumnScope.PlayerTranscript(
     following: Boolean,
     canFollow: Boolean,
     setFollowing: (Boolean) -> Unit,
+    edit: (Cue) -> Unit,
 ) {
     Box(Modifier.weight(1f)) {
         val list = rememberLazyListState()
@@ -318,7 +340,13 @@ private fun ColumnScope.PlayerTranscript(
                     deck?.seek(s.starts[index])
                 }
                 Surface(
-                    onClick = { seekTo(block.first) },
+                    modifier = Modifier.combinedClickable(
+                        onClick = { seekTo(block.first) },
+                        onLongClickLabel = "处理这句录音",
+                        onLongClick = if (s.sampleEnd == 0) {
+                            { edit(if (active) s.current else l) }
+                        } else null,
+                    ),
                     color = if (active) colors.surface else Color.Transparent,
                     shape = regular,
                 ) {
@@ -354,7 +382,10 @@ private fun ColumnScope.PlayerTranscript(
                                 if (block.first == block.last) Modifier
                                 else
                                     Modifier.pointerInput(block, deck, s.starts) {
-                                        detectTapGestures { point ->
+                                        detectTapGestures(onLongPress = { point ->
+                                            val offset = measured?.getOffsetForPosition(point) ?: 0
+                                            if (s.sampleEnd == 0) edit(s.lines[block.indexAt(offset)])
+                                        }) { point ->
                                             val offset = measured?.getOffsetForPosition(point) ?: 0
                                             seekTo(block.indexAt(offset))
                                         }
@@ -415,10 +446,19 @@ private fun PlaybackSettings(
     forward: Int,
     setBack: (Int) -> Unit,
     setForward: (Int) -> Unit,
+    byChapter: Boolean,
+    setChapter: (Boolean) -> Unit,
+    continuous: () -> Unit,
     close: () -> Unit,
 ) {
     val speed = listOf(.75f, .9f, 1f, 1.1f, 1.25f, 1.5f, 1.75f, 2f)
     Modal("播放设置", { close() }) {
+        if (s.sampleEnd == 0) {
+            OutlinedButton(continuous, Modifier.fillMaxWidth()) { Text("连续收听与自动合成") }
+            Heading("切换按钮与耳机按键", size = 15)
+            Chips(listOf("按句", "按章"), if (byChapter) 1 else 0) { setChapter(it == 1) }
+            Hint("长按播放器的切换按钮可临时使用另一种方式")
+        }
         ThemeOptions(vm)
         Heading("播放速度", size = 15)
         val count = if (LocalDensity.current.fontScale > 1.2f) 3 else 4
@@ -495,24 +535,55 @@ private fun PlaybackSettings(
 }
 
 @Composable
-private fun SleepTimer(deck: ListenService?, close: () -> Unit) {
-    Modal("定时关闭", { close() }) {
-        listOf(0, -1, 10, 15, 30, 45, 60, 90).forEach { m ->
-            TextButton(
-                {
-                    deck?.sleep(m)
-                    close()
-                },
-                Modifier.fillMaxWidth(),
-            ) {
-                Text(
-                    when (m) {
+private fun SleepTimer(deck: ListenService?, prefs: android.content.SharedPreferences, close: () -> Unit) {
+    Modal("定时关闭", close) {
+        var fade by remember { mutableStateOf(prefs.getBoolean("sleepFade", true)) }
+        var back by remember { mutableIntStateOf(prefs.rewindSeconds()) }
+        ListenSwitch("结束前 10 秒渐弱", fade) {
+            fade = it
+            prefs.edit().putBoolean("sleepFade", it).apply()
+        }
+        Heading("恢复播放时回退", size = 15)
+        val offsets = listOf(0, 5, 10, 15)
+        WrappedChips(listOf("不回退", "5 秒", "10 秒", "15 秒"), offsets.indexOf(back)) {
+            back = offsets[it]
+            prefs.edit().putInt("resumeRewind", back).apply()
+        }
+        HorizontalDivider()
+        Hint("章数包含当前章。到时停止播放和自动合成。")
+        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+            listOf(-1, -2, -3, -5, 10, 15, 30, 45, 60, 90, 0).forEach { m ->
+                TextButton({ deck?.sleep(m); close() }, Modifier.widthIn(min = 104.dp)) {
+                    Text(when (m) {
                         0 -> "关闭计时"
                         -1 -> "播完本章"
+                        -2, -3, -5 -> "播完 ${-m} 章"
                         else -> "$m 分钟后"
-                    }
-                )
+                    })
+                }
             }
         }
+    }
+}
+
+@Composable
+private fun StepControl(
+    delta: Int, byChapter: Boolean, cueAvailable: Boolean, full: Boolean, step: (Boolean) -> Unit,
+) {
+    val chapter = full && byChapter
+    val name = if (delta < 0) "上一" else "下一"
+    val icon = if (delta < 0) Icons.Rounded.SkipPrevious else Icons.Rounded.SkipNext
+    val label = name + if (chapter) "章" else "句"
+    Box(
+        Modifier.size(48.dp).combinedClickable(
+            role = Role.Button,
+            enabled = full || cueAvailable,
+            onLongClickLabel = name + if (chapter) "句" else "章",
+            onLongClick = if (full) ({ step(!chapter) }) else null,
+            onClick = { step(chapter) },
+        ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(icon, label, tint = colors.onSurface.copy(alpha = if (chapter || cueAvailable) 1f else .4f))
     }
 }
