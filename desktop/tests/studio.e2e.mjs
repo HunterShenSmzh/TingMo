@@ -137,6 +137,32 @@ try {
       held.at,
     )
     await page.waitForFunction(() => !document.querySelector('.playing'), null, { timeout: 12000 })
+    const take = () =>
+      page.evaluate(async () => {
+        const book = (await window.tingmo.call('library')).activeBook
+        const id = Number(document.querySelector('.details h3 span').textContent.match(/\d+/)[0])
+        const recording = await window.tingmo.call('speakCue', { book, chapter: 1, id, speech: {} })
+        return { current: recording.current, previous: recording.previous }
+      })
+    const original = await take()
+    await page.fill('.speech', '风停了。')
+    await page.locator('.speech').blur()
+    await click('.retakeCue')
+    await page.waitForFunction(() =>
+      document.querySelector('.toast').textContent.includes('本句重配完成'),
+    )
+    const changed = await take()
+    assert.notEqual(changed.current, original.current)
+    assert.equal(changed.previous, original.current)
+    await click('.restoreCue')
+    await page.waitForFunction(() =>
+      document.querySelector('.toast').textContent.includes('已恢复上一版录音'),
+    )
+    assert.deepEqual(await take(), { current: original.current, previous: changed.current })
+    await page.fill('.speech', '林夏在岸边停下脚步。')
+    await page.locator('.speech').blur()
+    await click('.ok')
+    await page.waitForSelector('.ok[aria-pressed=true]')
     await click('.produce')
     await page.waitForSelector('.audio-page:not([hidden])', { timeout: 60000 })
     await page.waitForSelector('.toast[hidden]', { state: 'attached', timeout: 6000 })

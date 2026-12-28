@@ -7,6 +7,7 @@ const { mkdirSync, promises: fs } = require('node:fs')
 const { spawn } = require('node:child_process')
 const { createInterface } = require('node:readline')
 const { Narrator } = require('./narrator.cjs')
+const { Recordings } = require('./recordings.cjs')
 
 const project = join(__dirname, '..')
 const argument = (prefix) => process.argv.find((s) => s.startsWith(prefix))?.slice(prefix.length)
@@ -34,6 +35,7 @@ protocol.registerSchemesAsPrivileged([
 ])
 
 const narrator = new Narrator(directory)
+const recordings = new Recordings(directory, request, narrator)
 let win,
   service,
   seq = 0,
@@ -136,6 +138,12 @@ async function command(method, p) {
       return narrator.voices()
     case 'speak':
       return narrator.render(p)
+    case 'speakCue':
+      return recordings.run(p, 'play')
+    case 'retakeCue':
+      return recordings.run(p, 'retake')
+    case 'restoreCue':
+      return recordings.run(p, 'restore')
     case 'chooseAudio': {
       const file = await pick(audioFormats)
       if (!file) return null

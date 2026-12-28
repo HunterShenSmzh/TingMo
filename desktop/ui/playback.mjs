@@ -19,6 +19,7 @@ export function player({
   goAudio,
   advance,
   savePrefs,
+  flush,
 }) {
   let job = 0,
     playing = false,
@@ -43,7 +44,9 @@ export function player({
     q('#tm-afterglow').classList.toggle('playing', playing && !paused)
     q('.generation').hidden = !rendering
     for (const el of document.querySelectorAll('.details,.cliplist,.player')) el.inert = rendering
-    for (const el of document.querySelectorAll('.produce,.editCue,.preview,.go,.tryVoice'))
+    for (const el of document.querySelectorAll(
+      '.produce,.editCue,.preview,.retakeCue,.restoreCue,.go,.tryVoice',
+    ))
       el.disabled = rendering
     q('.rate').textContent = prefs.speed + '×'
   }
@@ -64,17 +67,21 @@ export function player({
     if (edges.length) progress()
     controls()
   }
-  async function speak(cue, rate = prefs.sampleRate) {
+  async function speak(cue, rate = prefs.sampleRate, data = book(), action = 'speakCue') {
     const voice = voiceOf(cue.role)
-    if (!voice) throw new Error('没有找到系统语音，请在 Windows 中安装语音包后重启听墨。')
     const [adjust, volume] = expressive[cue.mood] || expressive['自然']
-    const bytes = await window.tingmo.call('speak', {
-      voice,
-      text: cue.speech || cue.text,
-      rate: prefs.rate + adjust,
-      volume,
+    const speech = { voice, text: cue.speech || cue.text, rate: prefs.rate + adjust, volume }
+    if (action === 'speak') {
+      if (!voice) throw new Error('没有找到系统语音，请在 Windows 中安装语音包后重启听墨。')
+      return decode(await window.tingmo.call('speak', speech), Number(rate))
+    }
+    const result = await window.tingmo.call(action, {
+      book: data.book.id,
+      chapter: data.chapter,
+      id: cue.id,
+      speech,
     })
-    return decode(bytes, Number(rate))
+    return decode(result.bytes, Number(rate))
   }
   function progress() {
     const i = index()
@@ -216,7 +223,7 @@ export function player({
         if (id !== job) return
         q('.generation progress').value = i / cues.length
         q('.generation span').textContent = '合成 ' + (i + 1) + ' / ' + cues.length
-        const pcm = await speak(cue, sampleRate)
+        const pcm = await speak(cue, sampleRate, data)
         if (id !== job) return
         record(single ? index() : i, pcm)
         const samples = pcm.channels[0]
@@ -253,6 +260,29 @@ export function player({
   q('.preview').onclick = guard(() => listen(true))
   q('.produce').onclick = guard(() => produce(false))
   q('.editCue').onclick = guard(() => produce(true))
+  async function changeRecording(action) {
+    stop()
+    const generation = job,
+      data = book(),
+      i = index(),
+      cue = data?.cues[i]
+    if (!cue) return
+    rendering = true
+    q('.generation progress').value = 0
+    q('.generation span').textContent = action === 'restoreCue' ? '恢复录音' : '重配本句'
+    controls()
+    try {
+      if (!(await flush()) || generation !== job) return
+      const pcm = await speak(cue, prefs.sampleRate, data, action)
+      if (generation !== job) return
+      record(i, pcm)
+      notify(action === 'restoreCue' ? '已恢复上一版录音' : '本句重配完成')
+    } finally {
+      if (generation === job) stop()
+    }
+  }
+  q('.retakeCue').onclick = guard(() => changeRecording('retakeCue'))
+  q('.restoreCue').onclick = guard(() => changeRecording('restoreCue'))
   q('.cancel').onclick = () => {
     stop()
     notify('已停止，完成的录音保留在本机缓存中。')
@@ -261,11 +291,16 @@ export function player({
     stop()
     const token = job
     await audio.resume()
-    const pcm = await speak({
-      text: '你好，这里是听墨。让我们从这一页开始。',
-      role: '',
-      mood: '自然',
-    })
+    const pcm = await speak(
+      {
+        text: '你好，这里是听墨。让我们从这一页开始。',
+        role: '',
+        mood: '自然',
+      },
+      prefs.sampleRate,
+      null,
+      'speak',
+    )
     if (token === job) playPCM(pcm, stop, false)
   })
   q('.rate').onclick = guard(async () => {

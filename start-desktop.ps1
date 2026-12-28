@@ -51,7 +51,7 @@ try {
     & npm.cmd ls --depth=0
     if ($LASTEXITCODE) { throw 'Check desktop/node_modules against the lock file before launching.' }
     if ($Verify) {
-        foreach ($script in 'check','test','test:ui') {
+        foreach ($script in 'check','test','test:bridge','test:ui') {
             & npm.cmd run $script
             if ($LASTEXITCODE) { throw "$script failed ($LASTEXITCODE)" }
         }

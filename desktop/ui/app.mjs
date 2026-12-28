@@ -150,6 +150,7 @@ const playback = player({
   editor: audioEditor,
   goAudio: () => navigate('audio'),
   savePrefs,
+  flush,
   advance: () => navigate(screen, data.book, data.chapter + 1),
 })
 

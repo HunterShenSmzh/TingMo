@@ -44,6 +44,12 @@ internal class DesktopApi(directory: File) : AutoCloseable {
                 obj("chapter" to saved.chapter, "offset" to saved.offset)
             }
             "updateCue" -> updateCue(bookId(), chapter(), params)
+            "recording" -> library.recording(bookId(), chapter(), params.getInt("id")).json()
+            "setRecording" -> library.setRecording(
+                bookId(), chapter(), params.getInt("id"),
+                if (params.isNull("expected")) null else params.getString("expected"),
+                params.getString("version"),
+            ).json()
             "bookmark" -> {
                 val label = if (params.getBoolean("enabled")) params.text("label", 200) else null
                 library.bookmark(bookId(), chapter(), offset(), label)
@@ -114,6 +120,8 @@ private fun JSONObject.text(key: String, limit: Int): String =
             "文本过长或含有无效字符"
         }
     }
+
+private fun CueRecording.json() = obj("current" to current, "previous" to previous)
 
 private fun Book.json() =
     obj(

@@ -31,6 +31,8 @@ internal data class Passage(val chapter: Chapter, val body: String, val offset: 
 
 internal data class Bookmark(val chapter: Int, val offset: Int, val label: String)
 
+internal data class CueRecording(val current: String?, val previous: String?)
+
 /** Desktop storage, independent of Android's database and backup format. */
 internal class Library(directory: File) : AutoCloseable {
     private val db: Connection
@@ -101,6 +103,12 @@ internal class Library(directory: File) : AutoCloseable {
                         it.execute("PRAGMA user_version=2")
                     }
                 // Optional extension table. Older schema-2 clients can still open the library.
+                it.execute(
+                    """CREATE TABLE IF NOT EXISTS cue_recordings(
+                        book INTEGER NOT NULL, chapter INTEGER NOT NULL, cue INTEGER NOT NULL,
+                        current TEXT NOT NULL, previous TEXT, PRIMARY KEY(book,chapter,cue),
+                        FOREIGN KEY(book,chapter,cue) REFERENCES cues(book,chapter,id) ON DELETE CASCADE)"""
+                )
                 it.execute(
                     """CREATE TABLE IF NOT EXISTS book_images(
                         book INTEGER NOT NULL REFERENCES books(id) ON DELETE CASCADE,
@@ -580,6 +588,44 @@ internal class Library(directory: File) : AutoCloseable {
                 }
             }
     }
+
+    /** Only the chapter-local saved cue can own a recording. Content hashes identify immutable files. */
+    @Synchronized
+    fun recording(book: Long, chapter: Int, cue: Int): CueRecording =
+        db.prepareStatement(
+            """SELECT r.current,r.previous FROM cues c LEFT JOIN cue_recordings r
+               ON r.book=c.book AND r.chapter=c.chapter AND r.cue=c.id
+               WHERE c.book=? AND c.chapter=? AND c.id=?"""
+        ).use { s ->
+            s.setLong(1, book)
+            s.setInt(2, chapter)
+            s.setInt(3, cue)
+            s.executeQuery().use { r ->
+                require(r.next()) { "台词不存在" }
+                CueRecording(r.getString(1), r.getString(2))
+            }
+        }
+
+    @Synchronized
+    fun setRecording(book: Long, chapter: Int, cue: Int, expected: String?, next: String): CueRecording =
+        transaction {
+            require(next.matches(Regex("[0-9a-f]{64}"))) { "录音版本无效" }
+            val before = recording(book, chapter, cue)
+            require(before.current == expected) { "录音已更新，请重试" }
+            if (next == before.current) return@transaction before
+            db.prepareStatement(
+                """INSERT INTO cue_recordings(book,chapter,cue,current,previous) VALUES(?,?,?,?,?)
+                   ON CONFLICT(book,chapter,cue) DO UPDATE SET current=excluded.current,previous=excluded.previous"""
+            ).use { s ->
+                s.setLong(1, book)
+                s.setInt(2, chapter)
+                s.setInt(3, cue)
+                s.setString(4, next)
+                s.setString(5, before.current)
+                s.executeUpdate()
+            }
+            CueRecording(next, before.current)
+        }
 
     @Synchronized override fun close() = db.close()
 }

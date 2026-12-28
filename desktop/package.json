@@ -12,6 +12,7 @@
     "start": "electron .",
     "check": "prettier --check ui shell tests",
     "test": "node --test --test-concurrency=1 tests/*.test.mjs",
+    "test:bridge": "node tests/recording-bridge.e2e.mjs",
     "test:ui": "node tests/studio.e2e.mjs && node tests/artwork.e2e.mjs"
   },
   "prettier": {

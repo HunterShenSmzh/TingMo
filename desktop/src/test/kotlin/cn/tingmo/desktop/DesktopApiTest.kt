@@ -110,6 +110,45 @@ class DesktopApiTest {
     }
 
     @Test
+    fun recordingVersionsAreCueScopedAndSurviveReopen() {
+        val root = temp.newFolder()
+        val source = temp.newFile("录音.txt").apply { writeText("第一章 港\n风吹过。\n第二章 港\n风吹过。") }
+        val first = "a".repeat(64)
+        val second = "b".repeat(64)
+        val book = DesktopApi(root).use { api ->
+            val id = api.add(source)
+            val cue = api.run("open", "book" to id).getJSONArray("cues").getJSONObject(0).getInt("id")
+            val p = JSONObject().put("book", id).put("chapter", 1).put("id", cue)
+            assertTrue(api.call("recording", p).isNull("current"))
+            p.put("expected", JSONObject.NULL).put("version", first)
+            assertEquals(first, api.call("setRecording", p).getString("current"))
+            p.put("expected", first).put("version", second)
+            assertEquals(first, api.call("setRecording", p).getString("previous"))
+            p.put("expected", second)
+            assertEquals(first, api.call("setRecording", p).getString("previous"))
+            assertThrows(IllegalArgumentException::class.java) {
+                api.call("setRecording", p.put("expected", first).put("version", "c".repeat(64)))
+            }
+            assertThrows(IllegalArgumentException::class.java) {
+                api.call("setRecording", p.put("expected", second).put("version", "../other"))
+            }
+            api.run("open", "book" to id, "chapter" to 2)
+            assertTrue(api.call("recording", p.put("chapter", 2)).isNull("current"))
+            assertThrows(IllegalArgumentException::class.java) { api.call("recording", p.put("id", 999)) }
+            id
+        }
+        DesktopApi(root).use { api ->
+            val cue = api.run("open", "book" to book, "chapter" to 1).getJSONArray("cues").getJSONObject(0).getInt("id")
+            val p = JSONObject().put("book", book).put("chapter", 1).put("id", cue)
+            assertEquals(second, api.call("recording", p).getString("current"))
+            assertEquals(first, api.call("recording", p).getString("previous"))
+            val restored = api.call("setRecording", p.put("expected", second).put("version", first))
+            assertEquals(first, restored.getString("current"))
+            assertEquals(second, restored.getString("previous"))
+        }
+    }
+
+    @Test
     fun bookmarksAndNonSensitivePreferencesPersist() {
         val root = temp.newFolder()
         val source = temp.newFile("潮汐.txt").apply { writeText("甲𠀀乙。") }

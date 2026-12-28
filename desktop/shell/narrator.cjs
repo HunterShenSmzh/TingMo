@@ -5,6 +5,7 @@ const { createHash, randomUUID } = require('node:crypto')
 const { mkdir, readFile, rename, writeFile } = require('node:fs/promises')
 const path = require('node:path')
 const readline = require('node:readline')
+const { waveInfo } = require('./recordings.cjs')
 
 // Only a fixed program is executed. Text and installed voice names travel as JSON via stdin.
 const program = String.raw`
@@ -102,7 +103,7 @@ class Narrator {
     return this.names
   }
 
-  async render({ voice, text, rate, volume }) {
+  async render({ voice, text, rate, volume }, force = false) {
     if (!(await this.voices()).includes(voice)) throw new Error('请在设置中选择本机可用的语音。')
     if (
       typeof text !== 'string' ||
@@ -118,16 +119,20 @@ class Narrator {
     const params = { voice, text, rate, volume }
     const key = createHash('sha256').update(JSON.stringify(params)).digest('hex')
     const file = path.join(this.directory, key + '.wav')
-    try {
-      const bytes = await readFile(file)
-      if (bytes.length > 44 && bytes.toString('ascii', 0, 4) === 'RIFF') return bytes
-    } catch (e) {
-      if (e.code !== 'ENOENT') throw e
+    if (!force) {
+      try {
+        const bytes = await readFile(file)
+        try {
+          waveInfo(bytes)
+          return bytes
+        } catch {} // Invalid transient cache is regenerated.
+      } catch (e) {
+        if (e.code !== 'ENOENT') throw e
+      }
     }
     const result = await this.request(params)
     const bytes = Buffer.from(result.data, 'base64')
-    if (bytes.length <= 44 || bytes.toString('ascii', 0, 4) !== 'RIFF')
-      throw new Error('本句未产生有效声音。')
+    waveInfo(bytes)
     await mkdir(this.directory, { recursive: true })
     const tmp = file + '.' + randomUUID() + '.tmp'
     await writeFile(tmp, bytes, { flag: 'wx' })

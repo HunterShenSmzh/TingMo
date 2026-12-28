@@ -4,7 +4,7 @@ Windows 桌面开发版。书架、阅读、制作、音频编辑和设置共用
 
 ## 音频编辑的当前边界
 
-在「制作」选中台词后点「编辑音频」，可把该句送入波形编辑器。「制作本章」会把整章送入编辑器。也可以从「音频」直接打开独立文件。**当前只能另存 WAV，剪辑不会更新书内播放版本。** 播放器倍速只影响收听，设置里的合成语速影响语音生成。
+在「制作」选中台词后点「编辑音频」，可把该句送入波形编辑器。「制作本章」会把整章送入编辑器。也可以从「音频」直接打开独立文件。**当前只能另存 WAV，剪辑不会更新书内播放版本。** 已生成的单句录音按书内台词保存，修改台本或配音参数后可点击「重配本句」，失败保留旧录音；「恢复上一版」可切回前一个成功版本。单句试听与整章制作共用当前录音。播放器倍速只影响收听，设置里的合成语速影响语音生成。
 
 下一步优先让用户从书内快速定位、剪辑和试听一段声音，保存后回到原处继续听。局部保调变速、插入或叠加音效也在规划中。详见[书内音频编辑设计与验收](../docs/desktop-audio-editing.md)。
 
@@ -30,6 +30,7 @@ cd desktop
 npm ci --ignore-scripts
 npm run check
 npm test
+npm run test:bridge
 npm run test:ui
 npm start -- --data-dir=../.local/preview
 ```
@@ -55,7 +56,7 @@ npm start -- --data-dir=../.local/preview
 
 ## 书库与升级
 
-数据目录为 Windows 的 `%LOCALAPPDATA%/TingMoDesktop`、Linux 的 `$XDG_DATA_HOME/TingMoDesktop`（默认 `~/.local/share/TingMoDesktop`）、macOS 的 `~/Library/Application Support/TingMoDesktop`。书库与非敏感设置在 `library.sqlite`，本地语音缓存在 `speech/`，Electron 配置在 `studio/`。无云同步或 Android 备份互通。
+数据目录为 Windows 的 `%LOCALAPPDATA%/TingMoDesktop`、Linux 的 `$XDG_DATA_HOME/TingMoDesktop`（默认 `~/.local/share/TingMoDesktop`）、macOS 的 `~/Library/Application Support/TingMoDesktop`。书库与非敏感设置在 `library.sqlite`，本地语音临时缓存在 `speech/`，生效及历史录音按内容哈希保存于 `recordings/`，版本引用存 SQLite（schema 2 可选扩展表），Electron 配置在 `studio/`。当前保留录音文件，尚未实现孤立文件及历史版本空间回收；备份应包含整个数据目录。无云同步或 Android 备份互通。
 
 **首次打开旧桌面库时自动升级至 SQLite schema 2。** 原分支的 0.1 客户端无法读取升级后的库。升级前请关闭旧客户端并备份整个数据目录，或先用 `-DataDir` 指向空目录体验。回滚时使用升级前的副本，保留新库以便恢复本次编辑。
 
