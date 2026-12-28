@@ -14,6 +14,17 @@ import org.robolectric.annotation.Config
 @Config(sdk = [35])
 class PlaybackTest {
     @Test
+    fun directReadCannotResumeTheBooksAutomaticAnalysisPlan() {
+        val book = Book(1, "夜航", "", "TXT", 1, 2, 1, 1, 1, 0, "", 0)
+        val chapter = Chapter(1, 1, 1, "渡口", 2, 1, 1, 1, 1500, 0, "")
+        val lines = listOf(Cue(1, "走。", duration = 1500))
+        val session = Listening(book, chapter, lines, starts(lines), playing = true)
+        assertTrue(session.canPrefetch)
+        assertFalse(session.copy(textOnly = true).copy(time = 100).canPrefetch)
+        assertFalse(session.copy(sampleEnd = 1).canPrefetch)
+    }
+
+    @Test
     fun volumeKeyGuardReadsCurrentPlaybackBeforeRecomposition() {
         val book = Book(1, "夜航", "", "TXT", 1, 2, 1, 1, 1, 0, "", 0)
         val chapter = Chapter(1, 1, 1, "渡口", 2, 1, 1, 1, 1500, 0, "")

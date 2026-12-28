@@ -90,7 +90,7 @@ internal fun LanguageChoice(vm: Reader, ch: Chapter) {
                     .exceptionOrNull()
                     ?.message
                 if (problem != null) Hint(problem, tint = colors.error)
-                else if (vm.options.usesCustom || vm.options.usesHub) Hint("请确认语音模型和音色支持目标语言。")
+                else if (vm.options.externalVoice) Hint("请确认语音模型和音色支持目标语言。")
                 if (next.split && vm.production.solo)
                     Hint("请在「设置 → 制作」切换为多角色。", tint = colors.error)
             }

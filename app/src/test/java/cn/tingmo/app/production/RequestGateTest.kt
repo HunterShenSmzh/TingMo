@@ -18,7 +18,7 @@ class RequestGateTest {
             suspend fun task(id: Int) =
                 gate.speech("第 $id 句", 4, failure, {}) {
                     sends += id
-                    if (id == 1 && ++attempts <= 2) throw ServiceError(502, "MOSS 502")
+                    if (id == 1 && ++attempts <= 2) throw ServiceError(429, "MOSS 429")
                     active++
                     peak = maxOf(peak, active)
                     try {
@@ -58,7 +58,7 @@ class RequestGateTest {
                             if (++attempt == 1) {
                                 if (starts.size == 4) barrier.complete(Unit)
                                 barrier.await()
-                                throw ServiceError(503, "MOSS 503")
+                                throw ServiceError(429, "MOSS 429")
                             }
                             assertEquals(1, ++retriesInFlight)
                             delay(10)
@@ -87,7 +87,7 @@ class RequestGateTest {
                             if (starts.size == 1) {
                                 delay(5)
                                 failed = System.nanoTime()
-                                throw ServiceError(504, "MOSS 504")
+                                throw ServiceError(429, "MOSS 429")
                             }
                             id
                         }

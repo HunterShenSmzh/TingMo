@@ -225,12 +225,11 @@ internal class AudioCppHub(address: String, private val pollMs: Long = 1200) {
                         .filterNot(Char::isISOControl)
                         .trim()
                         .take(80)
+                // The Go Hub stores "text". Older builds may omit a transcript entirely.
                 val transcript =
-                    (item.opt("reference_text") as? String)
-                        .orEmpty()
-                        .trim()
-                        .takeIf { it.length <= 400 }
-                        .orEmpty()
+                    listOf("reference_text", "text").firstNotNullOfOrNull { field ->
+                        (item.opt(field) as? String)?.trim()?.takeIf { it.length in 1..400 }
+                    }.orEmpty()
                 add(HubLibraryVoice(id, name.ifBlank { id }, path, transcript))
             }
         }
@@ -261,7 +260,12 @@ internal class AudioCppHub(address: String, private val pollMs: Long = 1200) {
 
     suspend fun ready(wanted: String, modelId: String = BREEZE_MODEL): HubInstance {
         requireIdentifier(modelId)
-        val list = instances().filter { it.modelId == modelId }
+        return readyIn(instances(), wanted, modelId)
+    }
+
+    fun readyIn(available: List<HubInstance>, wanted: String, modelId: String): HubInstance {
+        requireIdentifier(modelId)
+        val list = available.filter { it.modelId == modelId }
         check(list.isNotEmpty()) { "Hub 已连接，$modelId 暂无就绪实例" }
         val selected = wanted.trim()
         if (selected.isEmpty()) return list.first()
@@ -378,7 +382,8 @@ internal class AudioCppHub(address: String, private val pollMs: Long = 1200) {
     }
 }
 
-internal class HubTaskEnded : IllegalStateException("Hub 任务失败或已取消，请检查输入、模型和服务器状态后重试")
+internal class HubTaskEnded(message: String = "Hub 任务失败或已取消，请检查输入、模型和服务器状态后重试") :
+    IllegalStateException(message)
 
 internal fun hubDecodeAudio(base64: String): ByteArray {
     val value =

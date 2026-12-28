@@ -46,10 +46,12 @@ class Studio(
     private val gate = RequestGate(interval, retryDelays)
     private val audio = AudioQueue(db, api, metadata, gate)
     private val casting = VoiceCasting(db, api, gate)
+    private val fishDesigns = FishCasting()
     private var session: Pair<HubSettings, HubSession>? = null
 
     private fun settingsFor(book: Long, base: Options): Options {
         val cfg = db.forVolume(book, base)
+        if (cfg.usesCustom) return cfg.copy(sampleStore = CustomReferences(db.sampleContext))
         if (!cfg.usesHub) return cfg
         cfg.hub.validate()
         val hub =
@@ -57,7 +59,49 @@ class Studio(
                 ?: session?.takeIf { it.first == cfg.hub }?.second
                 ?: db.hubSession(cfg.hub).also { session = cfg.hub to it }
         hub.onDesign = { db.spend(book, it) }
+        hub.configureSources(api, cfg)
         return cfg.copy(hubSession = hub)
+    }
+
+    private fun checkCustomSamples(book: Long, cfg: Options, roles: Set<String>? = null) {
+        if (!cfg.usesCustom || !cfg.tts.requiresAudio || cfg.samples.sources.any { it != SampleSource.HUB })
+            return
+        // A previously generated sample remains usable after the free source is
+        // disabled. Do not order analysis or voice descriptions when none can work.
+        val available = if (cfg.singleVoice.isNotBlank()) db.savedCustomSolo(book, cfg) != null
+        else {
+            val store = cfg.sampleStore ?: CustomReferences(db.sampleContext)
+            fun has(actor: Actor) = actor.hubBinding(cfg.voiceScope).takeIf { it.isNotBlank() }?.let {
+                store.available(cfg.voiceScope, CustomVoice.decode(it).ref)
+            } == true
+            if (roles == null) db.analysisCast(book).any(::has)
+            else db.cast(book).associateBy { it.name }.let { people ->
+                roles.all { people[it]?.let(::has) == true }
+            }
+        }
+        check(available) { "自定义朗读需要参考音，请先设置 Fish 免费或自定义免费样音来源" }
+    }
+
+    // Retakes skip normal casting, but an automatically selected local sample
+    // may have disappeared since the original recording or a backup restore.
+    private suspend fun checkReferences(
+        ch: Chapter,
+        reads: List<Cue>,
+        roles: Map<String, Actor>,
+        cfg: Options,
+        report: (String) -> Unit,
+    ) {
+        if (reads.isEmpty() || !(cfg.autoHubReference || cfg.usesCustom && cfg.tts.requiresAudio)) return
+        cfg.checkSpokenLanguages(reads.map { it.lang })
+        val work = Takes.plan(reads, roles.mapValues { it.value.voice }, cfg)
+            .filterNot { take -> take.hashes.all { db.cachedClip(0, it) != null } }
+            .flatMap { it.cues }
+        if (work.isEmpty()) return
+        val resolved = if (cfg.usesHub) hubCast(db, api, ch, work, cfg, report)
+            else customCast(db, api, ch, work, cfg, report)
+        check(work.all { roles.getValue(it.role).voice == resolved.getValue(it.role).voice }) {
+            "已补齐遗失的角色样音，音色或用量有变化，请重新核对重配范围"
+        }
     }
 
     internal suspend fun retake(plan: RetakePlan, cfg: Options, report: (Progress) -> Unit) {
@@ -69,22 +113,27 @@ class Studio(
         for (ch in source.chapters) {
             val selected = byChapter[ch.id] ?: continue
             currentCoroutineContext().ensureActive()
-            val old = source.selected(ch, selected.mapTo(hashSetOf()) { it.line })
-            val before = old.associate { it.id to it.clip }
-            val silent = mutableListOf<Cue>()
-            val reads = old.mapNotNull {
-                source.prepare(it)
-                    ?: run {
-                        silent.add(it)
-                        null
-                    }
+            db.autoMp3.editing(ch.id).use {
+                val (cast, old) = source.selected(ch, selected.mapTo(hashSetOf()) { it.line })
+                val before = old.associate { it.id to it.clip }
+                val silent = mutableListOf<Cue>()
+                val reads = old.mapNotNull {
+                    source.prepare(it)
+                        ?: run {
+                            silent.add(it)
+                            null
+                        }
+                }
+                if (!cast.solo) checkReferences(ch, reads, cast.roles, settings) {
+                    report(plan.progress(ch.id, it, done))
+                }
+                if (silent.isNotEmpty()) audio.silence(ch, silent, replacing = before)
+                done += silent.size
+                audio.run(ch, reads, cast.roles, settings, replacing = before) { label, n ->
+                    report(plan.progress(ch.id, "第 ${ch.no} 章 · $label", done + n))
+                }
+                done += reads.size
             }
-            if (silent.isNotEmpty()) audio.silence(ch, silent, replacing = before)
-            done += silent.size
-            audio.run(ch, reads, source.roles, settings, replacing = before) { label, n ->
-                report(plan.progress(ch.id, "第 ${ch.no} 章 · $label", done + n))
-            }
-            done += reads.size
         }
     }
 
@@ -102,23 +151,27 @@ class Studio(
         var complete = 0
         for (id in plan.chapters) {
             currentCoroutineContext().ensureActive()
-            val ch = db.chapter(id) ?: error("章节已移除")
-            val voice = db.boundVoice(book, role, cfg.externalVoice, cfg.voiceScope)
-            check(
-                ch.book == book &&
-                    ch.sameEngine(cfg) &&
-                    db.soloInfo(id) == null &&
-                    voice.digest() == plan.voiceTag
-            ) {
-                "章节或音色已变更，请重新确认"
+            db.autoMp3.editing(id).use {
+                val ch = db.chapter(id) ?: error("章节已移除")
+                val voice = db.boundVoice(book, role, cfg.externalVoice, cfg.voiceScope)
+                check(
+                    ch.book == book &&
+                        ch.sameEngine(cfg) &&
+                        db.soloInfo(id) == null &&
+                        voice.digest() == plan.voiceTag
+                ) {
+                    "章节或音色已变更，请重新确认"
+                }
+                val (silent, lines) = db.revoiceLines(id, role, plan.voiceTag, rules, settings)
+                val roles = mapOf(role to Actor(role, voice = voice))
+                checkReferences(ch, lines, roles, settings) { report(plan.progress(id, it, complete)) }
+                if (silent.isNotEmpty()) audio.silence(ch, silent)
+                complete += silent.size
+                audio.run(ch, lines, roles, settings) { label, n ->
+                    report(plan.progress(id, "第 ${ch.no} 章 · $label", complete + n))
+                }
+                complete += lines.size
             }
-            val (silent, lines) = db.revoiceLines(id, role, plan.voiceTag, rules)
-            if (silent.isNotEmpty()) audio.silence(ch, silent)
-            complete += silent.size
-            audio.run(ch, lines, mapOf(role to Actor(role, voice = voice)), settings) { label, n ->
-                report(plan.progress(id, "第 ${ch.no} 章 · $label", complete + n))
-            }
-            complete += lines.size
         }
         check(complete == plan.count) { "台本已变化，请重新检查剩余句数" }
     }
@@ -133,7 +186,15 @@ class Studio(
         automatic: Boolean = false,
         report: (Progress) -> Unit,
     ) {
-        if (ch.queue != 1) cfg.checkLanguage(ch.listeningLanguage)
+        check(ch.queue != DIRECT_TEXT || cfg.textOnly) { "请从原文直读队列继续制作" }
+        if (cfg.textOnly) {
+            require(ch.queue != 1 && cfg.singleVoice.isNotBlank() && !ch.listeningLanguage.enabled &&
+                only == 0 && revision == null) { "原文直读仅支持原文和单一旁白，请重新确认制作设置" }
+        }
+        if (ch.queue != 1) {
+            check(cfg.externalVoice || cfg.singleVoice != "@hub") { "请先为 MOSS 选择单音色" }
+            cfg.checkLanguage(ch.listeningLanguage)
+        }
         check(!ch.languageConflict) { "请在台本页清除旧语言音频或沿用原设置" }
         if (
             ch.listeningLanguage.split &&
@@ -155,6 +216,9 @@ class Studio(
         }
         db.startLanguage(ch)
         val lines = db.lines(ch.id).toMutableList()
+        if (cfg.textOnly) check(lines.none { it.speech.isNotBlank() || it.dub != null }) {
+            "本章有修订读稿或译稿，请沿用原台本制作，或选择未修改的章节直读"
+        }
         val complete = ch.total > 0 && lines.size == ch.total
         val rules = db.filters(ch.book)
         val units = db.scriptUnits(ch, lines)
@@ -171,6 +235,17 @@ class Studio(
 
         fun reportStep(label: String, n: Int) =
             report(Progress(ch.id, ch.title, label, n, units.size))
+        if (!complete && ch.queue != 1) {
+            if (cfg.singleVoice.isBlank()) checkCustomSamples(ch.book, cfg)
+            else {
+                val languages = units.asSequence()
+                    .filter { it.id >= fromCue && (throughCue <= 0 || it.id <= throughCue) }
+                    .map { it.soloCue() }.filterNot { rules.silences(it, cfg) }
+                    .map { it.spokenLanguage(ch.listeningLanguage) }.toSet()
+                cfg.checkSpokenLanguages(languages)
+                if (languages.isNotEmpty()) checkCustomSamples(ch.book, cfg)
+            }
+        }
         if (ch.queue == REVIEWED_AUDIO) db.ensureVoice(ch, cfg, false)
         else ChapterMarking(db, api, ch, cfg, rules, units, lines, ::reportStep).finish(complete)
         if (ch.queue == 1 && !ch.listeningLanguage.enabled) return
@@ -202,40 +277,80 @@ class Studio(
                     lines.subList(fromCue - 1, throughCue.takeIf { it > 0 } ?: lines.size)
                 else -> lines
             }
-        val (silent, reads) = selected.partition { !db.hasClip(it) && rules.silences(it) }
+        val (silent, reads) = selected.partition { !db.hasClip(it) && rules.silences(it, cfg) }
         if (ch.queue == 1) {
             Translation.prepare(db, api, ch, cfg, lines, reads, rules) { reportStep(it, 0) }
             return
         }
-        if (silent.isNotEmpty()) audio.silence(ch, silent, retake)
-        if (reads.isEmpty()) return
         val forCast = reads.map {
             it.copy(
                 text = rules.clean(it.text, ANALYSIS),
-                lang =
-                    if (it.speech.isNotBlank()) it.lang
-                    else ch.listeningLanguage.target(it.role).ifBlank { it.lang },
+                lang = it.spokenLanguage(ch.listeningLanguage),
             )
         }
+        val missing = forCast.filterNot(db::hasClip)
+        if (missing.isNotEmpty()) {
+            cfg.checkSpokenLanguages(missing.map { it.lang })
+            if (!cfg.llmReady) {
+                check(reads.none { !db.hasClip(it) && Translation.pending(it, ch.listeningLanguage, rules) != null }) {
+                    "翻译需要先配置 ${cfg.llmName}"
+                }
+            }
+            checkCustomSamples(ch.book, cfg, missing.mapTo(hashSetOf()) { it.role })
+            if ((cfg.allowance?.cap ?: 0.0) > 0.0 && (cfg.usesCustom || cfg.usesFish)) {
+                check(!cfg.speechCharge(1).incomplete) { "使用预算时，请先填写语音单价，免费填 0" }
+            }
+        }
+        if (silent.isNotEmpty()) audio.silence(ch, silent, retake)
+        if (missing.isEmpty()) return
         val settings = settingsFor(ch.book, cfg)
-        val roles =
+        suspend fun resolveCast(): Map<String, Actor> =
             when {
                 cfg.singleVoice.isNotBlank() -> {
-                    val voice = cfg.soloBinding()
+                    val voice = if (settings.usesCustom && settings.tts.requiresAudio) {
+                        db.customSoloSample(api, ch, settings, missing.first().lang) {
+                            reportStep(it, ch.ready)
+                        }
+                    } else if (settings.usesHub && settings.autoHubReference &&
+                        settings.hub.reference.isBlank()) {
+                        val original = if (settings.hub.model.needsRef) null else
+                            lines.firstOrNull { it.clip.isNotBlank() && it.clip != SILENT_CLIP && db.hasClip(it) }
+                        // Don't mix an existing default solo recording with an automatic
+                        // narrator selected later in another book or during a preview.
+                        val previous = original?.let { old ->
+                            val stamp = db.query(
+                                "SELECT stamp FROM render_keys WHERE ch=? AND num=? AND clip=?",
+                                ch.id, old.id, old.clip,
+                            ) { getString(0) }.singleOrNull()
+                            val line = rules.forSpeech(old)
+                            listOf(settings.soloBinding(line.lang), settings.soloBinding())
+                                .distinct().firstOrNull { binding ->
+                                    HubSpeech.render(line, binding, settings).cacheKey.digest() == stamp
+                                }
+                        }
+                        previous ?: checkNotNull(settings.hubSession).auto
+                            .solo(ch.ready > 0, missing.first().lang) { reportStep(it, ch.ready) }.encode()
+                    } else settings.soloBinding(missing.first().lang)
                     reads.associate { it.role to Actor(it.role, voice = voice) }
                 }
-                cfg.usesCustom -> customCast(db, api, ch, forCast, cfg) { reportStep(it, ch.ready) }
-                cfg.usesHub -> hubCast(db, api, ch, forCast, cfg) { reportStep(it, ch.ready) }
+                cfg.usesFish -> fishCast(db, api, ch, forCast, cfg, fishDesigns) { reportStep(it, ch.ready) }
+                cfg.usesCustom -> customCast(db, api, ch, forCast, settings) { reportStep(it, ch.ready) }
+                cfg.usesHub -> hubCast(db, api, ch, forCast, settings) { reportStep(it, ch.ready) }
                 else -> casting.resolve(
                     if (automatic) ch.copy(queue = REVIEWED_AUDIO) else ch,
                     forCast,
                     cfg,
                 ) { reportStep(it, ch.ready) }
             }
+        var currentCast: Map<String, Actor>? = null
         var completed = 0
         // The first page can start playing before the rest of the translated chapter arrives.
         val chunks = ch.speechChunks(reads, fromCue)
         for (part in chunks) {
+            if (part.all(db::hasClip)) {
+                completed += part.size
+                continue
+            }
             fun progress(label: String, n: Int) {
                 if (fromCue == 0) reportStep(label, completed + n + silent.size)
                 else
@@ -251,7 +366,7 @@ class Studio(
                     )
             }
             val spoken =
-                if (ch.queue == REVIEWED_AUDIO) part
+                if (cfg.textOnly || ch.queue == REVIEWED_AUDIO) part
                 else
                     Translation.prepare(
                         db,
@@ -265,6 +380,9 @@ class Studio(
                     ) {
                         progress(it, 0)
                     }
+            // Do not buy designs or provision references before successfully
+            // preparing the first outstanding translation batch.
+            val roles = currentCast ?: resolveCast().also { currentCast = it }
             audio.run(
                 ch,
                 spoken.map { rules.forSpeech(it) },

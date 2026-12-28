@@ -38,9 +38,13 @@ internal class ChapterMarking(
             db.ensureVoice(ch, cfg, lines.isEmpty())
         }
         if (cfg.singleVoice.isNotBlank() && ch.queue != 1 && !complete) {
-            val plain = units.map { Cue(it.id, it.text, start = it.start) }
+            val plain = units.map { it.soloCue() }
             db.append(ch, Page(emptyList(), plain), units.size)
             lines += plain
+        }
+        if (cfg.textOnly) {
+            check(lines.size == units.size) { "原文分句未完成，已停止制作" }
+            return
         }
         if (needsBatches && lines.size < units.size && memory.plan.isBlank()) {
             reportStep("通读全章与匹配角色", lines.size)

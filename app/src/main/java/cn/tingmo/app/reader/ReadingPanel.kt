@@ -170,31 +170,42 @@ fun ReadingPanel(
                             Column(
                                 Modifier.verticalScroll(rememberScrollState()),
                                 verticalArrangement = gap,
-                            ) {
+                            ) listen@{
                                 val current by vm.app.listening.collectAsStateWithLifecycle()
                                 val work by vm.app.active.collectAsStateWithLifecycle()
                                 val session = current?.takeIf { it.book.id == book.id }
-                                Heading(ch.title, size = 17)
+                                var more by remember(ch.id) { mutableStateOf(false) }
+                                val authorization by produceState<ListeningPlan?>(null, ch.book) {
+                                    value = vm.io { vm.app.plans.read(ch.book) }
+                                }
+                                Hint("当前位置 · ${ch.title}", limit = 2)
                                 fun start(make: Boolean) {
                                     dismiss()
                                     vm.listenHere(ch, make)
                                 }
                                 if (!ch.done) {
                                     MainButton(
-                                        "从本页边配边听",
+                                        "从本页开始听",
                                         Modifier.fillMaxWidth(),
                                         vm.busy.isBlank(),
                                         Icons.Rounded.Headphones,
                                     ) {
                                         start(true)
                                     }
+                                    val plan = authorization
+                                    val note = when {
+                                        plan == null -> "正在读取合成设置…"
+                                        plan.enabled -> "按已授权计划自动合成 · ${plan.authorizationLabel()}"
+                                        else -> "AI 配音 · 新增录音前确认费用"
+                                    }
+                                    Hint(note, Modifier.align(Alignment.CenterHorizontally))
                                     if (ch.ready > 0)
                                         OutlinedButton(
                                             { start(false) },
                                             Modifier.fillMaxWidth(),
                                             vm.busy.isBlank(),
                                         ) {
-                                            Text("从本页播放配音")
+                                            Text("仅播放已缓存片段")
                                         }
                                 } else
                                     MainButton(
@@ -218,13 +229,12 @@ fun ReadingPanel(
                                     HorizontalDivider(color = colors.outlineVariant)
                                     val same = session.ch.id == ch.id
                                     val prefix = if (session.playing) "正在播放" else "上次听到"
-                                    Hint(
-                                        "$prefix · ${session.ch.title}",
-                                        tint = colors.primary,
-                                        limit = 2,
-                                    )
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        FilledTonalButton(
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Hint("$prefix · ${session.ch.title}", Modifier.weight(1f), limit = 2)
+                                        TextButton(
                                             {
                                                 if (!same) s.follow = false
                                                 vm.app.deck?.toggle()
@@ -234,21 +244,11 @@ fun ReadingPanel(
                                                     dismiss()
                                                 }
                                             },
-                                            Modifier.weight(1f),
                                         ) {
                                             Text(
                                                 if (session.playing || session.waiting) "暂停"
                                                 else "继续收听"
                                             )
-                                        }
-                                        OutlinedButton(
-                                            {
-                                                dismiss()
-                                                vm.openPlayer()
-                                            },
-                                            Modifier.weight(1f),
-                                        ) {
-                                            Text("打开播放器")
                                         }
                                     }
                                     if (same)
@@ -258,6 +258,25 @@ fun ReadingPanel(
                                         }
                                 }
                                 HorizontalDivider(color = colors.outlineVariant)
+                                TextButton({ more = !more }, Modifier.fillMaxWidth()) {
+                                    Text(if (more) "收起选项" else "更多选项")
+                                    Icon(
+                                        if (more) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                                        null,
+                                        Modifier.size(18.dp),
+                                    )
+                                }
+                                if (!more) return@listen
+                                if (session != null)
+                                    OutlinedButton(
+                                        {
+                                            dismiss()
+                                            vm.openPlayer()
+                                        },
+                                        Modifier.fillMaxWidth(),
+                                    ) {
+                                        Text("打开播放器")
+                                    }
                                 if (!ch.done && (work?.pageFirst ?: 0) == 0) {
                                     FilledTonalButton(
                                         {

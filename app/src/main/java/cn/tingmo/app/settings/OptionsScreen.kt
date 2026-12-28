@@ -19,6 +19,8 @@ import androidx.compose.ui.geometry.*
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.platform.*
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.*
 import androidx.compose.ui.text.input.*
 import androidx.compose.ui.text.style.*
@@ -74,6 +76,7 @@ internal fun Sections(
 @Composable
 fun Settings(vm: Reader) {
     val cfg = vm.draft
+    val hasChanges = cfg != vm.options
     var lab by remember { mutableStateOf(false) }
     if (lab) VoiceLab(vm) { lab = false }
     var template by rememberSaveable { mutableStateOf(false) }
@@ -86,8 +89,13 @@ fun Settings(vm: Reader) {
     val url = LocalUriHandler.current
     Bar("设置", if (vm.fromBook) vm::back else null) {
         ThemeButton(vm)
-        if (cfg != vm.options) TextButton({ vm.draft = vm.options }) { Text("撤销") }
-        TextButton({ vm.save() }, enabled = vm.busy.isEmpty()) { Text("保存") }
+        if (hasChanges) TextButton({ vm.draft = vm.options }) { Text("撤销") }
+        TextButton(
+            onClick = { vm.save() },
+            modifier = Modifier.semantics { if (hasChanges) stateDescription = "有未保存的更改" },
+            enabled = vm.busy.isEmpty(),
+            colors = if (hasChanges) ButtonDefaults.buttonColors() else ButtonDefaults.textButtonColors(),
+        ) { Text("保存") }
     }
     if (template)
         TemplateDialog(cfg, { template = false }) { value ->
@@ -101,13 +109,18 @@ fun Settings(vm: Reader) {
     }
     Sections(listOf("服务", "选声", "制作", "台本", "本机"), section) { section = it }
     key(section) {
-        LazyColumn(contentPadding = pagePadding, verticalArrangement = gap) {
+        var opened by rememberSaveable { mutableStateOf<ServicePart?>(null) }
+        val list = rememberLazyListState()
+        LaunchedEffect(opened) { opened?.let { list.scrollToItem(it.ordinal + 1) } }
+        LazyColumn(state = list, contentPadding = pagePadding, verticalArrangement = gap) {
             when (section) {
                 0 ->
                     serviceSettings(
                         vm,
                         cfg,
                         url,
+                        opened = opened,
+                        show = { opened = if (it == opened) null else it },
                         openPrices = { prices = true },
                         openLab = { lab = true },
                         openTemplate = { template = true },
@@ -160,8 +173,10 @@ private fun ManualVoiceBooks(vm: Reader, close: () -> Unit) {
 }
 
 private fun LazyListScope.voiceSettings(vm: Reader, cfg: Options) {
+    if (cfg.usesFish) item { Panel { FishVoiceSettings(vm) } }
     if (cfg.usesHub) item { HubVoiceSettings(vm) }
-    if (cfg.usesCustom) item { CustomVoiceSettings(vm) }
+    if (cfg.usesMimo) item { Panel { MiMoSpeechFields(vm) } }
+    else if (cfg.usesCustom) item { CustomVoiceSettings(vm) }
     if (!cfg.externalVoice)
         item {
             val policy = cfg.casting
@@ -171,8 +186,8 @@ private fun LazyListScope.voiceSettings(vm: Reader, cfg: Options) {
             @Composable
             fun choice(label: String, mode: VoiceMode, choose: (VoiceMode) -> Unit) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(label, Modifier.width(52.dp), fontSize = 15.sp)
-                    Chips(VoiceMode.entries.map { it.label }, mode.ordinal) {
+                    Text(label, Modifier.widthIn(min = 48.dp), fontSize = 15.sp)
+                    WrappedChips(VoiceMode.entries.map { it.label }, mode.ordinal) {
                         choose(VoiceMode.entries[it])
                     }
                 }
@@ -189,29 +204,27 @@ private fun LazyListScope.voiceSettings(vm: Reader, cfg: Options) {
                 ) {
                     Text(if (dirty) "保存设置并手选音色" else "手选音色")
                 }
-                Hint(
-                    if (vm.data.books.isEmpty()) "导入书籍并分析章节后，就可以给角色选声。"
-                    else "选一本书，点角色旁的「选音色」。也可以从书架进入「角色与音色」。"
-                )
+                if (vm.data.books.isEmpty()) Hint("请先导入书籍并分析章节。")
             }
             Panel {
                 Heading("角色选声")
                 SettingSwitch("自动设计专属音色", policy.enabled) { set(policy.copy(enabled = it)) }
                 if (policy.enabled) {
-                    Hint("仅处理未绑定的角色。主角自动用专属音色。")
+                    Hint("保留已有音色，新主角用专属音色。")
                     choice("旁白", policy.narrator) { set(policy.copy(narrator = it)) }
                     choice("配角", policy.support) { set(policy.copy(support = it)) }
                     choice("客串", policy.guest) { set(policy.copy(guest = it)) }
-                    Hint(
-                        "专属 · 自动补写缺少的描述，交给 MOSS 建声，设计另计费。\n公用 · 自动匹配公用音色。\n手选 · 优先用你选的音色。直接配音时未选会暂停，按校对稿配音时未选会匹配公用音色。"
-                    )
-                    manual()
                     Heading("每次制作最多新增", size = 16)
                     val limits = listOf(1, 5, 10, 20, 50)
-                    Chips(limits.map { "$it 个" }, limits.indexOf(policy.limit)) {
+                    WrappedChips(limits.map { "$it 个" }, limits.indexOf(policy.limit)) {
                         set(policy.copy(limit = limits[it]))
                     }
-                    Hint("每批共用上限，设计另计 ${cfg.llmName} 和 MOSS 用量。按校对稿配音时，超出上限的角色自动匹配公用音色。")
+                    Hint("${cfg.llmName} 拟写与 MOSS 设计另计费。校对稿超限时改用公用音色。")
+                    SettingDetails("选声规则") {
+                        Hint("专属由 MOSS 建声，缺少描述时自动拟写。公用音色自动匹配。")
+                        Hint("手选角色未指定声音时，自动配音会暂停，按校对稿配音则用公用音色。")
+                        Hint("默认使用标准普通话，偏好只影响新音色。")
+                    }
                     OutlinedTextField(
                         policy.direction,
                         { set(policy.copy(direction = it.take(400))) },
@@ -222,7 +235,7 @@ private fun LazyListScope.voiceSettings(vm: Reader, cfg: Options) {
                         minLines = 2,
                         maxLines = 6,
                     )
-                    Hint("默认标准普通话，仅影响新设计。")
+                    manual()
                 } else {
                     SettingSwitch("自动匹配公用音色", policy.publicWhenOff) {
                         set(policy.copy(publicWhenOff = it))
@@ -239,7 +252,10 @@ private fun LazyListScope.productionSettings(vm: Reader, cfg: Options) {
     item { ProductionPanel(vm) }
     item {
         Panel {
-            if (cfg.usesCustom) {
+            if (cfg.usesFish) {
+                Heading(cfg.engineName)
+                Hint("逐句保存 MP3。合并朗读时接收 PCM，按句保存为 WAV，可在缓存管理中压缩。")
+            } else if (cfg.usesCustom) {
                 Heading(cfg.engineName)
                 Hint("每句单独发送，按顺序接收 MP3 或 WAV。")
             } else if (cfg.usesHub) {
@@ -260,6 +276,10 @@ private fun LazyListScope.productionSettings(vm: Reader, cfg: Options) {
                 SettingSwitch("流式合成", cfg.streaming) { vm.draft = cfg.copy(streaming = it) }
                 Hint("流式和合并音频使用 WAV，占用更多空间。")
             }
+            SettingSwitch("每章完成后自动转 MP3", cfg.autoMp3) {
+                vm.draft = cfg.copy(autoMp3 = it)
+            }
+            Hint("校验通过后删除 WAV。播放中会延后删除。")
         }
     }
 }

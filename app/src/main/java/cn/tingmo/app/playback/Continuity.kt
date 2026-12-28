@@ -72,22 +72,36 @@ internal class ListeningPlans(context: Context, private val db: Library) {
             .put("ahead", plan.ahead)
             .put("volumes", plan.volumes)
             .put("cap", plan.cap)
-        prefs.edit {
+        prefs.edit(commit = true) {
             if (sid != null) {
                 if (plan.across) putString("series.$sid", key) else remove("series.$sid")
             }
             putString(key, json.toString())
             if (reset) remove("$key.used")
+            else if (old != key) {
+                // Leaving a series from a later volume must not silently reset
+                // the cumulative ceiling shown on the settings screen.
+                putLong("$key.used", maxOf(spent(old), spent(key)).toBits())
+            }
         }
         db.changed()
     }
 
-    fun allowance(book: Long): Allowance {
+    fun allowance(book: Long, target: Long = book): Allowance {
         val key = owner(book)
         val plan = read(book)
+        check(plan.enabled && (book == target || plan.across && owner(target) == key)) {
+            "本卷不在自动合成范围内，请检查连续收听设置"
+        }
+        var last = plan.spent
         return Allowance(plan.cap, plan.spent) { value ->
             // Reserve on the synthesis worker before the network call, including after process death.
+            check(last == spent(key) && owner(book) == key && read(book) == plan.copy(spent = last) &&
+                (book == target || owner(target) == key)) {
+                "自动合成设置或用量已变化，请重新开始收听"
+            }
             check(prefs.edit().putLong("$key.used", value.toBits()).commit()) { "无法保存自动合成用量" }
+            last = value
         }
     }
 }

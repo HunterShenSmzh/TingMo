@@ -226,12 +226,12 @@ internal fun CueEditor(
                                 steps = 7,
                             )
                         } else if (
-                            !vm.options.usesHub &&
-                                !vm.options.usesCustom &&
+                            !vm.options.externalVoice &&
                                 "{{mood}}" !in vm.options.template
                         )
                             Hint("当前模板只应用停顿和注音，情绪标注保留在台本中。")
                         Hint("句末额外停顿   ${line.pause/10f} 秒")
+                        if (vm.options.usesFish) Hint("Fish Audio 将句中和句末停顿换成短停或长停，时长由模型决定。")
                         InkSlider(
                             line.pause.toFloat(),
                             { line = line.copy(pause = it.roundToInt()) },

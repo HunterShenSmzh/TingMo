@@ -13,7 +13,8 @@ internal fun voiceLabel(cfg: Options, actor: Actor, voices: List<Voice>): String
     val value = actor.binding(cfg.externalVoice, cfg.voiceScope)
     return when {
         value.isBlank() -> "待选声"
-        cfg.usesCustom -> CustomVoice.forActor(actor, cfg.custom).id.ifBlank { "接口默认" }
+        cfg.usesFish -> CustomVoice.decode(value).fishLabel()
+        cfg.usesCustom -> CustomVoice.forActor(actor, cfg.tts).id.ifBlank { "接口默认" }
         cfg.usesHub ->
             with(HubVoice.decode(value)) {
                 when {

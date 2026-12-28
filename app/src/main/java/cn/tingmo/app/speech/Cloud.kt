@@ -9,16 +9,60 @@ import okhttp3.*
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
+import okio.BufferedSink
 import org.json.JSONObject
 
-class ServiceError(val code: Int, detail: String, val retryAfterMs: Long = 0) : IOException(detail)
+class ServiceError(
+    val code: Int,
+    detail: String,
+    val retryAfterMs: Long = 0,
+    val temporaryLimit: Boolean = false,
+) : IOException(detail)
+
+// retryOnConnectionFailure(false) does not prevent OkHttp from replaying a
+// repeatable body after 503 + Retry-After: 0. Cover both JSON and multipart.
+internal class SubmitOnce(val body: RequestBody) : RequestBody() {
+    override fun contentType() = body.contentType()
+    override fun contentLength() = body.contentLength()
+    override fun isOneShot() = true
+    override fun writeTo(sink: BufferedSink) = body.writeTo(sink)
+}
+
+internal fun Response.retryAfterMs(): Long? =
+    header("Retry-After")?.trim()?.toLongOrNull()?.takeIf { it >= 0L }?.coerceAtMost(121L)?.times(1000L)
+        ?: headers.getDate("Retry-After")?.let { (it.time - System.currentTimeMillis()).coerceAtLeast(0) }
+
+// Recreate a call only for a known refusal. Unmarked quota exhaustion
+// and a delay longer than two minutes should surface directly to the user.
+internal suspend fun <T> retryTemporaryLimit(block: suspend () -> T): T {
+    var tries = 0
+    while (true) {
+        try {
+            return block()
+        } catch (e: ServiceError) {
+            if (!e.temporaryLimit || e.code != 429 || tries == 2 || e.retryAfterMs > 120000) throw e
+            waitingToSubmit {
+                currentCoroutineContext()[ProductionNetwork]?.event?.invoke("HTTP 429 · 第 ${tries + 1} 次重试")
+                delay(maxOf(e.retryAfterMs, if (tries++ == 0) 1000L else 3000L))
+            }
+        }
+    }
+}
 
 class Cloud(
     private val http: OkHttpClient = client,
     private val ds: String = "https://api.deepseek.com",
-    private val moss: String = "https://api.mosi.cn/v1/audio",
+    private val moss: String = "https://api.moss.cn/v1/audio",
     private val billing: TextBilling = DeepSeekBilling,
+    internal val mimoEndpoint: String = MIMO_ENDPOINT,
 ) {
+    init {
+        require(mimoEndpoint == MIMO_ENDPOINT ||
+            BuildConfig.DEBUG && apiEndpoint(mimoEndpoint).host == "127.0.0.1")
+    }
+
+    internal val fish by lazy { FishApi(http) }
+
     companion object {
         private val client by lazy {
             OkHttpClient.Builder()
@@ -41,21 +85,21 @@ class Cloud(
         pipe: ((Response) -> ByteArray)? = null,
         retryRateLimit: Boolean = true,
         onSent: ((Long) -> Unit)? = null,
-        reserveAgain: (() -> Unit)? = null,
+        retryBeforeSend: Boolean = false,
     ): ByteArray {
         require(key.isNotBlank()) { "请先在设置中填写 API Key" }
         val builder = Request.Builder().url(url).header("Authorization", "Bearer $key")
         body?.let {
             builder.post(
-                it.toString().toRequestBody("application/json; charset=utf-8".toMediaType())
+                SubmitOnce(it.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
             )
         }
-        multipart?.let { builder.post(it) }
+        multipart?.let { builder.post(SubmitOnce(it)) }
         val request = builder.build()
         val provider = if (url.startsWith(moss)) "MOSS" else "DeepSeek"
         val network = currentCoroutineContext()[ProductionNetwork]
         suspend fun attempt(): ByteArray {
-            network?.awaitReady()
+            waitingToSubmit { network?.awaitReady() }
             try {
                 return suspendCancellableCoroutine { cont ->
                     val attemptAt = System.currentTimeMillis()
@@ -81,19 +125,10 @@ class Cloud(
                                                     in 500..599 -> "服务暂时不可用"
                                                     else -> "请求被拒绝，请检查音色、模型和文本"
                                                 }
-                                            val seconds =
-                                                r.header("Retry-After")?.trim()?.toLongOrNull()
-                                            val wait =
-                                                seconds?.coerceIn(0, 121)?.times(1000L)
-                                                    ?: r.headers.getDate("Retry-After")?.let {
-                                                        (it.time - System.currentTimeMillis())
-                                                            .coerceAtLeast(0)
-                                                    }
-                                                    ?: 0L
                                             throw ServiceError(
                                                 r.code,
                                                 "$provider · ${r.code} $msg",
-                                                wait,
+                                                r.retryAfterMs() ?: 0L,
                                             )
                                         }
                                         onSent?.invoke(
@@ -146,15 +181,17 @@ class Cloud(
                 try {
                     return attempt()
                 } catch (e: ServiceError) {
-                    if (!retryRateLimit || rateRetries == 2 || e.code != 429) throw e
-                    delay(if (rateRetries++ == 0) 3000L else 10000L)
+                    if (!retryRateLimit || rateRetries == 2 || e.code != 429 || e.retryAfterMs > 120000) throw e
+                    waitingToSubmit {
+                        delay(maxOf(e.retryAfterMs, if (rateRetries++ == 0) 3000L else 10000L))
+                    }
                 }
             }
         }
         // Keep both counters for the entire request, even across mixed HTTP/network errors.
         // A lost response to voice creation is never replayed.
-        return if (network != null && (reserveAgain != null || request.method == "GET"))
-            network.textOrLookup(reserveAgain, ::limited)
+        return if (network != null && (retryBeforeSend || request.method == "GET"))
+            network.textOrLookup(request.method == "GET", ::limited)
         else limited()
     }
 
@@ -261,7 +298,9 @@ class Cloud(
             after = page.optString("next_cursor")
             require(after.isNotBlank() && seen.add(after) && seen.size <= 60) { "音色列表分页异常" }
         } while (true)
-        return results.values.toList().also { require(personal || it.isNotEmpty()) { "没有可用的中文音色" } }
+        // The public cache stores no status column. Exclude inactive voices before persisting.
+        return results.values.filter { personal || it.available }
+            .also { require(personal || it.isNotEmpty()) { "没有可用的中文音色" } }
     }
 
     suspend fun design(
@@ -283,7 +322,7 @@ class Cloud(
                 .put("create_voice", save)
         val obj =
             JSONObject(
-                String(fetch("$moss/voice/generations", key, request, retryRateLimit = false))
+                String(fetch("$moss/voice/generations", key, request, retryRateLimit = false, retryBeforeSend = true))
             )
         require(obj.optString("status") == "SUCCESS") { "没有收到设计结果，请先同步私有音色后再试" }
         val id = obj.optString("voice_id").takeUnless { it.isBlank() || it == "null" }
@@ -317,7 +356,7 @@ class Cloud(
         if (name.isNotBlank()) form.addFormDataPart("name", name.trim().take(50))
         val obj =
             JSONObject(
-                String(fetch("$moss/voices", key, multipart = form.build(), retryRateLimit = false))
+                String(fetch("$moss/voices", key, multipart = form.build(), retryRateLimit = false, retryBeforeSend = true))
             )
         val id = obj.getString("id")
         require(id.isNotBlank() && id != "null") { "请先同步私有音色，检查是否已注册" }
@@ -350,11 +389,11 @@ class Cloud(
         cfg: Options,
         record: (Charge) -> Unit,
     ): String {
-        if (cfg.textApi != TextApi.DEEPSEEK) return ChatCompatibility.complete(request, cfg, record)
+        if (cfg.textApi != TextApi.DEEPSEEK) return ChatCompatibility.complete(request, cfg, mimoEndpoint, record)
         val limit = billing.reservation(cfg.model, cfg.prices, request)
         val deposit = cfg.allowance?.reserve(limit)
         var sentAt = 0L
-        val result =
+        val result = try {
             JSONObject(
                 String(
                     fetch(
@@ -362,10 +401,14 @@ class Cloud(
                         cfg.llm,
                         request,
                         onSent = { sentAt = it },
-                        reserveAgain = { cfg.allowance?.reserve(limit) },
+                        retryBeforeSend = true,
                     )
                 )
             )
+        } catch (e: Exception) {
+            if (deposit != null && e.notSubmitted()) cfg.allowance?.settle(deposit, 0.0)
+            throw e
+        }
         // Bill a response with usage even when its content needs another pass.
         val receipt = billing.receipt(cfg.model, cfg.prices, result, sentAt)
         record(receipt)

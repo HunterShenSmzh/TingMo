@@ -50,11 +50,13 @@ internal class FolderImport {
         var added = 0
         for ((folder, files) in volumes) {
             val candidates = mutableMapOf<Long, VolumeTitle>()
+            val numeric = mutableSetOf<Long>()
             for ((id, file) in files) {
                 val book = index[id] ?: continue
                 if (copies[id] != 1) continue
                 val stem = file.substringBeforeLast('.').trim()
                 folderVolume(stem, book.name)?.let { candidates[id] = it }
+                if (Normalizer.normalize(stem, Normalizer.Form.NFKC).all(Char::isDigit)) numeric += id
             }
             val labels = candidates.values.map { it.series }.filter { it.isNotBlank() }
             val common = labels.groupingBy { it }.eachCount().maxByOrNull { it.value }?.key
@@ -63,9 +65,17 @@ internal class FolderImport {
                 volume.series.isBlank() || coherent && (labels.size >= 2 ||
                     relatedTitles(volume.series, folder.title.seriesKey()))
             }.mapValues { it.value.number }
-            // A repeated number can mean separate editions, parts, or unrelated works.
-            val unambiguous = numbers.entries.groupBy { it.value }.toSortedMap()
-                .values.mapNotNull { it.singleOrNull()?.key }
+            // An unrelated title ending in e.g. "Vol. 1" must not remove 01 from a
+            // 00, 01, 02 sequence. Two numeric files with the same number remain ambiguous.
+            val byNumber = numbers.entries.groupBy { it.value }.toSortedMap()
+            val numbered = byNumber.mapValues { (_, entries) ->
+                entries.singleOrNull { it.key in numeric }?.key
+            }
+            val unambiguous = byNumber.mapNotNull { (number, entries) ->
+                entries.singleOrNull()?.key ?: numbered[number]?.takeIf {
+                    numbered[number - 1] != null || numbered[number + 1] != null
+                }
+            }
             if (unambiguous.isNotEmpty()) added += db.joinFolder(folder, unambiguous)
         }
         // The nested saveSeries notification may have been observed before the outer commit.

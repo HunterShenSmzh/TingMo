@@ -45,14 +45,24 @@ class ProductionNetworkTest {
         var charges = 0
         var sends = 0
         val failure = runCatching {
-            session.textOrLookup({ charges++ }) {
+            session.textOrLookup(readOnly = false) {
                 sends++
+                if (sends > 1) charges++
                 throw NetworkDrop("DeepSeek", if (sends == 1) UnknownHostException() else SocketTimeoutException())
             }
         }
         assertTrue(failure.exceptionOrNull() is NetworkDrop)
-        assertEquals(3, sends)
+        assertEquals(2, sends)
         assertEquals(1, charges)
+        var reads = 0
+        val get = runCatching {
+            session.textOrLookup(readOnly = true) {
+                reads++
+                throw NetworkDrop("Fish Audio", SocketTimeoutException())
+            }
+        }
+        assertTrue(get.exceptionOrNull() is NetworkDrop)
+        assertEquals(4, reads)
         Unit
     }
 

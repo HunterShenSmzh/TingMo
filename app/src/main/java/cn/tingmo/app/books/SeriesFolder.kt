@@ -268,9 +268,16 @@ internal fun SeriesFolder(
                                 else {
                                     Column(Modifier.weight(1f)) {
                                         Heading(series.title, size = 21, limit = 1)
+                                        val slot = drag?.target?.book?.id?.let(order::indexOf) ?: -1
                                         Hint(
-                                            if (selected == null) "${order.size} 卷"
-                                            else "已选 ${order.count { it in selected }} 卷"
+                                            when {
+                                                selected != null -> "已选 ${order.count { it in selected }} 卷"
+                                                holding && !outside && slot >= 0 ->
+                                                    "第 ${slot / capacity + 1} 页 · 第 ${slot + 1} 位"
+                                                holding && !outside -> "第 ${pager.currentPage + 1} / $pages 页"
+                                                else -> "${order.size} 卷"
+                                            },
+                                            limit = 1,
                                         )
                                     }
                                     if (selected == null)
@@ -517,23 +524,7 @@ internal fun FolderPages(
                                 ) {
                                     ShelfCover(drag, ShelfRow(b), width)
                                 }
-                                if (caption.number != null)
-                                    Text(
-                                        caption.number.toString(),
-                                        Modifier.align(Alignment.BottomEnd)
-                                            .background(
-                                                Color.Black.copy(.65f),
-                                                RoundedCornerShape(
-                                                    topStart = 8.dp,
-                                                    bottomEnd = 8.dp,
-                                                ),
-                                            )
-                                            .padding(horizontal = 6.dp, vertical = 1.dp),
-                                        fontSize = 11.sp,
-                                        lineHeight = 14.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = Color.White,
-                                    )
+                                caption.number?.let { VolumeBadge(it) }
                             }
                             Spacer(Modifier.height(7.dp))
                             ShelfLabel(caption.text)

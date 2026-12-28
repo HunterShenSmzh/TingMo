@@ -77,17 +77,26 @@ internal fun List<TextRule>.silences(c: Cue) =
             it != c.text && it.codePoints().noneMatch(Character::isLetterOrDigit)
         }
 
+// Fish rejects punctuation-only inputs. Preserve the script row and timing even for "……".
+internal fun List<TextRule>.silences(c: Cue, cfg: Options): Boolean {
+    if (silences(c)) return true
+    if (!cfg.usesFish) return false
+    val line = forSpeech(c)
+    return line.speech.ifBlank { line.text }.codePoints().noneMatch(Character::isLetterOrDigit)
+}
+
 internal fun Library.revoiceLines(
     ch: Long,
     role: String,
     tag: String,
     rules: List<TextRule>,
+    cfg: Options,
 ): Pair<List<Cue>, List<Cue>> {
     // Only the in-memory work list is marked unrendered. Existing files stay playable until commit.
     val (silent, lines) =
         oldClips(ch, role, tag)
             .map { it.copy(clip = "", size = 0, duration = 0) }
-            .partition(rules::silences)
+            .partition { rules.silences(it, cfg) }
     return silent to lines.map(rules::forSpeech)
 }
 
@@ -125,7 +134,7 @@ internal suspend fun Library.revoicePlan(book: Long, role: String, cfg: Options)
     include(tag)
     for (id in ids) {
         currentCoroutineContext().ensureActive()
-        val (silent, lines) = revoiceLines(id, role, tag, rules)
+        val (silent, lines) = revoiceLines(id, role, tag, rules, effective)
         count += lines.size + silent.size
         include(id.toString())
         include(lines.joinToString(",") { it.id.toString() })

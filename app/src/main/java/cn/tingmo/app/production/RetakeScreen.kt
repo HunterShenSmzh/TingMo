@@ -45,11 +45,13 @@ internal fun ColumnScope.RetakeScreen(vm: Reader, book: Book, version: Int, runn
     val shown =
         remember(data, query) {
             data.rows.filter {
-                query.isBlank() || it.text.contains(query, true) || it.no.toString() == query
+                query.isBlank() || it.text.contains(query, true) ||
+                    it.reason.contains(query, true) || it.no.toString() == query
             }
         }
     val affected = data.rows.filter { it.changed }
-    val continuous = data.rows.count { it.continuous }
+    val repairs = data.rows.count { it.reason == HUB_TRUNCATED }
+    val continuous = data.rows.count { it.continuous } - repairs
     val picked = remember(data, chosen) { data.rows.filter { it.place in chosen } }
     LazyColumn(
         Modifier.weight(1f),
@@ -59,13 +61,14 @@ internal fun ColumnScope.RetakeScreen(vm: Reader, book: Book, version: Int, runn
         item {
             Panel {
                 Heading("受影响的录音", size = 18)
-                if (affected.isNotEmpty() || continuous == 0)
+                if (affected.isNotEmpty() || continuous + repairs == 0)
                     Hint(
                         "${affected.map { it.no }.distinct().size} 章 · ${affected.size} 句有变化 · ${data.unchanged} 句可沿用"
                     )
-                if (data.skipped > 0) Hint("跳过 ${data.skipped} 句单音色、其他模型或设置不匹配的录音。")
-                if (data.rows.any { it.legacy }) Hint("旧版录音没有逐句参数记录，需手动选择。")
-                if (continuous > 0) Hint("有 $continuous 处旧录音可改为整句连读。手动勾选后才会重配。")
+                if (data.skipped > 0) Hint("跳过 ${data.skipped} 句单音色或设置不匹配的录音。")
+                if (data.rows.any { it.legacy }) Hint("旧版录音缺少逐句参数，需手动勾选。")
+                if (repairs > 0) Hint("Hub 合并漏读 $repairs 处，可搜索「漏读」筛选。", tint = colors.primary)
+                if (continuous > 0) Hint("$continuous 处旧录音可勾选改为整句连读。")
                 if (data.rows.isNotEmpty()) {
                     OutlinedTextField(
                         query,
@@ -125,6 +128,11 @@ internal fun ColumnScope.RetakeScreen(vm: Reader, book: Book, version: Int, runn
                 if (joined && picked.size == 1) "整句连读 · ${plan.chosen.size} 个片段"
                 else "${plan.chosen.map { it.chapter }.distinct().size} 章 · ${picked.size} 句"
             )
+            Heading("语音 · " + plan.estimate.cost(cfg), limit = Int.MAX_VALUE)
+            FeeBudget(vm.production.cap, plan.estimate.price)
+            Hint("逐句成功后替换，可对比上版。未完成的句子保留原录音。", tint = colors.onSurface)
+            Hint(cfg.speechDestination())
+            Hint("仅处理有权使用的内容")
             var expanded by remember { mutableStateOf(false) }
             if (picked.size > 1)
                 TextButton({ expanded = !expanded }) { Text(if (expanded) "收起清单" else "查看所选台词") }
@@ -137,15 +145,15 @@ internal fun ColumnScope.RetakeScreen(vm: Reader, book: Book, version: Int, runn
                         )
                     }
                 }
-            if (joined) {
-                Text("预计合成 ${plan.requests} 次 · ${plan.estimate.characters} 字符")
-                if (plan.estimate.reused > 0) Hint("复用 ${plan.estimate.reused} 个片段")
-                if (plan.estimate.silent > 0) Hint("静音 ${plan.estimate.silent} 个片段")
-            } else Text(plan.estimate.detail())
-            Heading(cfg.engineName + " · " + plan.estimate.cost(cfg), size = 16)
-            if (vm.production.cap > 0) Hint("本批预算 " + vm.production.cap.yuan())
-            Hint("只发送所选朗读稿。逐句成功后替换，可对比上版。未成功的句子保留原录音。")
-            if (!cfg.externalVoice) Hint(MOSS_RETRY_NOTICE)
+            FeeDetails {
+                if (joined) {
+                    Hint("预计合成 ${plan.requests} 次 · ${plan.estimate.characters} " +
+                        if (cfg.usesFish) "字节" else "字符")
+                    if (plan.estimate.reused > 0) Hint("复用 ${plan.estimate.reused} 个片段")
+                    if (plan.estimate.silent > 0) Hint("静音 ${plan.estimate.silent} 个片段")
+                } else Hint(plan.estimate.detail(cfg))
+                SpeechBillingNotes(cfg)
+            }
             MainButton("确认重配", Modifier.fillMaxWidth(), !vm.working) {
                 confirm = null
                 vm.startRetakes(plan)

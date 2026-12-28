@@ -229,6 +229,7 @@ class TranslationTest {
         reply("""{"lines":[[2,"错位"],[1,"错位"]]}""")
         assertTrue(runCatching { studio.produce(ch, cfg) {} }.exceptionOrNull() is MarkError)
         assertTrue(db.lines(ch.id).all { it.dub == null && it.clip.isBlank() })
+        assertTrue(db.cast(book).all { it.hubBinding(cfg.voiceScope).isBlank() })
         assertEquals(1, server.requestCount)
         assertEquals("DeepSeek", db.charges(book).single().charge.meter.provider)
     }

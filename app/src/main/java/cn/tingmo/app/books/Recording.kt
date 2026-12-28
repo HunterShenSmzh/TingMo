@@ -55,6 +55,31 @@ internal fun Library.recording(key: String): Recording {
     }.firstOrNull() ?: Recording(normal, size = 0)
 }
 
+// A compressed take is still a cache hit. Give each consuming line its own foreign key
+// so deleting the first book cannot orphan a later chapter using the same bytes.
+internal fun Library.cachedPart(id: Int, original: String): Library.Saved? =
+    query(
+        """SELECT p.part,l.duration,p.size FROM mp3_parts p
+           JOIN lines l ON l.ch=p.ch AND l.num=p.num AND l.clip=p.part AND l.size=p.size
+           WHERE p.original=? LIMIT 1""", original
+    ) { Library.Saved(id, getString(0), getLong(1), getLong(2), packed = true) }
+        .firstOrNull()?.takeIf { it.ms > 0 && it.bytes > 0 && recording(it.hash).size == it.bytes }
+
+internal fun SQLiteDatabase.attachPackedClip(ch: Long, take: Library.Saved): Library.Saved {
+    if (!take.packed) return take
+    val part = rawQuery("SELECT ch,num,pack,start FROM mp3_parts WHERE part=?", arrayOf(take.hash)).use {
+        check(it.moveToFirst()) { "缓存已变化，请重试" }
+        if (it.getLong(0) == ch && it.getInt(1) == take.id) return take
+        "reuse|$ch|${take.id}|${it.getString(2)}|${it.getLong(3)}".digest()
+    }
+    execSQL(
+        """INSERT OR IGNORE INTO mp3_parts
+           SELECT ?,pack,?,?,original,start,size,crc,total,head,tail FROM mp3_parts WHERE part=?""",
+        arrayOf<Any>(part, ch, take.id, take.hash),
+    )
+    return take.copy(hash = part)
+}
+
 internal fun Library.livePacks(): Set<String> {
     writableDatabase.execSQL(
         """DELETE FROM mp3_parts WHERE

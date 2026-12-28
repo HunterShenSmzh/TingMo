@@ -33,7 +33,7 @@ internal fun HubServiceFields(vm: Reader) {
         label = { Text("服务器地址") },
         placeholder = { Text("局域网 IP:端口") },
     )
-    Hint("仅连接可信内网。HTTP 明文传输，无需密钥。")
+    Hint("HTTP 明文传输，仅连接可信内网。")
     Row(verticalAlignment = Alignment.CenterVertically) {
         Heading("朗读模型", Modifier.weight(1f), 16)
         TextButton(
@@ -57,7 +57,7 @@ internal fun HubServiceFields(vm: Reader) {
     if (catalog != null) {
         if (ready.isEmpty()) Hint("此模型暂无就绪实例，可先保存设置。")
         else
-            Chips(
+            WrappedChips(
                 listOf("自动选择") + ready.map { it.name.ifBlank { it.id } + " " + it.backend },
                 if (h.instance.isBlank()) 0
                 else
@@ -77,14 +77,15 @@ internal fun HubServiceFields(vm: Reader) {
     )
     if (model.hasSeed || model.hasGuidance || model.extraKeys.isNotEmpty())
         TextButton({ advanced = true }) { Text(if (h.extra.isBlank()) "合成参数" else "合成参数 · 自定义") }
-    MainButton("保存并检测连接", Modifier.fillMaxWidth(), vm.busy.isEmpty() && h.address.isNotBlank()) {
-        vm.save(3)
+    OutlinedButton({ vm.save(3) }, Modifier.fillMaxWidth(), shape = small,
+        enabled = vm.busy.isEmpty() && h.address.isNotBlank()) {
+        Text("保存并检测连接")
     }
     if (vm.busy == "检查 audio.cpp Hub" || vm.busy == "查询 Hub 目录")
         LinearProgressIndicator(Modifier.fillMaxWidth())
     HorizontalDivider()
     OutlinedButton({ tools = true }, Modifier.fillMaxWidth(), shape = small) {
-        Text("音频工具 · 识别、对齐、分离等")
+        Text("音频工具")
     }
     if (tools) HubTools(vm, h.address) { tools = false }
     if (choose)
@@ -231,7 +232,7 @@ private fun HubReference(
     if (ref.isBlank()) {
         if (address.isBlank()) Hint("请先填写服务器地址")
         OutlinedButton({ importing = true }, enabled = address.isNotBlank()) {
-            Text(if (emotion) "选择情绪参考音" else if (model.needsRef) "选择参考音 · 必填" else "选择参考音")
+            Text(if (emotion) "选择情绪参考音" else if (model.autoReference) "指定参考音 · 可选" else "选择参考音")
         }
     } else {
         val server = remember(ref) { HubReferences(vm.app).serverId(ref) != null }
@@ -261,7 +262,7 @@ private fun HubReference(
                                 vm.app.contentResolver.openInputStream(uri)?.use {
                                     it.readLimited(32 * 1024 * 1024)
                                 } ?: error("无法读取音频")
-                            hubPcm(bytes)
+                            hubPcm(bytes).also { it.checkSample() }
                         }
                         require(pcm.ms in 2000..20000) { "请选择 2 至 20 秒的参考音" }
                         state = "已选择 · ${pcm.ms/1000.0} 秒"
@@ -367,7 +368,7 @@ private fun HubReference(
 }
 
 @Composable
-private fun HubTry(vm: Reader, settings: HubSettings, voice: HubVoice?, libraryId: String? = null) {
+private fun HubTry(vm: Reader, settings: HubSettings, voice: HubVoice?, libraryId: String? = null, narrator: Boolean = false) {
     val scope = rememberCoroutineScope()
     var job by remember { mutableStateOf<Job?>(null) }
     var state by remember { mutableStateOf("") }
@@ -390,23 +391,28 @@ private fun HubTry(vm: Reader, settings: HubSettings, voice: HubVoice?, libraryI
                 job = scope.launch {
                     try {
                         state = "连接 Hub…"
-                        val cfg = vm.options.copy(hub = settings, provider = HubSpeech)
+                        val cfg = (if (narrator) vm.draft else vm.options)
+                            .copy(hub = settings, provider = HubSpeech)
                         val wave =
                             if (libraryId != null)
                                 withContext(Dispatchers.IO) {
                                     hubPcm(AudioCppHub(settings.address).voiceAudio(libraryId))
                                 }
                             else {
-                                val preset = checkNotNull(voice)
                                 settings.validate()
-                                require(
-                                    vm.apiSecrets.none {
-                                        it.isNotBlank() &&
-                                            (it in preset.prompt || it in settings.extra)
+                                cfg.validateApiSecrets()
+                                require(vm.apiSecrets.none {
+                                    it in checkNotNull(voice).prompt || it in settings.extra
+                                }) { "请勿在音色参数中填写密钥" }
+                                val session = HubSession(vm.app, settings)
+                                session.configureSources(vm.app.api, cfg)
+                                val preset = if (narrator && cfg.autoHubReference && voice?.ref?.isEmpty() == true)
+                                    withContext(Dispatchers.IO) {
+                                        session.auto.solo(language = if (settings.model.japaneseCaption) "Japanese" else "Chinese") {
+                                            label -> scope.launch { state = label }
+                                        }
                                     }
-                                ) {
-                                    "请勿在音色参数中填写密钥"
-                                }
+                                else checkNotNull(voice)
                                 val req =
                                     HubSpeech.render(
                                         Cue(
@@ -421,7 +427,7 @@ private fun HubTry(vm: Reader, settings: HubSettings, voice: HubVoice?, libraryI
                                         cfg,
                                     )
                                 withContext(Dispatchers.IO) {
-                                    HubSession(vm.app, settings).speak(req) { label ->
+                                    session.speak(req) { label ->
                                         scope.launch { state = label }
                                     }
                                 }
@@ -490,7 +496,6 @@ internal fun HubVoiceSettings(vm: Reader) {
     Panel {
         val m = h.model
         Heading(m.label)
-        Hint(m.hint)
         Heading("旁白与单音色", size = 17)
         HubPresets(m, h.speaker) { update(h.copy(speaker = it)) }
         if (m.allowsPrompt)
@@ -505,19 +510,30 @@ internal fun HubVoiceSettings(vm: Reader) {
         HubReference(vm, h, h.reference) { update(vm.draft.hub.copy(reference = it)) }
         if (m.acceptsEmotionRef) {
             Heading("情绪参考音 · 可选", size = 16)
-            Hint("为此模型的所有角色指定语气。选用后覆盖逐句情绪，与情绪文本、向量互斥。")
+            Hint("覆盖所有角色的逐句情绪，不能同时用情绪文本或向量。")
             HubReference(vm, h, h.emotionRef, emotion = true) {
                 update(vm.draft.hub.copy(emotionRef = it))
             }
         }
-        HubTry(vm, h, runCatching { h.solo().also { it.validateFor(m) } }.getOrNull())
-        if (m.needsRef) Hint("多角色制作前，请先在书籍的「角色与音色」中为各角色选择参考音。")
+        if (vm.draft.autoHubReference) {
+            val sample = vm.draft.samples
+            when {
+                sample.primary != SampleSource.HUB ->
+                    Hint("新角色由${sample.primary.label}制样，上传到当前 Hub。")
+                sample.hubModel.isNotBlank() ->
+                    Hint("新角色优先用同服 ${HubModels.get(sample.hubModel).label} 制样。")
+                else ->
+                    Hint("新角色优先匹配 Hub 音色库，缺少时由同服模型制样。")
+            }
+            if (m.autoReference) Hint("无参考音时可上传手机离线朗读的固定样句。")
+        }
+        HubTry(vm, h, h.solo(), narrator = true)
         if (m.allowsPrompt) {
             HorizontalDivider()
             Heading("新角色选声", size = 17)
             if (m.canPin) {
                 Toggle("固定样音", h.pin) { update(h.copy(pin = it)) }
-                Hint("为旁白和主配角生成一次样音，后续章节沿用。")
+                Hint("旁白和主配角的样音跨章沿用。")
             }
             Toggle("${vm.draft.llmName} 拟写人物声音", h.describe) { update(h.copy(describe = it)) }
             if (h.describe)
@@ -532,9 +548,11 @@ internal fun HubVoiceSettings(vm: Reader) {
                     minLines = 2,
                     maxLines = 5,
                 )
-            Hint("已绑定的角色继续沿用原音色。")
+            else Hint(
+                if (m.presetStyle) "自动分配内置音色，已有绑定保留。"
+                else "按角色资料生成描述，已有绑定保留。"
+            )
         }
-        MainButton("保存选声设置", Modifier.fillMaxWidth(), vm.busy.isBlank()) { vm.save() }
     }
 }
 
@@ -556,6 +574,7 @@ internal fun HubActorDialog(
     var pin by remember { mutableStateOf(first.pin) }
     var speaker by remember { mutableStateOf(first.speaker.ifBlank { model.defaultVoice }) }
     var ref by remember { mutableStateOf(first.ref) }
+    var pickedReference by remember { mutableStateOf(false) }
     var seed by remember { mutableStateOf(first.seed.toString()) }
     val other =
         data.people.filter { it.name != actor.name }.flatMap { it.aliases + it.name }.toSet()
@@ -567,7 +586,10 @@ internal fun HubActorDialog(
                 alias.size <= 16 &&
                 alias.none { it in other || it.length > 20 }))
     val voice = runCatching {
-        HubVoice(prompt.trim(), seed.toInt(), pin && model.canPin, ref, speaker).also {
+        HubVoice(prompt.trim(), seed.toInt(), pin && model.canPin, ref, speaker,
+            sourceId = if (pickedReference || pick != null) "" else first.sourceId,
+            sampleLanguage = first.sampleLanguage,
+        ).also {
             it.validateFor(model)
         }
     }
@@ -621,24 +643,35 @@ internal fun HubActorDialog(
                 label = { Text("声音种子") },
             )
         if (model.canPin && ref.isEmpty()) Toggle("生成并固定样音", pin) { pin = it }
-        HubReference(vm, cfg.hub, ref) { ref = it }
-        HubTry(vm, cfg.hub, voice)
+        HubReference(vm, cfg.hub, ref) {
+            pickedReference = true
+            ref = it
+        }
+        val automatic = pick == null && cfg.autoHubReference && ref.isBlank() &&
+            (model.autoReference || actor.hubBinding(model.id).isBlank() && voice == first)
+        if (automatic) Hint("保存后，制作时会为该角色自动匹配音色。")
+        else {
+            if (model.autoReference && ref.isBlank())
+                Hint(if (model.needsRef) "全系列手选时请指定参考音。未绑定角色在制作时会自动选声。"
+                    else "不选参考音将为全系列固定使用模型默认声。")
+            HubTry(vm, cfg.hub, voice)
+        }
         if (!valid) Hint("请检查角色名和别名是否为空、超长或重复。", tint = colors.error)
         if (actor.appearances > 0 && actor.hubBinding(model.id) != voice?.encode())
             Hint("保存后可在角色卡片重配旧音频。")
         MainButton(
-            if (pick == null) "保存音色" else "选用此音色",
+            if (automatic) "保存并自动选声" else if (pick == null) "保存音色" else "选用此音色",
             Modifier.fillMaxWidth(),
             valid &&
-                voice != null &&
+                (automatic || voice != null) &&
                 !vm.working &&
                 vm.apiSecrets.none { it.isNotBlank() && it in prompt },
         ) {
-            save(checkNotNull(voice).encode())
+            save(if (automatic) "" else checkNotNull(voice).encode())
         }
         if (pick == null && actor.hubBinding(model.id).isNotBlank())
             TextButton({ save("") }, enabled = valid && !vm.working) {
-                Text(if (model.needsRef) "清除此模型的绑定" else "清除绑定，下次自动选声")
+                Text("清除绑定，下次自动选声")
             }
     }
 }

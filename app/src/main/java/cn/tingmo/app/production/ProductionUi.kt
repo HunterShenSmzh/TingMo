@@ -15,7 +15,8 @@ import androidx.compose.ui.unit.dp
 internal fun EngineChapter(vm: Reader, ch: Chapter, primary: Boolean = ch.ready == 0) {
     val http = remember { EngineStore(vm.app).load().http }
     val label = if (http) "用自选引擎朗读本章" else "用系统语音朗读本章"
-    val read = chapterNarration(vm, ch)
+    // This button explicitly names the system or HTTP engine. A saved AI plan must not reroute it.
+    val read = chapterNarration(vm, ch, usePlan = false)
     if (primary) MainButton(label, Modifier.fillMaxWidth(), !vm.working, click = read)
     else
         FilledTonalButton(read, Modifier.fillMaxWidth(), enabled = !vm.working) {
@@ -27,7 +28,12 @@ internal fun List<Chapter>.firstNarration(reading: Long): Chapter? =
     firstOrNull { it.id == reading && it.chars > 0 } ?: firstOrNull { it.chars > 0 }
 
 @Composable
-internal fun chapterNarration(vm: Reader, ch: Chapter, fromBook: Book? = null): () -> Unit {
+internal fun chapterNarration(
+    vm: Reader,
+    ch: Chapter,
+    fromBook: Book? = null,
+    usePlan: Boolean = true,
+): () -> Unit {
     var text by remember(ch.id) { mutableStateOf<Filtered?>(null) }
     var continuous by remember(ch.id) { mutableStateOf(false) }
     if (continuous) {
@@ -43,7 +49,7 @@ internal fun chapterNarration(vm: Reader, ch: Chapter, fromBook: Book? = null): 
     }
     return {
         vm.run("读取正文") {
-            if (vm.io { vm.app.plans.read(ch.book).enabled }) {
+            if (usePlan && vm.io { vm.app.plans.read(ch.book).enabled }) {
                 vm.autoListen(ch)
                 return@run
             }
@@ -88,7 +94,7 @@ internal fun ProductionPanel(vm: Reader) {
             var ahead by remember { mutableIntStateOf(cfg.ahead) }
             Chips(listOf("多角色", "单音色"), if (solo) 1 else 0) { solo = it == 1 }
             if (solo) {
-                Hint("新章用本地分句和指定音色，全文翻译会调用语言模型。完整角色台本保留，不会改动原绑定。为防串音，切换已制作章节的模式前需重置该章。")
+                Hint("本地分句，全文翻译需调用文字模型。保留角色台本和音色，已制作章节需重置后再切换。")
                 if (usesHub) Hint("使用「选声」中的 ${vm.draft.engineName} 旁白音色。")
                 else {
                     OutlinedTextField(
@@ -120,14 +126,16 @@ internal fun ProductionPanel(vm: Reader) {
                 label = { Text("人民币元 · 留空不限制") },
             )
             Hint(
-                if (vm.draft.usesCustom || vm.draft.textApi != TextApi.DEEPSEEK)
-                    "使用预算需填写所用兼容接口单价，免费填 0。试听不计入预算。"
+                if (vm.draft.usesFish)
+                    "Fish 按 UTF-8 字节计费，付费模型需填写美元折算汇率。"
+                else if (vm.draft.usesCustom || vm.draft.textApi != TextApi.DEEPSEEK)
+                    "请填写接口单价，免费填 0。试听不计入预算。"
                 else if (usesHub) "AudioCppHub 本地计数，预算仅用于 DeepSeek。"
-                else "按最高费率预留，收到用量后按请求发送时段结算。包含批内设计样音，不含手工试听及其他引擎。"
+                else "按最高费率预留，按请求时段结算。含批内设计样音，不含手工试听和其他引擎。"
             )
             Heading("自动预制", size = 16)
             Chips(listOf("关闭", "1 章", "2 章", "3 章", "4 章", "5 章"), ahead) { ahead = it }
-            Hint("开启后，单章制作时自动加入紧随其后的未完成章节，开始前一起确认。需设费用上限。纯阅读和播放缓存不会触发付费请求。")
+            Hint("需设费用上限。制作单章时一并确认后续未完成章节，阅读和播放缓存不触发预制。")
             val price = if (cap.isBlank()) 0.0 else cap.toDoubleOrNull()
             val ok =
                 price != null &&
@@ -192,6 +200,7 @@ internal fun JobsDialog(vm: Reader) {
                     group.cue > 0 -> "第 ${group.cue} 句"
                     group.mode == 1 -> "台本与译稿"
                     group.mode == REVIEWED_AUDIO -> "按校对稿配音"
+                    group.mode == DIRECT_TEXT -> "原文直读"
                     else -> "合成音频"
                 }
             return "$book · $mode · ${group.ids.size} 章"

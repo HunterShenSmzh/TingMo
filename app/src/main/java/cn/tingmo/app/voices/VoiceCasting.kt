@@ -27,30 +27,23 @@ class VoiceCasting(private val db: Library, private val api: Cloud, private val 
         val missing = cast.filter { it.name in spoken && it.voice.isBlank() }.sortedWith(voiceOrder)
         if (missing.isEmpty()) return cast.associateBy { it.name }
         missing.firstOrNull { it.designPending }?.let { error(uncertain(it.name)) }
-        val reviewed =
-            if (ch.queue == REVIEWED_AUDIO)
-                ReviewedVoices().apply { include(missing, cfg, created + skippedDesigns) }
-            else null
-        val manual = missing.filter { reviewed == null && policy.mode(it) == VoiceMode.MANUAL }
+        checkSeriesPending(ch.book, missing)
+        val manual = missing.filter { ch.queue != REVIEWED_AUDIO && policy.mode(it) == VoiceMode.MANUAL }
         check(manual.isEmpty()) {
             val names = manual.take(4).joinToString("、") { it.name }
             val count = if (manual.size > 4) "等 ${manual.size} 人" else ""
             "请到「角色与音色」为${names}${count}手动选声，再继续合成"
         }
-        val public =
-            reviewed?.publicVoices
-                ?: missing
-                    .filter { policy.mode(it) == VoiceMode.PUBLIC }
-                    .mapTo(linkedSetOf()) { it.name }
-        val custom = missing.filter {
-            if (reviewed == null) policy.mode(it) == VoiceMode.CUSTOM
-            else it.name in reviewed.designs
-        }
+        // Use the same plan for reviewed, direct and continuous production. The cap
+        // limits paid designs, not the number of speakers in the story.
+        val plan = ReviewedVoices().apply { include(missing, cfg, created + skippedDesigns) }
+        val public = plan.publicVoices
+        val custom = missing.filter { it.name in plan.designs }
+        if (plan.overLimit > 0) report("已达本次设计上限，其余角色自动匹配公用音色")
         if (custom.isNotEmpty()) {
             val designer = checkNotNull(cfg.provider.designer) { "当前语音模型不支持专属音色，请在设置中关闭自动设计" }
             val limit = policy.limit.coerceIn(1, 50)
-            val allowed = custom.take((limit - created).coerceAtLeast(0))
-            for (batch in allowed.chunked(VoiceDirector.BATCH)) {
+            for (batch in custom.chunked(VoiceDirector.BATCH)) {
                 currentCoroutineContext().ensureActive()
                 val contexts = batch.map { VoiceDirector.context(it, lines) }
                 val needsBrief = contexts.filter { it.actor.brief.isBlank() }
@@ -62,8 +55,7 @@ class VoiceCasting(private val db: Library, private val api: Cloud, private val 
                         try {
                             api.describe(needsBrief, cast, cfg) { db.spend(ch.book, it) }
                                 .also { db.storeBriefs(ch.book, it) }
-                        } catch (e: MarkError) {
-                            if (reviewed == null) throw e
+                        } catch (_: MarkError) {
                             report("声音描述不完整，改用公用音色")
                             skippedDesigns += needsBrief.size
                             public.addAll(needsBrief.map { it.actor.name })
@@ -75,6 +67,12 @@ class VoiceCasting(private val db: Library, private val api: Cloud, private val 
                     if (a.name in public) continue
                     val brief = a.brief.ifBlank { briefs.getValue(a.name) }
                     val line = ctx.sample()
+                    if (cfg.provider === MossSpeech) {
+                        require(cfg.moss.isNotBlank()) { "请先在设置中填写 MOSS 密钥" }
+                        require(brief.trim().length in 1..800 && line.trim().length in 1..300) {
+                            "请检查「${a.name}」的声音描述和试听文本"
+                        }
+                    }
                     report("MOSS 设计音色 · ${a.name}（${created+1}/$limit）")
                     gate.await()
                     currentCoroutineContext().ensureActive()
@@ -84,42 +82,75 @@ class VoiceCasting(private val db: Library, private val api: Cloud, private val 
                             design = true,
                             prices = cfg.prices,
                         )
-                    cfg.allowance?.reserve(cost.high)
-                    db.reserveVoice(ch.book, a.name, brief)
+                    currentCoroutineContext()[ProductionNetwork]?.awaitReady()
+                    val hold = cfg.allowance?.reserve(cost.high)
+                    try {
+                        db.write {
+                            checkSeriesPending(ch.book, listOf(a))
+                            db.reserveVoice(ch.book, a.name, brief)
+                        }
+                    } catch (e: Exception) {
+                        if (hold != null) cfg.allowance?.settle(hold, 0.0)
+                        throw e
+                    }
                     try {
                         val v = designer.create(api, cfg, brief, line)
                         db.bindDesigned(ch.book, a.name, cfg.moss, v, cost)
                         created++
-                    } catch (e: CancellationException) {
-                        throw e
                     } catch (e: Exception) {
-                        if (
-                            e is ServiceError &&
-                                e.code in setOf(400, 401, 402, 403, 404, 413, 422, 429)
-                        ) {
+                        if (e.notSubmitted()) {
+                            if (hold != null) cfg.allowance?.settle(hold, 0.0)
                             db.releaseVoice(ch.book, a.name)
                             throw e
                         }
+                        if (e is CancellationException) throw e
                         throw IllegalStateException(uncertain(a.name), e)
                     }
                 }
                 cast = db.cast(ch.book)
             }
-            check(allowed.size == custom.size) { "已达到本次 $limit 个专属音色的上限。已有绑定已保存，确认后可继续合成" }
         }
         if (public.isNotEmpty()) {
             report("自动匹配公用音色 · ${public.size} 人")
-            val pool =
-                db.voices()
-                    .filter { it.available && !it.personal }
-                    .ifEmpty {
-                        report("同步公用音色")
-                        cfg.provider.voices(api, cfg).also { db.saveVoices(it) }
-                    }
-            cast = Casting.assign(db.cast(ch.book), pool, public, db.seriesVoiceIds(ch.book))
-            db.actors(ch.book, cast.filter { it.name in public })
+            val reserved = reservedVoices(ch.book)
+            val used = reserved + cast.map { it.voice }
+            val cached = db.voices().filter { it.available && !it.personal && !it.hidden }
+            val strict = cfg.provider === MossSpeech
+            val pool = if (cached.isEmpty() || strict && cached.count { it.id !in used } < public.size) {
+                report("同步公用音色")
+                cfg.provider.voices(api, cfg).also { db.saveVoices(it) }
+            } else cached
+            db.write {
+                cast = Casting.assign(db.cast(ch.book), pool, public, reservedVoices(ch.book), distinct = strict)
+                db.actors(ch.book, cast.filter { it.name in public })
+            }
         }
         return cast.associateBy { it.name }
+    }
+
+    private fun reservedVoices(book: Long): Set<String> {
+        val sid = db.seriesId(book) ?: return emptySet()
+        return db.seriesPeople(sid).mapNotNullTo(hashSetOf()) { it.actor.voice.takeIf(String::isNotBlank) }
+    }
+
+    private fun checkSeriesPending(book: Long, roles: List<Actor>) {
+        val sid = db.seriesId(book) ?: return
+        val pending = db.query(
+            """SELECT r.book,r.name FROM roles r JOIN series_books s ON s.book=r.book
+            WHERE s.sid=? AND r.book<>? AND r.designPending=1""",
+            sid, book,
+        ) { getLong(0) to getString(1) }
+        if (pending.isEmpty()) return
+        val people = db.seriesPeople(sid)
+        val local = db.localVoices(book)
+        val wanted = roles.filterNot { it.name in local }.map { people.match(it)?.actor?.name ?: it.name }
+        for ((other, name) in pending) {
+            if (name in db.localVoices(other)) continue
+            val previous = db.cast(other).firstOrNull { it.name == name && it.designPending } ?: continue
+            if ((people.match(previous)?.actor?.name ?: name) in wanted) {
+                error("同系列其他卷的" + uncertain(name))
+            }
+        }
     }
 
     private fun uncertain(name: String) = "「$name」音色创建结果待核对。请到「角色与音色」同步私有音色，选用已有结果或确认允许重试"

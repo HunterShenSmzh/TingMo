@@ -29,11 +29,12 @@ object Casting {
         all: List<Voice>,
         only: Set<String>? = null,
         reserved: Set<String> = emptySet(),
+        distinct: Boolean = false,
     ): List<Actor> {
         fun eligible(a: Actor) =
             a.voice.isBlank() && !a.designPending && (only == null || a.name in only)
         if (actors.none(::eligible)) return actors
-        val pool = all.filter { !it.personal && it.available }.distinctBy { it.id }
+        val pool = all.filter { !it.personal && it.available && !it.hidden && it.id.isNotBlank() }.distinctBy { it.id }
         require(pool.isNotEmpty()) { "请在设置中同步中文音色库" }
         val profiles = pool.associate { it.id to tags(it.tags + " " + it.name) }
         val used =
@@ -56,7 +57,9 @@ object Casting {
         return sorted.map { a ->
             if (!eligible(a)) return@map a
             val wants = tags(a.style)
-            val winner = pool.maxBy { v ->
+            val candidates = if (distinct) pool.filter { it.id !in used && it.id !in reserved } else pool
+            check(candidates.isNotEmpty()) { "公用音色不足，请补充独立音色或为「${a.name}」手动选声" }
+            val winner = candidates.maxBy { v ->
                 val style = profiles.getValue(v.id)
                 val times = used[v.id] ?: 0
                 var s =

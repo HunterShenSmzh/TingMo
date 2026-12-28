@@ -125,7 +125,7 @@ data class Page(val cast: List<Actor>, val lines: List<Cue>, val summary: String
 
 internal val Options.supportsLineRate
     get() =
-        (usesCustom && "{{speed}}" in custom.template) ||
+        (usesCustom && "{{speed}}" in tts.template) ||
             (usesHub && hub.modelId in setOf("index_tts2_5", "omnivoice"))
 
 data class Options(
@@ -154,22 +154,34 @@ data class Options(
     val anthropic: ChatEndpoint = ChatEndpoint(ApiAccess(auth = "x-api-key")),
     val custom: CustomTts = CustomTts(),
     val bookPronunciations: List<Pair<String, String>> = emptyList(),
+    val fish: FishSettings = FishSettings(),
+    val samples: SampleSettings = SampleSettings(),
+    val sampleStore: CustomReferences? = null,
+    val mimo: MiMoSettings = MiMoSettings(),
+    val textOnly: Boolean = false,
+    val autoMp3: Boolean = false,
 ) {
     internal fun pronunciations() =
         (bookPronunciations + Script.dictionary(dict))
             .distinctBy { it.first }
             .sortedByDescending { it.first.length }
 
-    val usesCustom
-        get() = provider === CustomSpeech
+    val usesMimo get() = provider === MiMoSpeech
+    val usesCustom get() = usesMimo || provider === CustomSpeech
+    // Both HTTP providers use the same casting and reference storage, with independent profiles.
+    val tts get() = if (usesMimo) mimo.profile else custom
+
+    val usesFish
+        get() = provider === FishSpeech
 
     val externalVoice
-        get() = usesHub || usesCustom
+        get() = usesHub || usesCustom || usesFish
 
     val voiceScope
         get() =
             when {
-                usesCustom -> custom.scope
+                usesFish -> fishScope
+                usesCustom -> tts.scope
                 usesHub -> hub.modelId
                 else -> ""
             }
@@ -179,17 +191,22 @@ data class Options(
 
     val engineName
         get() =
-            if (usesCustom) "自定义 TTS · " + custom.label
+            if (usesFish) "Fish Audio · " + fish.model.label
+            else if (usesMimo) "小米 MiMo · " + mimo.mode.label
+            else if (usesCustom) "自定义 TTS · " + custom.label
             else if (usesHub) "AudioCppHub · " + hub.model.label else "MOSS"
 
     val speechReady
         get() =
-            if (usesCustom) runCatching { custom.validate() }.isSuccess
+            if (usesFish) fish.ready
+            else if (usesMimo) runCatching { mimo.validate(true) }.isSuccess
+            else if (usesCustom) runCatching { custom.validate() }.isSuccess
             else if (usesHub) hub.address.isNotBlank() else moss.isNotBlank()
 
     val identifyLeads
         get() =
-            if (usesCustom) custom.describe
+            if (usesFish) fish.auto || fish.design
+            else if (usesCustom) tts.describe
             else if (usesHub) hub.model.canPin && hub.pin || hub.model.allowsPrompt && hub.describe
             else casting.enabled
 }

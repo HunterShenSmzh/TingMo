@@ -31,7 +31,7 @@ class HubIntegrationTest {
     private val address
         get() = "127.0.0.1:" + server.port
 
-    private val reference = Pcm(24000, ByteArray(144000) { if (it % 2 == 0) 11 else 1 }, -1).wav()
+    private val reference = Pcm(24000, ByteArray(144000) { if (it % 2 == 0) (it % 107).toByte() else 1 }, -1).wav()
     private val output = Pcm(24000, ByteArray(48000) { if (it % 2 == 0) 23 else 2 }, -1)
     private val direction = "语调明快，声音清晰"
     private val words = "这是参考原文。"

@@ -14,6 +14,9 @@ import androidx.compose.ui.*
 import androidx.compose.ui.geometry.*
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.platform.*
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.*
 import androidx.compose.ui.text.input.*
 import androidx.compose.ui.text.style.*
@@ -21,7 +24,7 @@ import androidx.compose.ui.unit.*
 import kotlinx.coroutines.*
 
 @Composable
-private fun ApiKeyField(key: String, title: String, set: (String) -> Unit) {
+internal fun ApiKeyField(key: String, title: String, set: (String) -> Unit) {
     OutlinedTextField(
         key,
         set,
@@ -35,10 +38,47 @@ private fun ApiKeyField(key: String, title: String, set: (String) -> Unit) {
     )
 }
 
+internal enum class ServicePart(val label: String) {
+    TEXT("语言模型"), SPEECH("语音合成"), SAMPLE("角色样音来源"),
+}
+
+@Composable
+private fun ServiceCard(
+    part: ServicePart,
+    value: String,
+    note: String,
+    expanded: Boolean,
+    show: (ServicePart) -> Unit,
+    fields: @Composable () -> Unit,
+) {
+    Panel {
+        Row(
+            Modifier.fillMaxWidth()
+                .clickable(role = Role.Button) { show(part) }
+                .semantics { stateDescription = if (expanded) "已展开" else "已收起" }
+                .heightIn(min = 48.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Heading(part.label, size = 17)
+                if (!expanded && note.isNotBlank()) Hint(note, limit = 2)
+            }
+            if (!expanded)
+                Text(value, Modifier.widthIn(max = 145.dp), fontSize = 14.sp, color = colors.primary,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Icon(if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                null, Modifier.padding(start = 5.dp).size(20.dp), tint = colors.onSurfaceVariant)
+        }
+        if (expanded) fields()
+    }
+}
+
 internal fun LazyListScope.serviceSettings(
     vm: Reader,
     cfg: Options,
     url: UriHandler,
+    opened: ServicePart?,
+    show: (ServicePart) -> Unit,
     openPrices: () -> Unit,
     openLab: () -> Unit,
     openTemplate: () -> Unit,
@@ -53,6 +93,8 @@ internal fun LazyListScope.serviceSettings(
                             if (needs.speech && !cfg.speechReady)
                                 add(
                                     when {
+                                        cfg.usesFish -> "Fish Audio 密钥与旁白"
+                                        cfg.usesMimo -> "小米 MiMo 密钥"
                                         cfg.usesCustom -> "自定义 TTS"
                                         cfg.usesHub -> "AudioCppHub"
                                         else -> "MOSS"
@@ -62,7 +104,12 @@ internal fun LazyListScope.serviceSettings(
                         }
                     }
                     .orEmpty()
-            if (missing.isEmpty()) Hint("密钥在本机加密保存，可随设置备份。", Modifier.weight(1f))
+            if (missing.isEmpty()) Hint(
+                if (cfg.usesFish && cfg.fish.key.isNotBlank() && cfg.fish.voice.isBlank())
+                    "保存时连接 Fish 自动选旁白。"
+                else "密钥本机加密，可随设置备份。",
+                Modifier.weight(1f),
+            )
             else {
                 Icon(Icons.Rounded.Info, null, Modifier.size(18.dp), tint = colors.secondary)
                 Spacer(Modifier.width(6.dp))
@@ -78,43 +125,91 @@ internal fun LazyListScope.serviceSettings(
         }
     }
 
-    item { LanguageModelPanel(vm, cfg, url) }
-    item { SpeechServicePanel(vm, cfg, url, openLab, openTemplate) }
+    item {
+        val model = when (cfg.textApi) {
+            TextApi.DEEPSEEK -> if (cfg.model == FLASH) "Flash" else "V4 Pro"
+            TextApi.MIMO -> cfg.mimo.modelLabel
+            else -> cfg.chat.model
+        }
+        val status = when {
+            cfg.llmReady -> "台本与翻译"
+            cfg.textApi == TextApi.MIMO || cfg.textApi == TextApi.DEEPSEEK -> "未填密钥"
+            else -> "待配置"
+        }
+        ServiceCard(ServicePart.TEXT, cfg.llmName, listOf(model, status).filter(String::isNotBlank).joinToString(" · "),
+            opened == ServicePart.TEXT, show) { LanguageModelPanel(vm, cfg, url) }
+    }
+    item {
+        val service = when {
+            cfg.usesMimo -> "小米 MiMo"
+            cfg.usesFish -> "Fish Audio"
+            cfg.usesHub -> "AudioCppHub"
+            cfg.usesCustom -> "自定义"
+            else -> "MOSS"
+        }
+        val model = when {
+            cfg.usesMimo -> cfg.mimo.mode.label
+            cfg.usesFish -> cfg.fish.model.label
+            cfg.usesHub -> cfg.hub.model.label
+            cfg.usesCustom -> cfg.tts.model
+            else -> ""
+        }
+        val status = when {
+            cfg.speechReady -> if (model.isBlank()) "正文朗读" else ""
+            cfg.usesFish && cfg.fish.key.isNotBlank() -> "保存时选旁白"
+            cfg.usesHub || cfg.provider === CustomSpeech -> "待配置"
+            else -> "未填密钥"
+        }
+        ServiceCard(ServicePart.SPEECH, service, listOf(model, status).filter(String::isNotBlank).joinToString(" · "),
+            opened == ServicePart.SPEECH, show) {
+            SpeechServicePanel(vm, cfg, url, openLab, openTemplate)
+        }
+    }
+    item {
+        val s = cfg.samples
+        val note = when {
+            cfg.usesCustom && cfg.tts.requiresAudio && s.primary == SampleSource.HUB -> "请选择外部来源"
+            runCatching { s.validate(cfg) }.isFailure -> "待配置"
+            s.fallback != null -> "备用 · ${s.fallback.label}"
+            cfg.usesCustom && cfg.tts.requiresAudio || cfg.autoHubReference -> "为新角色制样"
+            else -> "当前朗读无需样音"
+        }
+        ServiceCard(ServicePart.SAMPLE, s.primary.label, note, opened == ServicePart.SAMPLE, show) {
+            SampleSourcePanel(vm, cfg)
+        }
+    }
 }
 
 @Composable
 private fun LanguageModelPanel(vm: Reader, cfg: Options, url: UriHandler) {
-    Panel {
-        Heading("语言模型")
-        Sections(
-            TextApi.entries.map { it.label },
-            cfg.textApi.ordinal,
-            compact = true,
-        ) {
-            vm.draft = cfg.copy(textApi = TextApi.entries[it])
+    WrappedChips(
+        TextApi.entries.map { it.label },
+        cfg.textApi.ordinal,
+    ) {
+        vm.draft = cfg.copy(textApi = TextApi.entries[it])
+    }
+    if (cfg.textApi == TextApi.MIMO) MiMoTextFields(vm)
+    else if (cfg.textApi != TextApi.DEEPSEEK) key(cfg.textApi) { ChatFields(vm) }
+    else {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Hint("台本、翻译与声音描述", Modifier.weight(1f))
+            TextButton({
+                url.openUri("https://platform.deepseek.com/api_keys")
+            }) {
+                Text("获取密钥")
+            }
         }
-        if (cfg.textApi != TextApi.DEEPSEEK) key(cfg.textApi) { ChatFields(vm) }
-        else {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Hint("台本分析与音色描述", Modifier.weight(1f))
-                TextButton({
-                    url.openUri("https://platform.deepseek.com/api_keys")
-                }) {
-                    Text("获取密钥")
-                }
-            }
-            ApiKeyField(cfg.llm, "DeepSeek") { vm.draft = cfg.copy(llm = it) }
-            val models = listOf(FLASH, PRO_MODEL)
-            Chips(listOf("Flash · 默认", "V4 Pro"), models.indexOf(cfg.model)) {
-                vm.draft = cfg.copy(model = models[it])
-            }
-            OutlinedButton(
-                { vm.save(1) },
-                enabled = cfg.llm.isNotBlank() && vm.busy.isEmpty(),
-                shape = small,
-            ) {
-                Text("保存并检查余额")
-            }
+        ApiKeyField(cfg.llm, "DeepSeek") { vm.draft = cfg.copy(llm = it) }
+        val models = listOf(FLASH, PRO_MODEL)
+        Chips(listOf("Flash · 默认", "V4 Pro"), models.indexOf(cfg.model)) {
+            vm.draft = cfg.copy(model = models[it])
+        }
+        OutlinedButton(
+            { vm.save(1) },
+            enabled = cfg.llm.isNotBlank() && vm.busy.isEmpty(),
+            shape = small,
+        ) {
+            Text("保存并检查余额")
         }
     }
 }
@@ -127,58 +222,64 @@ private fun SpeechServicePanel(
     openLab: () -> Unit,
     openTemplate: () -> Unit,
 ) {
-    Panel {
-        Heading("语音合成")
-        Sections(
-            listOf("MOSS", "AudioCppHub", "自定义"),
-            if (cfg.usesCustom) 2 else if (cfg.usesHub) 1 else 0,
-            compact = true,
-        ) {
-            vm.draft =
-                cfg.copy(
-                    provider =
-                        when (it) {
-                            1 -> HubSpeech
-                            2 -> CustomSpeech
-                            else -> MossSpeech
-                        }
-                )
-        }
-        if (cfg.usesCustom) CustomServiceFields(vm)
-        else if (cfg.usesHub) HubServiceFields(vm)
-        else {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Hint(
-                    "¥${cfg.prices.speech.price.decimal()} / 万字符",
-                    Modifier.weight(1f),
-                )
-                TextButton({
-                    url.openUri("https://platform.moss.cn/app/api-keys/")
-                }) {
-                    Text("获取密钥")
-                }
-            }
-            ApiKeyField(cfg.moss, "MOSS") { vm.draft = cfg.copy(moss = it) }
-            Hint(
-                "公用 ${vm.data.voices.count { !it.personal }}   ·   私有 ${vm.data.voices.count { it.personal && !it.hidden }}"
+    WrappedChips(
+        listOf("MOSS", "Fish Audio", "AudioCppHub", "自定义", "小米 MiMo"),
+        when {
+            cfg.usesFish -> 1
+            cfg.usesHub -> 2
+            cfg.usesMimo -> 4
+            cfg.usesCustom -> 3
+            else -> 0
+        },
+    ) {
+        vm.draft =
+            cfg.copy(
+                provider =
+                    when (it) {
+                        1 -> FishSpeech
+                        2 -> HubSpeech
+                        3 -> CustomSpeech
+                        4 -> MiMoSpeech
+                        else -> MossSpeech
+                    }
             )
-            OutlinedButton(
-                { vm.save(2) },
-                shape = small,
-                enabled = cfg.moss.isNotBlank() && vm.busy.isEmpty(),
-            ) {
-                Text("保存并同步音色")
+    }
+    if (cfg.usesFish) FishServiceFields(vm)
+    else if (cfg.usesMimo) MiMoSpeechFields(vm)
+    else if (cfg.usesCustom) CustomServiceFields(vm)
+    else if (cfg.usesHub) HubServiceFields(vm)
+    else {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Hint(
+                "¥${cfg.prices.speech.price.decimal()} / 万字符",
+                Modifier.weight(1f),
+            )
+            TextButton({
+                url.openUri("https://platform.moss.cn/app/api-keys/")
+            }) {
+                Text("获取密钥")
             }
-            MainButton("声音工作室 · 设计与私有音色", Modifier.fillMaxWidth()) { openLab() }
-            OutlinedButton(
-                { openTemplate() },
-                Modifier.fillMaxWidth(),
-                shape = small,
-            ) {
-                Icon(Icons.Rounded.Code, null)
-                Spacer(Modifier.width(8.dp))
-                Text(if (cfg.template.isBlank()) "请求体模板 · 默认" else "请求体模板 · 自定义")
-            }
+        }
+        ApiKeyField(cfg.moss, "MOSS") { vm.draft = cfg.copy(moss = it) }
+        Hint(
+            "公用 ${vm.data.voices.count { !it.personal }}   ·   私有 ${vm.data.voices.count { it.personal && !it.hidden }}"
+        )
+        OutlinedButton(
+            { vm.save(2) },
+            shape = small,
+            enabled = cfg.moss.isNotBlank() && vm.busy.isEmpty(),
+        ) {
+            Text("保存并同步音色")
+        }
+        OutlinedButton(openLab, Modifier.fillMaxWidth(), shape = small) { Text("声音工作室") }
+        OutlinedButton(
+            { openTemplate() },
+            Modifier.fillMaxWidth(),
+            shape = small,
+        ) {
+            Icon(Icons.Rounded.Code, null)
+            Spacer(Modifier.width(8.dp))
+            Text(if (cfg.template.isBlank()) "请求体模板 · 默认" else "请求体模板 · 自定义")
         }
     }
 }

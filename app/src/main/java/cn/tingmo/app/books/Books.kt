@@ -424,9 +424,8 @@ private fun ShelfHome(vm: Reader) {
                         }
                         Heading("快速开始", size = 19)
                         Column(Modifier.clip(regular).background(colors.surface)) {
-                            Entry(Icons.Rounded.FolderOpen, "导入书籍", "本地文件、文件夹与书源搜索") { add = true }
-                            Entry(Icons.Rounded.ContentPaste, "粘贴正文", "直接开始阅读") { paste = true }
-                            Entry(Icons.Rounded.GraphicEq, "配置 AI 配音", "系统朗读无需配音服务") {
+                            Entry(Icons.Rounded.ContentPaste, "粘贴正文", "阅读或生成音频") { paste = true }
+                            Entry(Icons.Rounded.GraphicEq, "配置 AI 配音", "系统朗读无需配置") {
                                 vm.go(Screen.Settings)
                             }
                         }
@@ -627,9 +626,14 @@ private fun PasteBookDialog(vm: Reader, close: () -> Unit) {
             maxLines = 12,
             modifier = Modifier.fillMaxWidth(),
         )
-        MainButton("加入书架", Modifier.fillMaxWidth(), content.isNotBlank()) {
-            vm.paste(name, content)
+        Hint("原文直读不调用文字模型，文本和录音会存入书架。")
+        MainButton("原文直读 · 合成音频", Modifier.fillMaxWidth(), content.isNotBlank() && !vm.working) {
+            vm.paste(name, content, textOnly = true)
             close()
         }
+        OutlinedButton({
+            vm.paste(name, content)
+            close()
+        }, Modifier.fillMaxWidth(), enabled = content.isNotBlank()) { Text("加入书架") }
     }
 }

@@ -25,6 +25,19 @@ internal class ReviewedVoices {
         if (cfg.singleVoice.isNotBlank()) return
         for (actor in missing.sortedWith(voiceOrder)) {
             if (!seen.add(actor.name)) continue
+            if (cfg.usesFish) {
+                if (actor.name == NARRATOR) continue
+                if (cfg.fish.shouldDesign(actor)) {
+                    if (created + designs.size < cfg.fish.designLimit) {
+                        designs += actor.name
+                        if (actor.brief.isBlank() && cfg.llmReady) prompts += actor.name
+                        continue
+                    }
+                    overLimit++
+                }
+                if (cfg.fish.auto) publicVoices += actor.name
+                continue
+            }
             if (cfg.externalVoice) {
                 if (cfg.useVoicePrompt(actor)) prompts += actor.name
                 continue
@@ -49,10 +62,10 @@ internal class ReviewedVoices {
     }
 }
 
-private fun Options.useVoicePrompt(actor: Actor, reviewed: Boolean = true): Boolean {
-    if (actor.name == NARRATOR || actor.rank > 2 || (reviewed && !llmReady)) return false
+private fun Options.useVoicePrompt(actor: Actor): Boolean {
+    if (actor.name == NARRATOR || actor.rank > 2 || !llmReady) return false
     return when {
-        usesCustom -> custom.describe && "{{prompt}}" in custom.template
+        usesCustom -> tts.describe && "{{prompt}}" in tts.template
         usesHub ->
             hub.describe &&
                 hub.model.allowsPrompt &&
@@ -70,19 +83,16 @@ internal suspend fun Library.externalVoiceBriefs(
     lines: List<Cue>,
     report: (String) -> Unit,
 ): Map<String, String> {
-    val reviewed = ch.queue == REVIEWED_AUDIO
     val briefs = mutableMapOf<String, String>()
-    val people = missing.filter { cfg.useVoicePrompt(it, reviewed) }
+    val people = missing.filter { cfg.useVoicePrompt(it) }
     for (batch in people.chunked(VoiceDirector.BATCH)) {
-        check(cfg.llmReady) { "请先配置 ${cfg.llmName}，或关闭自动拟写" }
         report("${cfg.llmName} 拟写音色 · ${batch.size} 人")
         try {
             briefs +=
                 api.describe(batch.map { VoiceDirector.context(it, lines) }, cast, cfg) {
                     spend(ch.book, it)
                 }
-        } catch (e: MarkError) {
-            if (!reviewed) throw e
+        } catch (_: MarkError) {
             report("声音描述不完整，沿用当前语音服务的默认选声")
         }
     }

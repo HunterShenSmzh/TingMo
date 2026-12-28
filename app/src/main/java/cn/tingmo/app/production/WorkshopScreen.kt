@@ -66,6 +66,8 @@ internal fun WorkshopScreen(vm: Reader) {
             tabs.forEachIndexed { index, label ->
                 Tab(
                     selected = index == view,
+                    selectedContentColor = colors.primary,
+                    unselectedContentColor = colors.onSurfaceVariant,
                     onClick = {
                         if (
                             index == 1 &&

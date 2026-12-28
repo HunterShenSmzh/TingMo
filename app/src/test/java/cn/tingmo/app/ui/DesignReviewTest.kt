@@ -12,6 +12,20 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.*
 import org.robolectric.shadows.ShadowDialog
 
+// Dialogs have a separate window and aren't drawn by the activity's decor view.
+internal fun captureWithDialog(frame: android.view.View): Bitmap {
+    val top = ShadowDialog.getLatestDialog()?.takeIf { it.isShowing }?.window?.decorView
+    return Bitmap.createBitmap(frame.width, frame.height, Bitmap.Config.ARGB_8888).also {
+        val canvas = Canvas(it)
+        frame.draw(canvas)
+        if (top != null && top.width > 0) {
+            canvas.drawColor(0x66000000)
+            canvas.translate((frame.width - top.width) / 2f, (frame.height - top.height) / 2f)
+            top.draw(canvas)
+        }
+    }
+}
+
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], qualifiers = "zh-rCN-w392dp-h814dp-normal-long-port-240dpi")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -33,26 +47,82 @@ class DesignReviewTest {
 
     private fun capture(name: String) {
         ui.waitForIdle()
-        val bitmap = ui.runOnIdle {
-            val frame = ui.activity.window.decorView
-            val top = ShadowDialog.getLatestDialog()?.takeIf { it.isShowing }?.window?.decorView
-            Bitmap.createBitmap(frame.width, frame.height, Bitmap.Config.ARGB_8888).also {
-                val canvas = Canvas(it)
-                frame.draw(canvas)
-                if (top != null && top.width > 0) {
-                    canvas.drawColor(0x66000000)
-                    canvas.translate(
-                        (frame.width - top.width) / 2f,
-                        (frame.height - top.height) / 2f,
-                    )
-                    top.draw(canvas)
-                }
-            }
-        }
+        val bitmap = ui.runOnIdle { captureWithDialog(ui.activity.window.decorView) }
         File("build/reports/screens/$name.png")
             .also { it.parentFile!!.mkdirs() }
             .outputStream()
             .use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+    }
+
+    @Test
+    fun pasteAndWorkshopOfferDirectTextWithoutAnAnalysisService() {
+        waitFor("导入第一本书")
+        val reader = vm
+        ui.runOnIdle {
+            reader.options = Options(provider = MiMoSpeech, mimo = MiMoSettings(key = "fixture"))
+            Assert.assertFalse(reader.options.llmReady)
+            reader.paste("海边", "海面上吹来一阵风。", textOnly = true)
+        }
+        waitFor("生成 1 章音频")
+        val book = ui.runOnIdle {
+            Assert.assertTrue(reader.planned.textOnly && reader.planned.solo)
+            Assert.assertFalse(reader.production.solo)
+            reader.confirm.single().book
+        }
+        capture("direct-text-confirm")
+        ui.onNodeWithText("取消").performClick()
+        ui.runOnIdle { reader.go(Screen.Workshop, book) }
+        waitFor("原文直读")
+        ui.onNodeWithText("原文直读").performClick()
+        waitFor("直接合成原文")
+        capture("direct-text-workshop")
+        ui.onNodeWithText("直接合成原文").performScrollTo().performClick()
+        waitFor("生成 1 章音频")
+        ui.onNodeWithText("加入待办").performClick()
+        waitFor("继续制作")
+        ui.onNodeWithText("继续制作").performClick()
+        waitFor("生成 1 章音频")
+        ui.runOnIdle {
+            Assert.assertEquals(DIRECT_TEXT, reader.action)
+            Assert.assertTrue(reader.planned.textOnly && reader.planned.solo)
+            Assert.assertFalse(reader.production.solo)
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "zh-rCN-w320dp-h680dp-normal-long-port-240dpi", fontScale = 1.5f)
+    fun largeTextKeepsTheBudgetFieldAndConfirmationReachable() {
+        waitFor("导入第一本书")
+        val reader = vm
+        ui.runOnIdle {
+            reader.options = Options(provider = MiMoSpeech, mimo = MiMoSettings(key = "fixture"))
+            reader.paste("小城的春天", "今天没有下雨。", textOnly = true)
+        }
+        waitFor("生成 1 章音频")
+        val book = ui.runOnIdle { reader.confirm.single().book }
+        ui.onNodeWithText("加入待办").assertIsDisplayed()
+        capture("large-fees")
+        ui.onNodeWithText("费用与用量详情").performScrollTo().assertIsDisplayed()
+        ui.onNodeWithText("取消").performClick()
+        ui.runOnIdle { reader.go(Screen.Book, book) }
+        waitFor("书籍详情")
+        ui.onNodeWithContentDescription("管理书籍").performClick()
+        waitFor("连续收听")
+        ui.onNodeWithText("连续收听").performScrollTo().performClick()
+        waitFor("自动合成")
+        ui.onNodeWithText("自动合成").performScrollTo().performClick()
+        val save = ui.onNodeWithText("确认开启自动合成")
+        save.assertIsDisplayed().assertIsNotEnabled()
+        val field = ui.onNode(hasSetTextAction() and hasText("限额（元）"))
+        field.performScrollTo().performTextReplacement("0")
+        save.assertIsNotEnabled()
+        field.performTextReplacement("8.25")
+        field.performScrollTo().assertIsDisplayed()
+        save.assertIsDisplayed().assertIsEnabled()
+        capture("large-budget")
+        ui.onAllNodesWithContentDescription("关闭").onLast().performClick()
+        waitFor("连续收听")
+        Assert.assertFalse(reader.app.plans.read(book).enabled)
     }
 
     @Test
@@ -71,12 +141,12 @@ class DesignReviewTest {
         }
         waitFor("朗读")
         ui.onNodeWithText("朗读").performClick()
-        waitFor("从本页边配边听")
+        waitFor("从本页开始听")
         capture("page-listen")
         ui.runOnIdle { reader.session.anchor = body.indexOf("林夏") + 1 }
-        ui.onNodeWithText("从本页边配边听").performClick()
-        waitFor("开始")
-        ui.onNodeWithText("从第 2 句听到本章末尾，补配 2 句", substring = true).assertExists()
+        ui.onNodeWithText("从本页开始听").performClick()
+        waitFor("开始收听")
+        ui.onNodeWithText("第 2 句至章末 · 补配 2 句", substring = true).assertExists()
         capture("page-confirm")
         ui.onNodeWithText("取消").performClick()
         Assert.assertNull(reader.app.active.value)
@@ -91,9 +161,9 @@ class DesignReviewTest {
             reader.options = Options()
             reader.session.panel = "listen"
         }
-        waitFor("从本页播放配音")
+        waitFor("仅播放已缓存片段")
         ui.runOnIdle { reader.session.anchor = body.indexOf("林夏") }
-        ui.onNodeWithText("从本页边配边听").performClick()
+        ui.onNodeWithText("从本页开始听").performClick()
         ui.waitUntil(8000) {
             ui.onAllNodesWithText("朗读").fetchSemanticsNodes().isEmpty() &&
                 reader.session.follow &&
@@ -108,6 +178,57 @@ class DesignReviewTest {
         Assert.assertEquals(Screen.Read, reader.route.page)
         Assert.assertTrue(reader.confirm.isEmpty())
         Assert.assertNull(reader.app.active.value)
+    }
+
+    @Test
+    fun explicitCacheAndSystemChoicesBypassAnActiveAutomaticPlan() {
+        waitFor("导入第一本书")
+        val reader = vm
+        val db = reader.db
+        val body = "雨停了。\n林夏把伞靠在门边。"
+        val book = db.add(Manuscript("雨后", "", "TXT", listOf(Part("第一章", body))))
+        val ch = db.chapters(book).single()
+        val lines = Script.segments(body).map { Cue(it.id, it.text, start = it.start) }
+        db.append(ch, Page(emptyList(), lines), lines.size)
+        val hash = "partial-cache".digest()
+        db.file(hash).parentFile!!.mkdirs()
+        db.file(hash).writeBytes(ByteArray(180))
+        db.clip(ch.id, 2, hash, 1000, 180)
+        reader.app.plans.save(book, ListeningPlan(generate = true, cap = 5.0))
+        ui.runOnIdle { reader.read(db.books().single(), ch.id) }
+        waitFor("朗读")
+        ui.onNodeWithText("朗读").performClick()
+        waitFor("仅播放已缓存片段")
+        ui.runOnIdle { reader.session.anchor = 0 }
+        ui.onNodeWithText("仅播放已缓存片段").performClick()
+        ui.waitUntil(8000) {
+            ui.onAllNodesWithText("仅播放已缓存片段").fetchSemanticsNodes().isEmpty() &&
+                reader.session.panel.isEmpty() && reader.busy.isEmpty()
+        }
+        val shadow = org.robolectric.Shadows.shadowOf(reader.app as android.app.Application)
+        Assert.assertNull(shadow.nextStartedService)
+        Assert.assertEquals(Screen.Read, reader.route.page)
+        ui.runOnIdle { reader.session.panel = "listen" }
+        waitFor("用系统语音朗读本章")
+        ui.onNodeWithText("用系统语音朗读本章").performClick()
+        waitFor("系统文字转语音")
+        Assert.assertEquals(Screen.Read, reader.route.page)
+        Assert.assertNull(shadow.nextStartedService)
+        Assert.assertNull(reader.app.active.value)
+        ui.onAllNodesWithContentDescription("关闭").onLast().performClick()
+        waitFor("仅播放已缓存片段")
+        ui.runOnIdle { reader.session.anchor = body.indexOf("林夏") }
+        ui.onNodeWithText("仅播放已缓存片段").performClick()
+        ui.waitUntil(8000) {
+            ui.onAllNodesWithText("仅播放已缓存片段").fetchSemanticsNodes().isEmpty() &&
+                reader.session.follow && reader.busy.isEmpty()
+        }
+        val command = shadow.nextStartedService
+        Assert.assertEquals("listen", command.action)
+        Assert.assertEquals(2, command.getIntExtra("line", 0))
+        Assert.assertFalse(command.getBooleanExtra("autoStart", false))
+        Assert.assertTrue(command.getBooleanExtra("textOnly", false))
+        Assert.assertTrue(reader.app.plans.read(book).enabled)
     }
 
     @Test
@@ -127,14 +248,14 @@ class DesignReviewTest {
         }
         waitFor("朗读")
         ui.onNodeWithText("朗读").performClick()
-        waitFor("从本页边配边听")
+        waitFor("从本页开始听")
         ui.runOnIdle { reader.session.anchor = body.indexOf("夜色") }
-        ui.onNodeWithText("从本页边配边听").performClick()
-        waitFor("开始")
-        ui.onNodeWithText("从第 2 句听到本章末尾，补配 2 句", substring = true).assertExists()
-        ui.onNodeWithText("开始").performClick()
+        ui.onNodeWithText("从本页开始听").performClick()
+        waitFor("开始收听")
+        ui.onNodeWithText("第 2 句至章末 · 补配 2 句", substring = true).assertExists()
+        ui.onNodeWithText("开始收听").performClick()
         ui.waitUntil(8000) {
-            ui.onAllNodesWithText("开始").fetchSemanticsNodes().isEmpty() &&
+            ui.onAllNodesWithText("开始收听").fetchSemanticsNodes().isEmpty() &&
                 reader.session.follow &&
                 reader.busy.isEmpty()
         }
@@ -205,7 +326,7 @@ class DesignReviewTest {
         ui.onNodeWithText("重配旧音频 · 1 句").performScrollTo().assertIsEnabled()
         capture("revoice")
         ui.onNodeWithText("重配旧音频 · 1 句").performClick()
-        waitFor("开始重配")
+        waitFor("确认重配")
         ui.onNodeWithText("1 章 · 1 句 · 4 字符", substring = true).assertExists()
         capture("revoice-confirm")
         ui.onNodeWithText("取消").performClick()
@@ -630,6 +751,10 @@ class DesignReviewTest {
         ui.onNodeWithText("用系统语音朗读本章").assertIsDisplayed()
         ui.onNodeWithText("跟随朗读翻页").assertDoesNotExist()
         capture("read-or-listen")
+        ui.onNodeWithText("打开播放器").assertDoesNotExist()
+        ui.onNodeWithText("更多选项").performScrollTo().performClick()
+        ui.onNodeWithText("查看台本与配音").performScrollTo().assertIsDisplayed()
+        capture("read-or-listen-more")
         ui.onNodeWithText("打开播放器").performScrollTo().performClick()
         waitFor("正在收听")
         Assert.assertEquals(22400L, listening.total)
@@ -770,6 +895,67 @@ class DesignReviewTest {
         shot("export")
     }
 
+    @Test
+    @Config(qualifiers = "zh-rCN-w340dp-h730dp-normal-long-port-240dpi")
+    fun storagePickerConvertsOnlyConfirmedBooksAndRefreshesSpace() {
+        waitFor("导入第一本书")
+        val reader = vm
+        val db = reader.db
+        ui.runOnIdle { reader.go(Screen.Stats) }
+        waitFor("选书转 MP3")
+        val open = ui.onNodeWithText("选书转 MP3")
+        open.assertIsNotEnabled()
+        fun recording(name: String, duration: Int): Chapter {
+            val body = "$name，远处亮起了灯。"
+            val book = db.add(Importer.text(name, body))
+            val ch = db.chapters(book).single()
+            db.append(ch, Page(emptyList(), listOf(Cue(1, body))), 1)
+            val hash = name.digest()
+            val wav = File(db.file(hash).parentFile!!.apply { mkdirs() }, "$hash.wav")
+            wav.writeBytes(sine(24000, duration, 520))
+            db.clip(ch.id, 1, hash, duration.toLong(), wav.length())
+            db.position(book, ch.id, 1, 130)
+            return db.chapter(ch.id)!!
+        }
+        val first = recording("潮汐", 1200)
+        val second = recording("青山", 600)
+        val other = recording("渡口", 400)
+        db.add(Importer.text("还没有配音", "清晨。"))
+        db.compressChapter(second, false, reader.app.cacheDir)
+        val retained = db.exportClips(second).single().file
+        val original = db.audioBytes()
+        waitFor("音频占用 " + original.storageLabel())
+        capture("stats-storage")
+        ui.onNodeWithText("全部书籍").performClick()
+        waitFor("潮汐")
+        ui.onNodeWithText("潮汐").performClick()
+        waitFor("本书音频 " + db.audioBytes(first.book).storageLabel())
+        open.performClick()
+        waitFor("转为 MP3")
+        ui.onNode(hasText("潮汐") and isToggleable()).assertIsOn()
+        ui.onNodeWithText("青山").assertIsOff().performClick()
+        ui.onNodeWithText("渡口").assertIsOff()
+        ui.onNodeWithText("还没有配音").assertDoesNotExist()
+        capture("storage-picker")
+        ui.onNodeWithText("转为 MP3").performClick()
+        waitFor("确认转换并删除原音")
+        capture("storage-confirm")
+        ui.onNodeWithText("取消").performClick()
+        waitFor("转为 MP3")
+        Assert.assertEquals(original, db.audioBytes())
+        ui.onNodeWithText("转为 MP3").performClick()
+        ui.onNodeWithText("确认转换并删除原音").performClick()
+        waitFor("转换结果")
+        ui.onNodeWithText("已完成 2/2 章 · 释放", substring = true).assertExists()
+        Assert.assertTrue(db.audioBytes() < original)
+        Assert.assertEquals(retained, db.exportClips(second).single().file)
+        Assert.assertEquals(listOf(other.book), db.booksToCompress().map { it.book.id })
+        Assert.assertEquals(130L, db.books().single { it.id == first.book }.offset)
+        ui.onNodeWithText("完成").performClick()
+        waitFor("本书音频 " + db.audioBytes(first.book).storageLabel())
+        capture("storage-after")
+    }
+
     @Config(qualifiers = "zh-rCN-w340dp-h730dp-normal-long-port-night-240dpi")
     @Test
     fun nightUsageWithDenseDaysAndLongModelNames() {
@@ -816,10 +1002,227 @@ class DesignReviewTest {
             .performClick()
         waitFor("取消选中")
         ui.onNodeWithText("取消选中").performClick()
-        ui.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("离线存储"))
+        ui.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("用量明细"))
         capture("night-cost")
+        val model = "language-model-test-2026.12"
+        ui.onNodeWithContentDescription("展开 $model").performScrollTo().performClick()
+        ui.onNodeWithText(model).performScrollTo().assertIsDisplayed()
+        capture("night-cost-expanded")
         ui.runOnIdle { reader.go(Screen.Home) }
         ui.waitForIdle()
+    }
+
+    @Test
+    @Config(qualifiers = "zh-rCN-w360dp-h760dp-normal-long-port-240dpi")
+    fun fishAudioSettingsDoNotSubmitOrReplaceOtherProfiles() {
+        waitFor("导入第一本书")
+        val reader = vm
+        ui.runOnIdle { reader.go(Screen.Settings) }
+        waitFor("本地费率")
+        ui.onNodeWithText("语音合成").performScrollTo().performClick()
+        ui.onNodeWithText("Fish Audio").performScrollTo().performClick()
+        waitFor("填入密钥后可连接和选声")
+        waitFor("保存并连接")
+        ui.onNodeWithText("保存并连接").performScrollTo().assertIsNotEnabled()
+        ui.onNodeWithText("默认旁白 · 保存时自动选声").assertExists()
+        capture("fish-service")
+        ui.onNodeWithText("S3 Pro 免费").performScrollTo().performClick()
+        waitFor("Drama 3")
+        capture("fish-models")
+        ui.onNodeWithText("Drama 3").performClick()
+        Assert.assertEquals(FishModel.DRAMA, reader.draft.fish.model)
+        ui.onNodeWithText("选声").performClick()
+        waitFor("自动设计专属音色")
+        ui.onNodeWithText("留空保存时自动选旁白").assertExists()
+        capture("fish-voice")
+        ui.onNodeWithText("自动设计专属音色").performScrollTo().assertIsOff()
+        waitFor("为新角色自动匹配公用音色")
+        ui.onNodeWithText("自动设计专属音色").assertIsOff().performClick()
+        ui.onNodeWithText("主角和配角").performScrollTo().performClick()
+        ui.onNodeWithText("5 个").performScrollTo().performClick()
+        Assert.assertEquals(2, reader.draft.fish.designRank)
+        Assert.assertEquals(5, reader.draft.fish.designLimit)
+        Assert.assertTrue(reader.draft.fish.design)
+        ui.onNodeWithText("其余角色自动匹配公用音色").performScrollTo()
+        capture("fish-auto-design")
+        ui.runOnIdle {
+            reader.draft = reader.draft.copy(fish = reader.draft.fish.copy(key = "example-test-token"))
+        }
+        ui.onNodeWithText("设计音色").performScrollTo().performClick()
+        waitFor("生成候选音色")
+        capture("fish-design")
+        ui.onNodeWithContentDescription("关闭").performClick()
+        ui.onNodeWithText("克隆音色").performScrollTo().performClick()
+        waitFor("选择本机录音")
+        ui.onNodeWithText("上传并克隆为私有音色").assertIsNotEnabled()
+        capture("fish-clone")
+        ui.onNodeWithContentDescription("关闭").performClick()
+        ui.onNodeWithText("服务").performClick()
+        ui.onNodeWithText("语音合成").performScrollTo().performClick()
+        ui.onNodeWithText("MOSS").performScrollTo().performClick()
+        Assert.assertEquals(MossSpeech, reader.draft.provider)
+        Assert.assertEquals(FishModel.DRAMA, reader.draft.fish.model)
+        Assert.assertEquals(MossSpeech, reader.options.provider)
+    }
+
+    @Test
+    @Config(qualifiers = "zh-rCN-w360dp-h760dp-normal-long-port-240dpi")
+    fun sampleModelAndFallbackCanChangeWithoutReplacingTheReader() {
+        waitFor("导入第一本书")
+        val reader = vm
+        ui.runOnIdle { reader.go(Screen.Settings) }
+        waitFor("本地费率")
+        ui.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("角色样音来源"))
+        ui.onNodeWithText("角色样音来源").performScrollTo().performClick()
+        ui.onNodeWithText("首选来源").performScrollTo().performClick()
+        ui.onNodeWithText("Fish 免费").performClick()
+        ui.onNodeWithText("S2.1 Pro 免费").performScrollTo().performClick()
+        ui.onNodeWithText("失败时改用").performScrollTo().performClick()
+        ui.onNodeWithText("自定义免费").performClick()
+        ui.onNodeWithText("角色样音来源").performScrollTo()
+        capture("sample-fish")
+        ui.onNodeWithText("配置备用来源").performScrollTo().performClick()
+        ui.onNodeWithText("样音模型 ID").performScrollTo().performTextInput("free-provider")
+        ui.onNodeWithText("配置备用来源").performScrollTo()
+        capture("sample-custom")
+        Assert.assertEquals(SampleSource.FISH, reader.draft.samples.primary)
+        Assert.assertEquals(SampleSource.CUSTOM, reader.draft.samples.fallback)
+        Assert.assertEquals(FishModel.S21_FREE, reader.draft.samples.fishModel)
+        Assert.assertEquals("free-provider", reader.draft.samples.custom.model)
+        Assert.assertEquals(FishModel.S3_FREE, reader.draft.fish.model)
+        Assert.assertEquals(MossSpeech, reader.draft.provider)
+        Assert.assertEquals(SampleSettings(), reader.options.samples)
+        ui.onNodeWithText("失败时改用").performScrollTo().performClick()
+        ui.onNodeWithText("MiMo 设计").performClick()
+        Assert.assertEquals(SampleSource.MIMO, reader.draft.samples.fallback)
+        ui.onNodeWithText("样音模型 ID").assertDoesNotExist()
+        ui.onNodeWithText("失败时改用").performScrollTo().performClick()
+        ui.onNodeWithText("不启用").performClick()
+        Assert.assertNull(reader.draft.samples.fallback)
+        Assert.assertEquals("free-provider", reader.draft.samples.custom.model)
+    }
+
+    @Test
+    fun mimoTextSpeechAndSamplesCanBeSelectedIndependently() {
+        waitFor("导入第一本书")
+        val reader = vm
+        ui.runOnIdle { reader.go(Screen.Settings) }
+        waitFor("本地费率")
+        fun choose(label: String) {
+            ui.onNode(hasScrollToIndexAction()).performScrollToNode(hasText(label))
+            ui.onNodeWithText(label).performScrollTo().performClick()
+        }
+        ui.onNodeWithText("语言模型").assertIsDisplayed()
+        ui.onNodeWithText("语音合成").assertIsDisplayed()
+        ui.onNodeWithText("角色样音来源").assertIsDisplayed()
+        ui.onNodeWithText("DeepSeek API Key").assertDoesNotExist()
+        capture("services-overview")
+        choose("语言模型")
+        capture("services-language")
+        choose("MiMo")
+        choose("2.6 Pro")
+        choose("填写 MiMo 共用密钥")
+        ui.onNodeWithText("MiMo API Key").performTextReplacement("example-test-token")
+        ui.onNodeWithText("应用到设置").performClick()
+        Assert.assertEquals("example-test-token", reader.draft.mimo.key)
+        Assert.assertEquals(MossSpeech, reader.draft.provider)
+        Assert.assertEquals("mimo-v2.6-pro", reader.draft.chat.model)
+        capture("mimo-text")
+        choose("语音合成")
+        ui.onNodeWithText("2.6 Pro 极速").assertDoesNotExist()
+        choose("小米 MiMo")
+        choose("参考音克隆")
+        ui.onNodeWithText("MiMo 共用密钥 · 已填写").assertExists()
+        Assert.assertEquals(SampleSource.MIMO, reader.draft.samples.primary)
+        Assert.assertEquals(MiMoMode.CLONE, reader.draft.mimo.mode)
+        capture("mimo-clone")
+        choose("角色样音来源")
+        ui.onNodeWithText("MiMo 共用密钥 · 已填写").assertExists()
+        choose("失败时改用")
+        ui.onNodeWithText("Fish 免费").performClick()
+        Assert.assertEquals(SampleSource.FISH, reader.draft.samples.fallback)
+        Assert.assertEquals(MiMoSpeech, reader.draft.provider)
+        Assert.assertEquals("mimo-v2.6-pro", reader.draft.chat.model)
+        Assert.assertEquals(TextApi.DEEPSEEK, reader.options.textApi)
+    }
+
+    @Test
+    fun autoMp3IsOptInAndOnlyChangesOnSave() {
+        waitFor("导入第一本书")
+        val reader = vm
+        ui.runOnIdle { reader.go(Screen.Settings) }
+        waitFor("制作")
+        ui.onNodeWithText("制作").performClick()
+        val title = "每章完成后自动转 MP3"
+        ui.onNode(hasScrollToNodeAction()).performScrollToNode(hasText(title))
+        val toggle = ui.onNodeWithText(title)
+        toggle.performScrollTo().assertIsOff().performClick()
+        toggle.assertIsOn()
+        Assert.assertFalse(reader.app.vault.read().autoMp3)
+        ui.onNodeWithText("校验通过后删除 WAV。播放中会延后删除。").performScrollTo()
+        capture("auto-mp3")
+        ui.onNodeWithText("保存").performClick()
+        waitFor("设置已保存，密钥已加密")
+        ui.onNodeWithText("撤销").assertDoesNotExist()
+        Assert.assertTrue(reader.app.vault.read().autoMp3)
+        // The save snackbar temporarily covers the last row on a compact screen.
+        ui.mainClock.advanceTimeBy(5000)
+        toggle.assertIsOn().performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        toggle.assertIsOff()
+        ui.onNodeWithText("撤销").assertExists()
+        Assert.assertTrue(reader.db.autoMp3.enabled)
+        ui.onNodeWithText("保存").assertIsEnabled().performClick()
+        ui.waitUntil(10000) { ui.onAllNodesWithText("撤销").fetchSemanticsNodes().isEmpty() }
+        Assert.assertFalse(reader.db.autoMp3.enabled)
+    }
+
+    @Test
+    @Config(qualifiers = "zh-rCN-w340dp-h730dp-normal-long-port-240dpi")
+    fun settingsSaveHighlightsOnlyUncommittedModelChanges() {
+        waitFor("导入第一本书")
+        val reader = vm
+        ui.runOnIdle { reader.go(Screen.Settings) }
+        waitFor("语言模型")
+        val save = ui.onNodeWithText("保存")
+        val pending = SemanticsMatcher.expectValue(
+            androidx.compose.ui.semantics.SemanticsProperties.StateDescription, "有未保存的更改"
+        )
+        save.assertIsDisplayed().assert(!pending)
+        ui.onNodeWithText("语言模型").performClick()
+        waitFor("V4 Pro")
+        ui.onNodeWithText("V4 Pro").performClick()
+        save.assertIsDisplayed().assert(pending)
+        Assert.assertEquals(FLASH, reader.options.model)
+        Assert.assertEquals(FLASH, reader.app.vault.read().model)
+        capture("settings-pending")
+        ui.onNodeWithText("Flash · 默认").performClick()
+        save.assert(!pending)
+        ui.onNodeWithText("撤销").assertDoesNotExist()
+        ui.onNodeWithText("V4 Pro").performClick()
+        ui.onNodeWithText("选声").performClick()
+        save.assert(pending)
+        ui.onNodeWithText("撤销").performClick()
+        save.assert(!pending)
+        Assert.assertEquals(reader.options, reader.draft)
+        ui.onNodeWithText("服务").performClick()
+        ui.onNodeWithText("语言模型").performClick()
+        ui.onNodeWithText("V4 Pro").performClick()
+        ui.runOnIdle { reader.draft = reader.draft.copy(llm = "invalid key") }
+        save.performClick()
+        waitFor("密钥中有空格或无效字符")
+        save.assertIsEnabled().assert(pending)
+        Assert.assertEquals(FLASH, reader.app.vault.read().model)
+        ui.runOnIdle {
+            reader.draft = reader.draft.copy(llm = "")
+            reader.preferences.toggleNight()
+        }
+        capture("settings-pending-night")
+        save.performClick()
+        waitFor("设置已保存，密钥已加密")
+        save.assertIsEnabled().assert(!pending)
+        ui.onNodeWithText("撤销").assertDoesNotExist()
+        Assert.assertEquals(PRO_MODEL, reader.app.vault.read().model)
+        capture("settings-saved-night")
     }
 
     @Test

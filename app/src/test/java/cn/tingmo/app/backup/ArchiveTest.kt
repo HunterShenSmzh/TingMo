@@ -112,13 +112,14 @@ class ArchiveTest {
     }
 
     @Test
-    fun settingsTransferAllSixCredentialsAndResealOnTheNewDevice() {
+    fun settingsTransferAllCredentialsAndResealOnTheNewDevice() {
         Library(app).use { db ->
             val source = device()
             val options =
                 Options(
                     llm = "test-key-deepseek",
                     moss = "test-key-moss",
+                    fish = FishSettings(key = "test-key-fish", voice = "a".repeat(32), title = "晴天"),
                     textApi = TextApi.OPENAI,
                     openAi =
                         ChatEndpoint(
@@ -163,6 +164,9 @@ class ArchiveTest {
             val prefs = app.getSharedPreferences("options", 0)
             val enginePrefs = app.getSharedPreferences("speech-engine", 0)
             val oldCiphertext = prefs.getString("moss", "")
+            val withoutKeys = db.backup(ArchiveSpec(keys = false), source).entries()
+            assertFalse("services.json" in withoutKeys)
+            assertTrue(withoutKeys.values.none { it.decodeToString().contains("test-key-fish") })
             val copy = db.backup(ArchiveSpec(true, false, false), source)
             val header = LocalArchive.inspect(copy.inputStream())
             assertTrue(header.spec.keys)

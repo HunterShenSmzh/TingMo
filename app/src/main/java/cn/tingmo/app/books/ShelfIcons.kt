@@ -14,6 +14,7 @@ import androidx.compose.ui.graphics.*
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.state.ToggleableState
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.*
 import androidx.compose.ui.unit.*
@@ -58,11 +59,29 @@ internal fun FolderCover(drag: ShelfDrag?, row: ShelfRow, books: Map<Long, Book>
     }
 }
 
+// Keep the identifying number visible when the shared series title fills both lines.
 @Composable
-internal fun ShelfLabel(name: String, folder: Boolean = false) {
+internal fun BoxScope.VolumeBadge(number: Int) {
+    Text(
+        number.toString(),
+        Modifier.align(Alignment.BottomEnd)
+            .background(Color.Black.copy(.72f), RoundedCornerShape(topStart = 8.dp, bottomEnd = 8.dp))
+            .padding(horizontal = 6.dp, vertical = 1.dp),
+        fontSize = 11.sp,
+        lineHeight = 14.sp,
+        fontWeight = FontWeight.Bold,
+        color = Color.White,
+    )
+}
+
+@Composable
+internal fun ShelfLabel(name: String, folder: Boolean = false, fullName: String = name) {
     Text(
         name,
-        Modifier.fillMaxWidth(),
+        Modifier.fillMaxWidth().then(
+            if (fullName != name) Modifier.clearAndSetSemantics { text = AnnotatedString(fullName) }
+            else Modifier
+        ),
         textAlign = TextAlign.Center,
         fontWeight = if (folder) FontWeight.Bold else FontWeight.Medium,
         fontSize = 14.sp,
@@ -140,13 +159,17 @@ internal fun ShelfIcon(
             Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 6.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
+            val caption = remember(b.name, s?.title) {
+                if (s != null) VolumeCaption(s.title) else shelfCaption(b.name)
+            }
             if (s != null) FolderCover(drag, row, books, w)
             else
                 Box(Modifier.shadow(3.dp, RoundedCornerShape(5.dp, 11.dp, 11.dp, 5.dp))) {
                     ShelfCover(drag, row, w)
+                    caption.number?.let { VolumeBadge(it) }
                 }
             Spacer(Modifier.height(10.dp))
-            ShelfLabel(s?.title ?: b.name, s != null)
+            ShelfLabel(caption.text, s != null, s?.title ?: b.name)
             val detail =
                 when {
                     s != null -> "系列 · ${s.books.size} 卷"

@@ -42,6 +42,7 @@ fun CastScreen(vm: Reader) {
             policy.mode(a) == VoiceMode.MANUAL
     val hub = vm.options.externalVoice
     val custom = vm.options.usesCustom
+    val fish = vm.options.usesFish
     val scope = vm.options.voiceScope
     val model = vm.options.hub.model
     val public =
@@ -73,27 +74,10 @@ fun CastScreen(vm: Reader) {
     plan?.let { job ->
         val actor = data.people.firstOrNull { it.name == job.role }
         val label =
-            if (custom) vm.options.custom.access.url
-            else if (hub) vm.options.hub.address
+            if (fish) actor?.fishVoice()?.fishLabel().orEmpty()
+            else if (hub) ""
             else voices[actor?.voice]?.name ?: actor?.voice.orEmpty().take(24)
-        val info = buildString {
-            append(
-                "${job.engine} · $label\n${job.chapters.size} 章 · ${job.count} 句 · ${job.characters} 字符"
-            )
-            if (custom)
-                append(
-                    "\n" +
-                        (if (vm.options.custom.price.isBlank()) "未设单价"
-                        else "预计 ${job.estimate.yuan()}")
-                )
-            if (!hub) {
-                append("\n预计 ${job.estimate.yuan()}，复用缓存不计费")
-                if (vm.production.cap > 0) append(" · 预算 ${vm.production.cap.yuan()}")
-                append("\n$MOSS_RETRY_NOTICE")
-            }
-            append("\n\n仅替换本书中该角色的旧音频。暂停或失败时，未完成的句子保留原音频。")
-        }
-        Confirm("重配「${job.role}」？", info, "开始重配", { plan = null }) {
+        RevoiceConfirm(vm, job, label, { plan = null }) {
             plan = null
             vm.startRevoice(job)
         }
@@ -136,11 +120,9 @@ fun CastScreen(vm: Reader) {
                         tint = colors.primary,
                     )
                 }
-                Hint(if (hub) "${vm.options.engineName} · 音色按本书跨章节沿用" else policy.summary())
-                if (data.people.none { it.name != NARRATOR }) Hint("分析章节后会列出更多角色，也可以点右上角添加角色。")
-                val missing = data.people.count(::needsChoice)
-                if (missing > 0)
-                    Hint("还有 $missing 位角色未手选，已排在前面。按校对稿配音时会自动匹配公用音色。", tint = colors.primary)
+                if (hub) Hint(vm.options.engineName)
+                else if (policy.enabled) Hint(policy.summary())
+                if (data.people.none { it.name != NARRATOR }) Hint("分析后自动添加角色，也可手动添加。")
                 if (series != null)
                     OutlinedButton({ shared = true }, Modifier.fillMaxWidth()) {
                         Text("系列角色档案")
@@ -181,6 +163,10 @@ fun CastScreen(vm: Reader) {
                     )
             }
         }
+        val missing = people.count(::needsChoice)
+        if (missing > 0) item {
+            Hint("$missing 人需手选 · 按校对稿配音时自动匹配公用音色", tint = colors.primary)
+        }
         items(
             people.sortedWith(compareByDescending<Actor>(::needsChoice).thenBy { it.rank }),
             key = { it.name },
@@ -200,11 +186,9 @@ fun CastScreen(vm: Reader) {
                     }
                     Column(Modifier.weight(1f).padding(start = 12.dp)) {
                         Heading(a.name)
-                        Hint(
-                            listOf(a.gender.zh(), a.age.zh(), a.style)
-                                .filter { it.isNotBlank() }
-                                .joinToString(" · ")
-                        )
+                        val attributes = listOf(a.gender.zh(), a.age.zh(), a.style)
+                            .filter { it.isNotBlank() }.joinToString(" · ")
+                        if (attributes.isNotEmpty()) Hint(attributes, limit = 2)
                     }
                     if (a.locked)
                         Icon(
@@ -221,54 +205,55 @@ fun CastScreen(vm: Reader) {
                     Hint(
                         (if (a.priority == 0) "自动 · " else "") +
                             rankNames[a.rank] +
-                            "  /  已标记 ${a.appearances} 句"
+                            if (a.appearances > 0) " · ${a.appearances} 句" else ""
                     )
-                if (custom) {
-                    CustomVoice.forActor(a, vm.options.custom)
-                        .prompt
-                        .takeIf { it.isNotBlank() }
-                        ?.let { Hint(it.take(90)) }
-                } else if (hub) {
-                    if (model.allowsPrompt)
-                        Hint(HubVoice.forActor(a, vm.options.hub).prompt.take(90))
-                } else if (a.designPending && active != null) Hint("正在创建专属音色")
-                else if (a.designPending) Hint("创建结果待核对，请先刷新私有音色", tint = colors.error)
-                else if (a.voice.isBlank())
-                    Hint(
-                        when (policy.mode(a)) {
-                            VoiceMode.CUSTOM ->
-                                if (a.brief.isEmpty()) "合成时自动设计专属音色" else "合成时按已有描述设计专属音色"
-                            VoiceMode.MANUAL -> "需手动选声"
-                            VoiceMode.PUBLIC -> "合成时匹配公用音色"
-                        },
-                        tint = colors.primary,
-                    )
+                val binding = a.hubBinding(scope)
+                if (hub && binding.isNotBlank() && !fish) {
+                    val prompt = when {
+                        custom -> CustomVoice.decode(binding).prompt
+                        model.allowsPrompt -> HubVoice.forActor(a, vm.options.hub).prompt
+                        else -> ""
+                    }
+                    if (prompt.isNotBlank()) Hint(prompt, limit = 2)
+                }
+                if (!hub && a.designPending && active == null)
+                    Hint("请刷新私有音色，核对创建结果", tint = colors.error)
                 if (!hub && a.voice.isNotEmpty() && data.people.count { it.voice == a.voice } > 1)
                     Hint("与其他角色共用音色", tint = colors.secondary)
                 if (a.aliases.isNotEmpty()) Hint("别名   ${a.aliases.joinToString("、")}")
                 HorizontalDivider()
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     val label =
-                        if (!hub) voices[a.voice]?.name ?: if (a.voice.isBlank()) "待分配" else "已绑定音色"
-                        else if (custom)
-                            CustomVoice.forActor(a, vm.options.custom).id.ifBlank { "接口默认" }
-                        else if (a.hubBinding(scope).isBlank()) {
-                            if (
-                                model.needsRef && HubVoice.forActor(a, vm.options.hub).ref.isBlank()
-                            )
-                                "待选参考音"
-                            else "自动选声"
-                        } else
-                            with(HubVoice.decode(a.hubBinding(scope))) {
-                                if (ref.isNotEmpty()) "自选参考音"
+                        if (!hub) when {
+                            a.designPending -> if (active != null) "正在创建专属音色" else "待核对"
+                            a.voice.isNotBlank() -> voices[a.voice]?.name ?: "已绑定音色"
+                            policy.mode(a) == VoiceMode.CUSTOM ->
+                                if (a.brief.isBlank()) "自动设计专属音色" else "按描述设计专属音色"
+                            needsChoice(a) -> "需要选声"
+                            else -> "自动匹配公用音色"
+                        }
+                        else if (fish) a.fishVoice()?.fishLabel() ?: "自动选声"
+                        else if (binding.isBlank()) "自动选声"
+                        else if (custom) with(CustomVoice.decode(binding)) {
+                            when {
+                                ref.isNotBlank() -> "已绑定参考音"
+                                id.isNotBlank() -> id
+                                prompt.isNotBlank() -> "描述生成"
+                                else -> "接口默认"
+                            }
+                        }
+                        else
+                            with(HubVoice.decode(binding)) {
+                                if (ref.isNotEmpty()) "已绑定参考音"
                                 else if (speaker.isNotEmpty()) speaker
                                 else if (pin) "固定样音" else if (model.allowsPrompt) "描述生成" else "模型默认"
                             }
                     Text(
                         label,
                         Modifier.weight(1f),
-                        color = colors.primary,
-                        maxLines = 1,
+                        color = if (needsChoice(a)) colors.error else colors.onSurfaceVariant,
+                        fontSize = 14.sp,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
                     if (a.name != NARRATOR && data.people.size > 2)
@@ -302,7 +287,7 @@ fun CastScreen(vm: Reader) {
         }
     }
     edit?.let { actor ->
-        if (custom) CustomActorDialog(vm, actor) { edit = null }
+        if (custom || fish) CustomActorDialog(vm, actor) { edit = null }
         else if (hub) HubActorDialog(vm, actor) { edit = null }
         else ActorDialog(vm, actor) { edit = null }
     }

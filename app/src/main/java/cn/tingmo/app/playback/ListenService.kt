@@ -37,7 +37,11 @@ data class Listening(
     val edges: List<Edges?> = List(lines.size) { null },
     val pacing: Int = Pacing.NORMAL,
     val sampleEnd: Int = 0,
+    val textOnly: Boolean = false,
 ) {
+    // A direct read is scoped to the confirmed range. An older multi-role plan must not run here.
+    internal val canPrefetch get() = sampleEnd == 0 && !textOnly
+
     // The gap belongs to the next media window. starts[i] always points to speech, not its lead-in.
     fun window(i: Int) = if (i == 0) 0L else starts[i - 1] + lines[i - 1].duration
 
@@ -112,6 +116,10 @@ class ListenService : MediaSessionService() {
     private val prefs by lazy { getSharedPreferences("listen", MODE_PRIVATE) }
     private var deadline = 0L
     private var loading: Job? = null
+    private data class PendingStart(val cursor: AutoCursor, val offset: Long)
+    private var starting: PendingStart? = null
+    internal val startingChapter get() = starting?.cursor?.chapter
+    private var restart: PendingStart? = null
     private var extending: Job? = null
     private var changing = false
     private var lastWrite = 0L
@@ -125,16 +133,20 @@ class ListenService : MediaSessionService() {
     private val fade get() = prefs.getBoolean("sleepFade", true)
 
     private fun schedule(s: Listening) {
-        if (s.sampleEnd != 0 || !player.playWhenReady || changing) return
+        if (!s.canPrefetch || !player.playWhenReady || changing) return
         val remaining = if (chapterLimit == 0) Int.MAX_VALUE else chapterLimit - 1
         buffer.follow(s.book.id, AutoCursor(s.ch.id, s.lines.first().id, remaining))
     }
 
     fun holdBuffer() {
+        restart = null
         buffer.cancel(hold = true)
     }
 
     internal suspend fun stopForSettings() {
+        stopWaiting()
+        restart = starting
+        if (restart != null) loading?.cancel()
         buffer.cancel(hold = true)
         buffer.joinStopped()
     }
@@ -142,6 +154,12 @@ class ListenService : MediaSessionService() {
     fun settingsChanged() {
         val now = app.listening.value
         buffer.cancel()
+        val pending = restart
+        restart = null
+        if (pending != null && now == null) {
+            load(pending.cursor.chapter, pending.cursor.first, offset = pending.offset, autoStart = true)
+            return
+        }
         if (now != null && !changing) {
             schedule(now)
             if (player.playbackState == Player.STATE_ENDED && player.playWhenReady)
@@ -213,7 +231,7 @@ class ListenService : MediaSessionService() {
                     return@launch
                 }
                 val first = if (partial) now.lines.last().id + 1 else 1
-                val allowed = plan.enabled && !buffer.suspended &&
+                val allowed = now.canPrefetch && plan.enabled && !buffer.suspended &&
                     (partial || !path.nextVolume || plan.across)
                 if (automatic && allowed) schedule(now)
                 if (!next.done && !next.makingAudio && !withContext(Dispatchers.IO) {
@@ -242,7 +260,7 @@ class ListenService : MediaSessionService() {
                 if (automatic && !partial && chapterLimit > 1) chapterLimit--
                 boundary = null
                 pendingNext = false
-                load(next.id, first, continued = true)
+                load(next.id, first, continued = true, textOnly = now.textOnly)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -416,6 +434,7 @@ class ListenService : MediaSessionService() {
                 intent.getLongExtra("offset", 0),
                 intent.getIntExtra("sampleEnd", 0),
                 autoStart = intent.getBooleanExtra("autoStart", false),
+                textOnly = intent.getBooleanExtra("textOnly", false),
             )
         }
         return result
@@ -569,7 +588,9 @@ class ListenService : MediaSessionService() {
         sampleEnd: Int = 0,
         continued: Boolean = false,
         autoStart: Boolean = false,
+        textOnly: Boolean = false,
     ) {
+        check(!autoStart || !textOnly)
         stopWaiting()
         resumeBoundary = false
         if (!continued) buffer.cancel()
@@ -577,17 +598,22 @@ class ListenService : MediaSessionService() {
         loading?.cancel()
         tick(true)
         rememberPosition()
+        restart = null
+        val request = if (autoStart) PendingStart(AutoCursor(id, line.coerceAtLeast(1)), offset) else null
+        starting = request
         loading = scope.launch {
+            var lease: java.io.Closeable? = null
             try {
                 if (waitForFirst || autoStart) {
                     changing = true
                     player.stop()
                     player.clearMediaItems()
                     app.listening.value = null
+                    app.db.autoMp3.wake()
                     changing = false
                     if (autoStart) {
                         val ch = withContext(Dispatchers.IO) { checkNotNull(app.db.chapter(id)) }
-                        buffer.follow(ch.book, AutoCursor(id, line.coerceAtLeast(1)))
+                        buffer.follow(ch.book, checkNotNull(request).cursor)
                         check(awaitBuffer(id, line.coerceAtLeast(1))) {
                             app.buffering.value.ifBlank { "本章未缓存，请先开启自动合成" }
                         }
@@ -596,6 +622,7 @@ class ListenService : MediaSessionService() {
                 val s =
                     withContext(Dispatchers.IO) {
                         val db = app.db
+                        lease = db.autoMp3.loading(id)
                         val ch = db.chapter(id) ?: error("章节不存在")
                         val book = db.books().first { it.id == ch.book }
                         val lines = db.lines(id)
@@ -637,6 +664,7 @@ class ListenService : MediaSessionService() {
                             edges = edges,
                             pacing = mode,
                             sampleEnd = sampleEnd,
+                            textOnly = textOnly,
                         )
                     }
                 check(app.active.value?.revoiceBook != s.book.id) { "请先暂停本书的重配" }
@@ -662,6 +690,9 @@ class ListenService : MediaSessionService() {
                 buffer.cancel()
                 app.notice.value = e.userMessage()
                 if (app.listening.value == null) stopSelf()
+            } finally {
+                lease?.close()
+                if (starting === request) starting = null
             }
         }
     }
@@ -792,6 +823,8 @@ class ListenService : MediaSessionService() {
     }
 
     fun pause() {
+        restart = null
+        starting = null
         stopWaiting()
         loading?.cancel()
         buffer.cancel(buffer.suspended)
@@ -800,6 +833,8 @@ class ListenService : MediaSessionService() {
     }
 
     fun close() {
+        restart = null
+        starting = null
         stopWaiting()
         buffer.cancel()
         extending?.cancel()
@@ -810,6 +845,7 @@ class ListenService : MediaSessionService() {
         player.stop()
         player.clearMediaItems()
         app.listening.value = null
+        app.db.autoMp3.wake()
         stopSelf()
     }
 
@@ -819,6 +855,7 @@ class ListenService : MediaSessionService() {
         changing = true
         scope.cancel()
         app.listening.value = null
+        app.db.autoMp3.wake()
         app.deck = null
         removeSession(session)
         session.release()

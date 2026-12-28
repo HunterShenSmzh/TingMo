@@ -107,12 +107,16 @@ class GenerateService : Service() {
                             .read()
                             .copy(
                                 singleVoice = intent?.getStringExtra("voice").orEmpty(),
+                                textOnly = intent?.getIntExtra("mode", 2) == DIRECT_TEXT,
                                 allowance = Allowance(intent?.getDoubleExtra("cap", 0.0) ?: 0.0),
                             )
                     val cfg =
                         if (intent?.getBooleanExtra("stream", false) == true)
                             settings.copy(streaming = true)
                         else settings
+                    intent?.getStringExtra("route")?.let { route ->
+                        check(route == cfg.productionRoute()) { "制作服务或模型已更改，请重新确认" }
+                    }
                     fun progress(p: Progress) {
                         synchronized(this@GenerateService) {
                             last =

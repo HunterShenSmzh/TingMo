@@ -7,6 +7,29 @@ import kotlin.math.*
 private const val TARGET_HZ = 24000
 private const val MAX_SAMPLES = 8 * 1024 * 1024
 
+// Reject empty, constant (including non-zero DC), and near-silent automatic samples before
+// storing a binding. This is a signal sanity check, not a speaker or transcription classifier.
+internal fun Pcm.checkSample() {
+    require(rate == TARGET_HZ && bytes.size % 2 == 0 && samples in rate * 2..rate * 20) {
+        "样音需为 2–20 秒的 24 kHz 单声道 PCM16"
+    }
+    val signal = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
+    val frame = rate / 50
+    var active = 0
+    while (signal.remaining() >= frame) {
+        var sum = 0L
+        var squares = 0L
+        repeat(frame) {
+            val x = signal.get().toLong()
+            sum += x
+            squares += x * x
+        }
+        // At least 100 ms of AC energy above roughly -64 dBFS.
+        if (squares * frame - sum * sum > 20L * 20 * frame * frame && ++active >= 5) return
+    }
+    throw IllegalArgumentException("样音没有足够的有效语音")
+}
+
 private fun waveCheck(condition: Boolean) {
     require(condition) { "Hub WAV 音频损坏或不支持，请检查格式和采样率" }
 }

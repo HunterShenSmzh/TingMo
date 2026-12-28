@@ -14,9 +14,9 @@ import androidx.compose.ui.Modifier
 
 data class DesignResult(val sample: String, val voice: Voice?)
 
-data class VoiceSample(val bytes: ByteArray, val ext: String, val ms: Long)
+data class VoiceSample(val bytes: ByteArray, val ext: String, val ms: Long, val signature: String = "")
 
-private fun reference(context: Context, uri: Uri): VoiceSample {
+internal fun voiceRecording(context: Context, uri: Uri, fishRemaining: Int? = null): VoiceSample {
     val resolver = context.contentResolver
     val name =
         resolver
@@ -26,9 +26,12 @@ private fun reference(context: Context, uri: Uri): VoiceSample {
             }
             .orEmpty()
     val ext = name.substringAfterLast('.', "").lowercase()
-    require(ext in setOf("wav", "mp3", "m4a", "flac")) { "请选择 WAV、MP3、M4A 或 FLAC 文件" }
+    if (fishRemaining == null)
+        require(ext in setOf("wav", "mp3", "m4a", "flac")) { "请选择 WAV、MP3、M4A 或 FLAC 文件" }
+    else require(ext == "wav" || ext == "mp3") { "请选择 WAV 或 MP3 录音" }
     val data =
-        resolver.openInputStream(uri)?.use { it.readLimited(10_000_000) } ?: error("无法读取所选音频")
+        resolver.openInputStream(uri)?.use { it.readLimited(fishRemaining ?: 10_000_000) }
+            ?: error("无法读取所选音频")
     val meta = MediaMetadataRetriever()
     val duration =
         try {
@@ -43,7 +46,8 @@ private fun reference(context: Context, uri: Uri): VoiceSample {
         } finally {
             meta.release()
         }
-    require(duration in 1..30000) { "参考音频需在 30 秒内" }
+    require(duration > 0 && data.isNotEmpty()) { "无法识别录音时长" }
+    if (fishRemaining == null) require(duration <= 30000) { "参考音频需在 30 秒内" }
     return VoiceSample(data, ext, duration)
 }
 
@@ -116,7 +120,7 @@ fun VoiceLab(
                 selected = null
                 sample = null
                 job("读取本机音频") {
-                    sample = vm.io { reference(vm.app, uri) }
+                    sample = vm.io { voiceRecording(vm.app, uri) }
                     selected = uri
                     "已在本机检查，尚未上传"
                 }

@@ -197,7 +197,8 @@ internal object ArchiveRows {
                                             require(value.length <= 64000)
                                             for ((model, voice) in hubBindings(value)) {
                                                 if (customScopePattern.matches(model)) {
-                                                    CustomVoice.decode(voice)
+                                                    val binding = CustomVoice.decode(voice)
+                                                    if (model == fishScope) require(fishId.matches(binding.id))
                                                     continue
                                                 }
                                                 require(HubModels.get(model).tts)

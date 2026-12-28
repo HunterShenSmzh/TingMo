@@ -32,12 +32,7 @@ class ScreenTest {
         ui.waitForIdle()
         val file = File("build/reports/screens/$name.png")
         file.parentFile!!.mkdirs()
-        val bitmap = ui.runOnIdle {
-            val view = ui.activity.window.decorView
-            Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888).also {
-                view.draw(android.graphics.Canvas(it))
-            }
-        }
+        val bitmap = ui.runOnIdle { captureWithDialog(ui.activity.window.decorView) }
         file.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
     }
 
@@ -148,8 +143,10 @@ class ScreenTest {
             vm.draft = vm.options
             vm.go(Screen.Settings)
         }
-        waitFor("MOSS")
-        ui.onNodeWithText("声音工作室 · 设计与私有音色").performScrollTo().performClick()
+        waitFor("语音合成")
+        ui.onNodeWithText("语音合成").performClick()
+        ui.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("声音工作室"))
+        ui.onNodeWithText("声音工作室").performScrollTo().performClick()
         waitFor("刷新私有音色")
         ui.onNodeWithText("设计").performClick()
         waitFor("声音描述")
@@ -174,7 +171,7 @@ class ScreenTest {
         waitFor("导入第一本书")
         val vm = androidx.lifecycle.ViewModelProvider(ui.activity)[Reader::class.java]
         ui.runOnIdle { vm.go(Screen.Settings) }
-        waitFor("MOSS")
+        waitFor("语音合成")
         ui.onNodeWithText("选声").performClick()
         ui.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("自动设计专属音色"))
         ui.onNodeWithText("自动设计专属音色").performScrollTo()
@@ -208,8 +205,8 @@ class ScreenTest {
         ui.onNodeWithText("系统文字转语音").assertIsDisplayed()
         ui.onNodeWithContentDescription("关闭").performClick()
         ui.onNodeWithText("制作有声书").performClick()
-        waitFor("直接配音")
-        ui.onNodeWithText("直接配音").performClick()
+        waitFor("自动配音")
+        ui.onNodeWithText("自动配音").performClick()
         ui.onNodeWithText("生成离线音频").performScrollTo().performClick()
         waitFor("生成离线音频 · 1 章")
         ui.onNodeWithText("本次最多新增 5 个", substring = true).assertExists()
@@ -224,7 +221,7 @@ class ScreenTest {
         ui.onNodeWithText("取消").performClick()
         ui.onNodeWithText("专属音色描述").performScrollTo().performTextInput("清亮、舒缓、克制")
         ui.onNodeWithText("保存 · 自动选声").performClick()
-        waitFor("合成时按已有描述设计专属音色")
+        waitFor("按描述设计专属音色")
         Assert.assertTrue(vm.db.cast(book).any { it.brief == "清亮、舒缓、克制" })
         Assert.assertTrue(vm.db.cast(book).all { it.voice.isBlank() })
     }
@@ -247,8 +244,8 @@ class ScreenTest {
         ui.onNodeWithText("选好 2 章").assertIsEnabled()
         ui.onNodeWithText("2  后记").performClick()
         ui.onNodeWithText("选好 1 章").performClick()
-        ui.onNodeWithText("直接配音").performClick()
-        ui.onNodeWithText("自动补齐台本并配音，共 1 章。已有录音会保留。").assertExists()
+        ui.onNodeWithText("自动配音").performClick()
+        ui.onNodeWithText("自动补齐台本并配音，保留已有录音。").assertExists()
         ui.onNodeWithText("生成离线音频").performClick()
         waitFor("生成离线音频 · 1 章")
         ui.onNodeWithText("取消").performClick()
@@ -400,24 +397,30 @@ class ScreenTest {
         capture("shelf")
         ui.onNodeWithText("导入第一本书").performClick()
         ui.onNodeWithText("粘贴文本").performClick()
+        ui.onNodeWithText("原文直读 · 合成音频").assertIsNotEnabled()
         ui.onNodeWithText("书名").performTextInput("晚风过海")
         ui.onNodeWithText("粘贴小说正文")
             .performTextInput("第一章 渡口\n夜里，下了一场小雨。\n林夏抬眼问道：“船还会回来吗？”\n第二章 灯火\n远处有一星灯火。")
+        ui.onNodeWithText("原文直读 · 合成音频").assertIsEnabled()
+        capture("paste")
         ui.onNodeWithText("加入书架").performClick()
         waitFor("开始听书")
         capture("book")
         ui.onNodeWithText("制作有声书").performClick()
-        waitFor("直接配音")
-        ui.onNodeWithText("直接配音").performClick()
+        waitFor("自动配音")
+        ui.onNodeWithText("自动配音").performClick()
         waitFor("生成离线音频")
         capture("production")
         ui.onNodeWithText("生成离线音频").performClick()
-        waitFor("保存并检查余额")
+        waitFor("语音合成")
         capture("settings")
+        ui.onNodeWithText("语音合成").performClick()
         ui.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("请求体模板 · 默认"))
         ui.onNodeWithText("请求体模板 · 默认").performScrollTo().performClick()
         waitFor("MOSS 请求体")
         ui.onNodeWithText("应用到设置").performScrollTo().performClick()
+        ui.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("语言模型"))
+        ui.onNodeWithText("语言模型").performScrollTo().performClick()
         ui.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("保存并检查余额"))
         waitFor("保存并检查余额")
         ui.activityRule.scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }

@@ -119,7 +119,7 @@ internal fun BoxScope.ReadingMenu(actions: ReadingActions, phase: ReadingPoint) 
                         }
                         MenuItem(
                             if (session.auto) Icons.Rounded.Pause else Icons.Rounded.Timer,
-                            if (session.auto) "停止" else "自动",
+                            if (session.auto) "停止翻页" else "自动翻页",
                         ) {
                             session.panel = "auto"
                         }
@@ -149,6 +149,9 @@ private fun RowScope.MenuItem(icon: ImageVector, title: String, click: () -> Uni
     ) {
         Icon(icon, null, Modifier.size(24.dp), tint = colors.primary)
         Spacer(Modifier.height(4.dp))
-        Text(title, fontSize = 13.sp, maxLines = 1)
+        Text(
+            title, fontSize = 13.sp, lineHeight = 16.sp, letterSpacing = 0.sp,
+            maxLines = 2, textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+        )
     }
 }

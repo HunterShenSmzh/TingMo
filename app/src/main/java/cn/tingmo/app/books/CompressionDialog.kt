@@ -10,13 +10,62 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
+internal const val COMPRESSING = "正在压缩录音"
+
+internal fun Reader.compressRecordings(
+    request: List<CompressionChoice>,
+    drop: Boolean,
+    task: ArchiveTask,
+    titles: Map<Long, String> = emptyMap(),
+    complete: (String) -> Unit,
+) {
+    if (working || request.isEmpty()) return
+    task.start()
+    val playing = app.listening.value?.book?.id
+    if (drop && request.any { it.chapter.book == playing }) app.deck?.close()
+    run(COMPRESSING) {
+        val summary = io {
+            var count = 0
+            var change = 0L
+            var failure = ""
+            for ((index, choice) in request.withIndex()) {
+                if (task.cancel.get()) break
+                val chapter = choice.chapter
+                val prefix = titles[chapter.book]?.let { "$it · " }.orEmpty()
+                try {
+                    val label = prefix + "第 ${chapter.no} 章 · ${index + 1}/${request.size} 章"
+                    task.info = label
+                    val outcome = db.compressChapter(chapter, drop, app.cacheDir, task.cancel::get) { at, total ->
+                        task.info = "$label\n正在编码 $at/$total 句"
+                    }
+                    count++
+                    change += outcome.delta
+                } catch (e: Exception) {
+                    if (!task.cancel.get()) failure = prefix + "第 ${chapter.no} 章 · " + e.userMessage()
+                    break
+                }
+            }
+            val storage = if (change > 0) "释放 ${change.storageLabel()}"
+                else if (change < 0) "新增 ${(-change).storageLabel()}" else "空间无变化"
+            listOfNotNull(
+                "已完成 $count/${request.size} 章 · $storage",
+                if (task.cancel.get()) "已取消，未完成的章节保留原音。" else null,
+                failure.takeIf { it.isNotEmpty() },
+                if (count > 0 && !drop) "已保留原录音，仍按原音播放。" else null,
+                if (count > 0 && drop) "已切换为 MP3，共用录音及重配历史保留。" else null
+            ).joinToString("\n")
+        }
+        complete(summary)
+    }
+}
+
 @Composable
 internal fun CompressionDialog(vm: Reader, book: Book, close: () -> Unit) {
     val revision by vm.db.changes.collectAsStateWithLifecycle()
     val active by vm.app.active.collectAsStateWithLifecycle()
     val task = remember { ArchiveTask() }
     var result by remember { mutableStateOf("") }
-    val busy = vm.busy == "正在压缩录音"
+    val busy = vm.busy == COMPRESSING
     val choices by produceState<List<CompressionChoice>?>(null, book.id, revision, busy) {
         if (!busy) value = vm.io { vm.db.compressionChoices(book.id) }
     }
@@ -38,40 +87,7 @@ internal fun CompressionDialog(vm: Reader, book: Book, close: () -> Unit) {
         val drop = remove
         val request = pending.toList()
         remove = false
-        task.start()
-        if (drop && vm.app.listening.value?.book?.id == book.id) vm.app.deck?.close()
-        vm.run("正在压缩录音") {
-            result = vm.io {
-                var count = 0
-                var change = 0L
-                var failure = ""
-                for ((index, choice) in request.withIndex()) {
-                    if (task.cancel.get()) break
-                    val chapter = choice.chapter
-                    try {
-                        val label = "第 ${chapter.no} 章 · ${index + 1}/${request.size} 章"
-                        task.info = label
-                        val outcome = vm.db.compressChapter(chapter, drop, vm.app.cacheDir, task.cancel::get) { at, total ->
-                            task.info = "$label\n正在编码 $at/$total 句"
-                        }
-                        count++
-                        change += outcome.delta
-                    } catch (e: Exception) {
-                        if (!task.cancel.get()) failure = "第 ${chapter.no} 章 · " + e.userMessage()
-                        break
-                    }
-                }
-                val storage = if (change > 0) "释放 ${change.storageLabel()}"
-                    else if (change < 0) "新增 ${(-change).storageLabel()}" else "空间无变化"
-                listOfNotNull(
-                    "已完成 $count/${request.size} 章 · $storage",
-                    if (task.cancel.get()) "已取消，未完成的章节保留原音。" else null,
-                    failure.takeIf { it.isNotEmpty() },
-                    if (count > 0 && !drop) "已保留原录音，仍按原音播放。" else null,
-                    if (count > 0 && drop) "已切换为 MP3，共用录音及重配历史保留。" else null
-                ).joinToString("\n")
-            }
-        }
+        vm.compressRecordings(request, drop, task) { result = it }
     }
 
     if (busy) {

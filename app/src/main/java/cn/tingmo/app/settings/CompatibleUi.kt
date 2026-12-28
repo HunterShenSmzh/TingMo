@@ -4,6 +4,9 @@ import android.media.MediaPlayer
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -16,7 +19,7 @@ import java.io.File
 import kotlinx.coroutines.*
 
 @Composable
-private fun Field(
+internal fun Field(
     title: String,
     value: String,
     lines: Int = 1,
@@ -38,14 +41,18 @@ private fun Field(
 }
 
 @Composable
-private fun More(title: String, content: @Composable () -> Unit) {
+internal fun SettingDetails(title: String, content: @Composable () -> Unit) {
     var open by rememberSaveable { mutableStateOf(false) }
-    TextButton({ open = !open }) { Text(title + if (open) "  －" else "  ＋") }
+    TextButton({ open = !open }) {
+        Text(title)
+        Icon(if (open) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+            if (open) "收起" else "展开")
+    }
     if (open) content()
 }
 
 @Composable
-private fun AccessFields(a: ApiAccess, label: String, update: (ApiAccess) -> Unit) {
+internal fun AccessFields(a: ApiAccess, label: String, update: (ApiAccess) -> Unit) {
     Field(label, a.url) { update(a.address(it.trim())) }
     if (a.url.startsWith("http:", true)) Hint("局域网 HTTP 为明文传输，请只连接可信设备。")
     OutlinedTextField(
@@ -58,8 +65,8 @@ private fun AccessFields(a: ApiAccess, label: String, update: (ApiAccess) -> Uni
         visualTransformation = PasswordVisualTransformation(),
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
     )
-    More("鉴权与请求头") {
-        Chips(apiAuth, apiAuth.indexOf(a.auth)) { update(a.method(apiAuth[it])) }
+    SettingDetails("鉴权与请求头") {
+        WrappedChips(apiAuth, apiAuth.indexOf(a.auth)) { update(a.method(apiAuth[it])) }
         if (a.auth == "自定请求头")
             Field("密钥请求头名称", a.header) { update(a.copy(header = it.trim(), key = "")) }
         Hint("Bearer 自动加前缀，其余原样发送。更改地址或鉴权后需重新填写密钥。")
@@ -82,7 +89,7 @@ internal fun ChatFields(vm: Reader) {
         remember(type, c.access.url) { runCatching { c.endpoint(type).toString() }.getOrNull() }
     Hint(path ?: (if (open) "例 https://api.openai.com/v1" else "例 https://api.anthropic.com/v1"))
     Field("模型 ID", c.model) { update(c.copy(model = it.trim())) }
-    More("请求选项") {
+    SettingDetails("请求选项") {
         if (open) {
             Toggle("JSON 对象模式", c.jsonMode) { update(c.copy(jsonMode = it)) }
             Toggle("使用 max_completion_tokens", c.modernLimit) { update(c.copy(modernLimit = it)) }
@@ -91,7 +98,7 @@ internal fun ChatFields(vm: Reader) {
         Field("输出 Token 上限 · 默认自动", c.limit, number = true) { update(c.copy(limit = it.trim())) }
         Hint("输出需为单个 JSON 对象。上限过低可能截断台本。")
     }
-    More("用量单价 · 元 / 百万 Token") {
+    SettingDetails("用量单价 · 元 / 百万 Token") {
         Field("输入", c.input, number = true) { update(c.copy(input = it.trim())) }
         Field("输出", c.output, number = true) { update(c.copy(output = it.trim())) }
         Field("缓存命中 · 默认同输入", c.cached, number = true) { update(c.copy(cached = it.trim())) }
@@ -104,9 +111,9 @@ internal fun ChatFields(vm: Reader) {
         enabled = vm.busy.isBlank() && c.model.isNotBlank() && path != null,
         shape = small,
     ) {
-        Text("保存并测试 JSON")
+        Text("保存并测试")
     }
-    Hint("测试仅发送固定样例，可能计费。顶部保存不联网。")
+    Hint("测试将发送固定样例，可能计费。")
 }
 
 @Composable
@@ -119,17 +126,19 @@ internal fun CustomServiceFields(vm: Reader) {
     Field("模型 ID · 可留空", c.model) { update(c.copy(model = it.trim())) }
     Field("默认音色 ID · 可留空", c.voice) { update(c.copy(voice = it.trim())) }
     var editor by remember { mutableStateOf(false) }
-    MainButton("请求体模板与预览", Modifier.fillMaxWidth()) { editor = true }
+    SettingDetails("模板、返回格式与单价") {
+        OutlinedButton({ editor = true }, shape = small) { Text("请求体模板与预览") }
+        Field("Base64 字段路径 · 二进制留空", c.response) { update(c.copy(response = it.trim())) }
+        Hint("同步返回 MP3 / WAV 或 JSON 内的 Base64 音频，如 data.0.audio。每句最多 8 MB。")
+        Field("元 / 万字符 · 留空仅统计用量", c.price, number = true) { update(c.copy(price = it.trim())) }
+    }
     if (editor)
         TemplateEditor(vm, c, { editor = false }) {
             update(c.copy(template = it))
             editor = false
         }
-    Field("Base64 字段路径 · 二进制留空", c.response) { update(c.copy(response = it.trim())) }
-    Hint("同步返回 MP3 / WAV，或 JSON 中的 Base64 音频，如 data.0.audio。每句最多 8 MB，不支持链接或异步任务。")
-    Field("元 / 万字符 · 留空仅统计用量", c.price, number = true) { update(c.copy(price = it.trim())) }
+    if (c.requiresAudio) Hint("试听会制样，并将样音发给正文接口。")
     CustomTry(vm, vm.draft, c.solo(), "旁白")
-    Hint("试听使用当前表单，可能计费。其他音色参数在「选声」中设置。")
 }
 
 @Composable
@@ -148,6 +157,7 @@ private fun TemplateEditor(vm: Reader, c: CustomTts, close: () -> Unit, apply: (
             TextButton({ raw = ENGINE_TEMPLATE }) { Text("基础示例") }
             TextButton({ raw = RICH_TEMPLATE }) { Text("带情绪与停顿") }
         }
+        TextButton({ raw = REFERENCE_TEMPLATE }) { Text("参考音与样句") }
         OutlinedTextField(
             raw,
             { raw = it },
@@ -159,12 +169,14 @@ private fun TemplateEditor(vm: Reader, c: CustomTts, close: () -> Unit, apply: (
             minLines = 6,
             maxLines = 14,
         )
-        More("可用占位符") {
+        SettingDetails("可用占位符") {
             Hint("长按可复制。单独使用保留数据类型，拼进句子时转成文本。")
             SelectionContainer {
                 Text(
                     """正文  {{input}} 或 {{text}}
 模型  {{model}}   音色 ID  {{voice}} 或 {{voice_id}}
+参考音  {{reference_audio}}（Base64 WAV）
+对应样句  {{reference_text}}
 角色  {{role}} 或 {{speaker}}   旁白判断  {{is_narrator}}
 音色描述  {{prompt}}   人物风格  {{style}}
 性别  {{gender}}   年龄段  {{age}}
@@ -195,13 +207,18 @@ internal fun CustomVoiceSettings(vm: Reader) {
     Panel {
         Heading("自定义 TTS")
         Field("默认音色 ID", c.voice) { update(c.copy(voice = it.trim())) }
+        if (c.hasVoiceId && !c.requiresAudio) {
+            Field("多角色音色 ID · 每行一个", c.voicePool, 2) { update(c.copy(voicePool = it)) }
+            Hint("默认音色优先，其他音色按顺序分配。")
+        }
+        if (c.requiresAudio) Hint("自动制样，随每句正文发送。")
         Field("默认声音描述", c.prompt, 2) { update(c.copy(prompt = it.take(2000))) }
         if ("{{prompt}}" in c.template)
             Toggle("${vm.draft.llmName} 拟写主配角声音", c.describe) {
                 update(c.copy(describe = it))
             }
         else Hint("模板中加入 {{prompt}} 后可自动拟写声音描述。")
-        Hint("默认音色和描述用于单音色与新绑定。已绑定的声音可在书籍的「角色与音色」中修改。")
+        Hint("仅影响单音色和新角色，已绑定音色沿用。")
         for (speed in listOf(true, false)) {
             val value = if (speed) c.speed else c.pitch
             Text((if (speed) "语速" else "音调") + "  " + value.decimal())
@@ -215,7 +232,6 @@ internal fun CustomVoiceSettings(vm: Reader) {
             )
         }
         CustomTry(vm, vm.draft, c.solo(), NARRATOR)
-        MainButton("保存选声设置", Modifier.fillMaxWidth(), vm.busy.isBlank()) { vm.save() }
     }
 }
 
@@ -228,7 +244,10 @@ internal fun CustomActorDialog(
     close: () -> Unit,
 ) {
     val cfg = vm.options
-    val first = remember(actor, cfg.voiceScope) { CustomVoice.forActor(actor, cfg.custom) }
+    val first = remember(actor, cfg.voiceScope) {
+        if (cfg.usesFish) actor.fishVoice() ?: if (pick == null) CustomVoice("", "") else cfg.fish.narrator()
+        else CustomVoice.forActor(actor, cfg.tts)
+    }
     var name by remember { mutableStateOf(actor.name) }
     var aliases by remember { mutableStateOf(actor.aliases.joinToString("，")) }
     var rank by remember { mutableIntStateOf(actor.priority) }
@@ -255,25 +274,33 @@ internal fun CustomActorDialog(
         vm.change(book, { vm.db.changeActor(book, next) })
         close()
     }
-    Modal(actor.name.ifBlank { "新角色" } + " · 自定义 TTS", close) {
+    Modal(actor.name.ifBlank { "新角色" } + " · " + cfg.engineName, close) {
         if (actor.name.isEmpty()) Field("角色名", name) { name = it.take(32) }
         if (pick == null && actor.name != NARRATOR) {
             Chips(rankNames, rank) { rank = it }
             Field("别名，逗号分隔", aliases) { aliases = it }
         }
-        Hint(cfg.custom.label + " · 按接口地址和模型分别绑定")
-        Field("音色 ID", v.id) { v = v.copy(id = it.trim().take(512)) }
-        Field("声音描述", v.prompt, 2) { v = v.copy(prompt = it.take(2000)) }
+        if (cfg.usesFish)
+            FishVoiceChoice(vm, cfg, v, actor.copy(name = name.trim()),
+                if (pick == null) data.book?.id ?: 0L else 0L) { v = it }
+        else {
+            Hint(cfg.tts.label + " · 按接口地址和模型分别绑定")
+            if (cfg.usesMimo && cfg.mimo.mode == MiMoMode.PRESET)
+                WrappedChips(mimoVoices, mimoVoices.indexOf(v.id)) { v = v.copy(id = mimoVoices[it]) }
+            else if (!cfg.usesMimo) Field("音色 ID", v.id) { v = v.copy(id = it.trim().take(512)) }
+            Field("声音描述", v.prompt, 2) { v = v.copy(prompt = it.take(2000)) }
+        }
         if (!valid) Hint("请检查角色名和别名，勿填写密钥。", tint = colors.error)
-        else CustomTry(vm, cfg, v, name.trim())
-        if (actor.appearances > 0 && actor.hubBinding(cfg.voiceScope) != v.encode())
+        else if (!cfg.usesFish) CustomTry(vm, cfg, v, name.trim())
+        val automatic = cfg.usesFish && pick == null && v.id.isBlank()
+        if (actor.appearances > 0 && !automatic && actor.hubBinding(cfg.voiceScope) != v.encode())
             Hint("保存后可在角色卡片重配旧音频。")
         MainButton(
-            if (pick == null) "保存音色" else "选用此音色",
+            if (automatic) "保存角色" else if (pick == null) "保存音色" else "选用此音色",
             Modifier.fillMaxWidth(),
-            valid && !vm.working,
+            valid && !vm.working && (automatic || !cfg.usesFish || fishId.matches(v.id)),
         ) {
-            save(v.encode())
+            save(if (automatic) "" else v.encode())
         }
         if (pick == null && actor.hubBinding(cfg.voiceScope).isNotBlank())
             TextButton({ save("") }, enabled = valid && !vm.working) { Text("清除此接口的绑定") }
@@ -281,7 +308,7 @@ internal fun CustomActorDialog(
 }
 
 @Composable
-private fun CustomTry(vm: Reader, cfg: Options, voice: CustomVoice, name: String) {
+internal fun CustomTry(vm: Reader, cfg: Options, voice: CustomVoice, name: String) {
     val scope = rememberCoroutineScope()
     var job by remember { mutableStateOf<Job?>(null) }
     var player by remember { mutableStateOf<MediaPlayer?>(null) }
@@ -296,7 +323,7 @@ private fun CustomTry(vm: Reader, cfg: Options, voice: CustomVoice, name: String
         file = null
         state = ""
     }
-    DisposableEffect(cfg.custom, voice, name) { onDispose { stop() } }
+    DisposableEffect(cfg.tts, cfg.fish, cfg.samples, voice, name) { onDispose { stop() } }
     if (job != null || player != null) TextButton({ stop() }) { Text("停止试听") }
     else
         OutlinedButton(
@@ -305,15 +332,29 @@ private fun CustomTry(vm: Reader, cfg: Options, voice: CustomVoice, name: String
                     scope.launch(start = CoroutineStart.LAZY) {
                         try {
                             cfg.validateApiSecrets()
-                            cfg.custom.validate()
+                            if (cfg.usesFish) cfg.fish.validate() else cfg.tts.validate()
+                            val provider = if (cfg.usesFish) FishSpeech else if (cfg.usesMimo) MiMoSpeech else CustomSpeech
+                            var selected = voice
+                            var trial = cfg
+                            if (!cfg.usesFish && cfg.tts.requiresAudio) {
+                                cfg.samples.validate(cfg)
+                                val store = CustomReferences(vm.app)
+                                trial = cfg.copy(sampleStore = store)
+                                if (!store.available(cfg.voiceScope, voice.ref)) {
+                                    state = "制作试听参考音…"
+                                    selected = withContext(Dispatchers.IO) {
+                                        store.make(vm.app.api, trial, Actor(name), "Chinese", voice, emptyList()) {}
+                                    }
+                                }
+                            }
                             val req =
-                                CustomSpeech.render(
+                                provider.render(
                                     Cue(1, "你好，今天的故事就从这里开始。", name, 1),
-                                    voice.encode(),
-                                    cfg,
+                                    selected.encode(),
+                                    trial,
                                 )
                             state = "合成样句…"
-                            val bytes = CustomSpeech.synthesize(vm.app.api, req, cfg)
+                            val bytes = provider.synthesize(vm.app.api, req, trial)
                             val wav = bytes.decodeToString(0, 4) == "RIFF"
                             val tmp =
                                 File.createTempFile(
@@ -355,9 +396,14 @@ private fun CustomTry(vm: Reader, cfg: Options, voice: CustomVoice, name: String
                     }
                 job?.start()
             },
-            enabled = cfg.custom.access.url.isNotBlank() && !vm.working,
+            enabled = !vm.working && if (cfg.usesFish) cfg.fish.key.isNotBlank() && fishId.matches(voice.id)
+                else if (cfg.usesMimo) cfg.mimo.key.isNotBlank() else cfg.tts.access.url.isNotBlank(),
         ) {
-            Text("发送样句试听 · 可能计费")
+            Text(when {
+                cfg.usesFish && cfg.fish.model.free -> "试听样句 · 免费模型"
+                cfg.usesMimo && !cfg.tts.requiresAudio -> "发送样句试听 · 限时免费"
+                else -> "发送样句试听 · 可能计费"
+            })
         }
     if (state.isNotBlank()) Hint(state)
 }

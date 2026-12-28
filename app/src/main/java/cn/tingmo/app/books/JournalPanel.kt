@@ -30,6 +30,11 @@ internal fun journalTime(ms: Long): String {
 internal fun JournalFilter(books: List<Book>, book: Long, choose: (Long) -> Unit) {
     var open by remember { mutableStateOf(false) }
     val chosen = books.firstOrNull { it.id == book }
+    val label = remember(chosen?.name) {
+        chosen?.name?.let { name ->
+            volumeTitle(name)?.let { "${it.number}卷 · ${it.series}" } ?: name
+        } ?: "全部书籍"
+    }
     if (book > 0 && chosen == null) LaunchedEffect(book) { choose(0) }
     OutlinedButton(
         { open = true },
@@ -37,10 +42,10 @@ internal fun JournalFilter(books: List<Book>, book: Long, choose: (Long) -> Unit
         contentPadding = PaddingValues(horizontal = 10.dp),
     ) {
         Text(
-            chosen?.name ?: "全部书籍",
+            label,
             Modifier.weight(1f, fill = false),
             maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
+            overflow = TextOverflow.MiddleEllipsis,
         )
         Icon(Icons.Rounded.ArrowDropDown, "筛选书籍", Modifier.size(20.dp))
     }

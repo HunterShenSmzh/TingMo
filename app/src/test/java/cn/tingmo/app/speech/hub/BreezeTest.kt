@@ -33,7 +33,7 @@ class BreezeTest {
     private fun config(h: HubSettings = settings) =
         Options(provider = HubSpeech, hub = h, hubSession = session(h))
 
-    private val sample = Pcm(24000, ByteArray(96000) { if (it % 2 == 0) 45 else 1 }, -1).wav()
+    private val sample = Pcm(24000, ByteArray(96000) { if (it % 2 == 0) (it % 113).toByte() else 1 }, -1).wav()
 
     private fun json(data: String) = server.enqueue(MockResponse().setBody(data))
 
@@ -154,6 +154,419 @@ class BreezeTest {
             2,
             Takes.plan(listOf(line, line.copy(id = 2)), mapOf(actor.name to voice), cfg).size,
         )
+    }
+
+    @Test
+    fun cloneOnlyModelCanCreateItsOwnReferenceUsingAReadyDesigner() = runBlocking {
+        val h = settings.switchModel("miotts")
+        val cfg = config(h).copy(singleVoice = "solo")
+        json("[]")
+        json("""[{"modelId":"miotts","status":"READY","id":"main"},{"modelId":"breeze-tts","status":"READY","id":"helper"}]""")
+        task("reference")
+        json("""{"path":"uploaded/ref.wav"}""")
+        json("""{"id":"book"}""")
+        json("""{"id":"book","modelId":"miotts","status":"DONE"}""")
+        server.enqueue(MockResponse().setBody(Buffer().write(sample)))
+        Library(app).use { db ->
+            val book = db.add(Importer.text("晴天","后来「天空」放晴了。"))
+            val ch = db.chapters(book).single()
+            assertTrue(db.estimateSpeech(listOf(ch),cfg).provisional)
+            assertEquals(0,server.requestCount)
+            Studio(db, Cloud(), interval = 0).produce(ch,cfg) {}
+            assertTrue(db.chapter(ch.id)!!.done)
+            take("voices")
+            take("instances")
+            val helper = JSONObject(take("tasks").body.readUtf8())
+            assertEquals("helper",helper.getString("instanceId"))
+            assertEquals(BREEZE_SAMPLE,helper.getJSONObject("request").getString("text"))
+            take("tasks/reference")
+            take("history/breeze-tts/reference/audio")
+            assertArrayEquals(sample,take("audio/upload").body.readByteArray())
+            val main = JSONObject(take("tasks").body.readUtf8())
+            assertEquals("main",main.getString("instanceId"))
+            assertEquals("后来天空放晴了。", main.getJSONObject("request").getString("text"))
+            assertEquals("uploaded/ref.wav", main.getJSONObject("request").getString("voice_ref"))
+            val previous = cfg.hubSession!!.auto.solo {}
+            assertEquals(previous, session(h).auto.solo {})
+            assertEquals(9,server.requestCount)
+        }
+    }
+
+    @Test
+    fun keepAutomaticSoloIdentityWhenALaterLibraryContainsABetterName() = runBlocking {
+        val h = settings.switchModel("miotts")
+        json("""[{"vid":"one","name":"朗读","path":"first.wav"}]""")
+        val old = session(h).auto.solo {}
+        assertEquals("one", HubReferences(app).serverId(old.ref))
+        take("voices")
+        json("""[{"vid":"one","name":"朗读","path":"moved.wav"},{"vid":"two","name":"旁白","path":"second.wav"}]""")
+        val next = session(h)
+        assertEquals(old, next.auto.solo(resuming = true) {})
+        assertEquals("moved.wav", next.auto.library().single { it.id == "one" }.path)
+        assertEquals(2, server.requestCount)
+    }
+
+    @Test
+    fun failedDesignerUsesAvailableReferenceWithoutResubmitting() = runBlocking {
+        val h = settings.switchModel("index_tts2")
+        json("""[{"vid":"available","name":"男声","path":"available.wav"}]""")
+        json("""[{"modelId":"index_tts2","status":"READY","id":"main"},{"modelId":"breeze-tts","status":"READY","id":"helper"}]""")
+        json("""{"id":"design"}""")
+        json("""{"id":"design","modelId":"breeze-tts","status":"FAILED"}""")
+        val actor = Actor("晴子", "female")
+        val auto = session(h).auto
+        val fallback = auto.assign(actor, HubVoice.forActor(actor, h), emptySet()) {}
+        assertEquals("available", HubReferences(app).serverId(fallback.ref))
+        take("voices")
+        take("instances")
+        take("tasks")
+        take("tasks/design")
+        assertEquals(4, server.requestCount)
+    }
+
+    @Test
+    fun allocationRespectsExplicitVoicesAndAvoidsPresetCollisions() = runBlocking {
+        for (modelId in listOf("qwen3_tts_customvoice","supertonic")) {
+            val settings = settings.switchModel(modelId)
+            val actor = Actor("她", "female")
+            val first = HubVoice.forActor(actor,settings)
+            val second = HubVoice.forActor(actor,settings,used = setOf(first.speaker))
+            assertNotEquals(first.speaker,second.speaker)
+            assertEquals(first,HubVoice.forActor(actor.withHubBinding(modelId,first.encode()),
+                settings,used = setOf(first.speaker)))
+        }
+        val h = settings.switchModel("index_tts2").copy(reference="a".repeat(64))
+        val auto = session(h).auto
+        assertEquals(h.reference,auto.solo {}.ref)
+        assertEquals(0,server.requestCount)
+        json("[]")
+        json("""[{"modelId":"index_tts2","status":"READY","id":"main"}]""")
+        val actor = Actor("晴子")
+        assertEquals(h.reference,auto.assign(actor,HubVoice.forActor(actor,h),emptySet()) {}.ref)
+        assertEquals(2,server.requestCount)
+    }
+
+    @Test
+    fun sampleValidationRejectsSilenceConstantBiasAndTinyClicks() {
+        fun data(length: Int = 96000, value: (Int) -> Byte = { 0 }) =
+            Pcm(24000, ByteArray(length, value), -1)
+        hubPcm(sample).checkSample()
+        for (bad in listOf(data(), data { 16 }, data { if (it < 1000) it.toByte() else 0 },
+            data(95998) { it.toByte() }, data(960002) { it.toByte() })) {
+            assertTrue(runCatching { bad.checkSample() }.isFailure)
+        }
+    }
+
+    @Test
+    fun selectableSourcesCoverEveryAndOnlyReferenceCapableModel() {
+        for (model in HubModels.speech) {
+            val cfg = config(settings.switchModel(model.id))
+            assertEquals(model.autoReference, cfg.autoHubReference)
+            for (s in listOf(SampleSettings(primary = SampleSource.FISH),
+                SampleSettings(primary = SampleSource.CUSTOM), SampleSettings(hubModel = BREEZE_MODEL))) {
+                assertEquals(model.id, model.acceptsRef, cfg.copy(samples = s).autoHubReference)
+            }
+        }
+    }
+
+    @Test
+    fun noSeedEnginesDistinguishMatchingProfilesWithoutChangingManualChoices() = runBlocking {
+        val actors = listOf(Actor("阿红", "female"), Actor("小兰", "female"))
+        val cues = actors.mapIndexed { i, actor -> Cue(i + 1, "测试", actor.name) }
+        Library(app).use { db ->
+            val book = db.add(Importer.text("配音", "天晴了。"))
+            val chapter = db.chapters(book).single()
+            db.actors(book, actors)
+            for (model in listOf("omnivoice", "irodori_tts")) {
+                val h = settings.switchModel(model).copy(pin = false)
+                val cfg = config(h)
+                val first = hubCast(db, Cloud(), chapter, cues, cfg) {}
+                val prompts = actors.map { HubVoice.decode(first.getValue(it.name).voice).prompt }
+                assertEquals(2, prompts.distinct().size)
+                val manual = first.getValue(actors.first().name).voice
+                db.actors(book, actors.map { it.withHubBinding(model, manual) })
+                val selected = hubCast(db, Cloud(), chapter, cues, cfg) {}
+                assertTrue(actors.all { selected.getValue(it.name).voice == manual })
+            }
+        }
+        assertEquals(0, server.requestCount)
+    }
+
+    @Test
+    fun preferredDesignerTriesEveryInstanceThenOtherModelsInTheTargetLanguage() = runBlocking {
+        val h = settings.switchModel("qwen3_tts_base")
+        val cfg = config(h).copy(samples = SampleSettings(hubModel = BREEZE_MODEL))
+        val refs = HubReferences(app)
+        val called = mutableListOf<String>()
+        json("""[{"modelId":"qwen3_tts_base","status":"READY","id":"main"},
+            {"modelId":"qwen3_tts_voicedesign","status":"READY","id":"designer"},
+            {"modelId":"breeze-tts","status":"READY","id":"first"},
+            {"modelId":"breeze-tts","status":"READY","id":"second"}]""")
+        json("[]")
+        val auto = HubAutoVoices(app, h, AudioCppHub(address), refs) { source, body, _ ->
+            called += source.id
+            assertEquals(stockVoiceSample("English"), body.getString("text"))
+            when (source.id) {
+                "first" -> throw HubTaskEnded()
+                "second" -> Pcm(24000, ByteArray(96000), -1)
+                else -> {
+                    assertEquals("english", body.getString("language"))
+                    hubPcm(sample)
+                }
+            }
+        }
+        auto.configure(Cloud(), cfg)
+        val actor = Actor("凯莉", "female")
+        val base = HubVoice.forActor(actor, h)
+        val voice = auto.assign(actor, base, emptySet(), "English") {}
+        assertEquals(listOf("first", "second", "designer"), called)
+        assertEquals(stockVoiceSample("English"), refs.transcript(address, voice.ref))
+        assertEquals(voice, auto.assign(actor, base, emptySet(), "English") {})
+        take("instances")
+        take("voices")
+        assertEquals(2, server.requestCount)
+    }
+
+    @Test
+    fun presetHelperAvoidsUsedSpeakersAndRejectsTheSameWaveFromAnotherSpeaker() = runBlocking {
+        val id = "qwen3_tts_customvoice"
+        val h = settings.switchModel("miotts")
+        val cfg = config(h).copy(samples = SampleSettings(hubModel = id))
+        val refs = HubReferences(app)
+        val speakers = mutableListOf<String>()
+        json("""[{"modelId":"miotts","status":"READY","id":"main"},
+            {"modelId":"$id","status":"READY","id":"helper"}]""")
+        json("""[{"vid":"replacement","name":"男声","path":"alternate.wav","text":"新版原文"}]""")
+        val auto = HubAutoVoices(app, h, AudioCppHub(address), refs) { _, body, _ ->
+            speakers += body.getString("speaker")
+            hubPcm(sample)
+        }
+        auto.configure(Cloud(), cfg)
+        val one = Actor("阿航", "male")
+        val two = Actor("景辰", "male")
+        val first = auto.assign(one, HubVoice.forActor(one, h), emptySet()) {}
+        val second = auto.assign(two, HubVoice.forActor(two, h), setOf(first.ref)) {}
+        assertEquals(2, speakers.distinct().size)
+        assertEquals("preset:" + speakers.first(), first.sourceId)
+        assertEquals("library:replacement", second.sourceId)
+        assertEquals("新版原文", refs.transcript(address, second.ref))
+        assertNotEquals(first.ref, second.ref)
+        assertEquals(2, server.requestCount)
+    }
+
+    @Test
+    fun staleAutomaticBindingsRecoverAcrossVolumesButManualBindingsStayUntouched() = runBlocking {
+        val h = settings.switchModel("miotts")
+        val refs = HubReferences(app)
+        val old = h.solo().copy(ref = refs.server(address, "gone", ""), sourceId = "library:gone")
+        val manual = h.solo().copy(ref = refs.server(address, "manual", ""))
+        val roles = listOf(Actor("阿风").withHubBinding(h.modelId, old.encode()),
+            Actor("洛儿").withHubBinding(h.modelId, manual.encode()))
+        json("""[{"vid":"new","name":"阿风","path":"new.wav"}]""")
+        Library(app).use { db ->
+            val books = listOf("清晨" to "出发吧。", "傍晚" to "回家吧。")
+                .map { (name, text) -> db.add(Importer.text(name, text)) }
+            db.saveSeries(Series(0, "测试", books))
+            books.forEach { db.actors(it, roles) }
+            val chapter = db.chapters(books.last()).single()
+            val cues = roles.mapIndexed { i, a -> Cue(i + 1, "测试", a.name) }
+            hubCast(db, Cloud(), chapter, cues, config(h)) {}
+            for (book in books) {
+                val bound = db.cast(book).associate { it.name to it.hubBinding(h.modelId) }
+                assertEquals("library:new", HubVoice.decode(bound.getValue("阿风")).sourceId)
+                assertEquals(manual.encode(), bound.getValue("洛儿"))
+            }
+        }
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test
+    fun exhaustedOptionalLibraryPersistsCompletedRolesAndResumesWithoutUsingOneVoiceTwice() = runBlocking {
+        val h = settings.switchModel("moss_tts_local")
+        val first = Actor("阿风", "male", priority = 1)
+        val next = Actor("小雨", "female")
+        val sameFile = """{"vid":"alias","name":"小雨","path":"a.wav"}"""
+        val initial = """{"vid":"wind","name":"阿风 男声","path":"a.wav"}"""
+        json("[$initial, $sameFile]")
+        json("""[{"modelId":"moss_tts_local","status":"READY","id":"reader"}]""")
+        json("""[$initial,{"vid":"rain","name":"小雨 女声","path":"b.wav"}]""")
+        Library(app).use { db ->
+            val book = db.add(Importer.text("测试", "天晴了。下雨了。"))
+            val chapter = db.chapters(book).single()
+            db.actors(book, listOf(first, next))
+            val lines = listOf(Cue(1, "天晴了。", first.name), Cue(2, "下雨了。", next.name))
+            val failure = runCatching { hubCast(db, Cloud(), chapter, lines, config(h)) {} }.exceptionOrNull()
+            assertTrue(failure?.message.orEmpty().contains("独立参考音"))
+            val previous = db.cast(book).associate { it.name to it.hubBinding(h.modelId) }
+            assertEquals("library:wind", HubVoice.decode(previous.getValue(first.name)).sourceId)
+            assertEquals("", previous.getValue(next.name))
+            val result = hubCast(db, Cloud(), chapter, lines, config(h)) {}
+            assertEquals(previous[first.name], result.getValue(first.name).voice)
+            assertEquals("library:rain", HubVoice.decode(result.getValue(next.name).voice).sourceId)
+        }
+        assertEquals(3, server.requestCount)
+    }
+
+    @Test
+    fun interruptedAuxiliaryDesignPollsItsTicketBeforeRecheckingProviders() = runBlocking {
+        val h = settings.switchModel("miotts")
+        val first = HubSession(app, h, AudioCppHub(address, 60_000))
+        json("[]")
+        json("""[{"modelId":"miotts","status":"READY","id":"main"},
+            {"modelId":"breeze-tts","status":"READY","id":"helper"}]""")
+        json("""{"id":"pending"}""")
+        json("""{"id":"pending","modelId":"breeze-tts","status":"RUNNING"}""")
+        val started = CompletableDeferred<Unit>()
+        val job = launch {
+            first.auto.solo { if ("正在合成" in it) started.complete(Unit) }
+        }
+        withTimeout(5000) { started.await() }
+        job.cancelAndJoin()
+        take("voices")
+        take("instances")
+        take("tasks")
+        take("tasks/pending")
+        complete("pending")
+        val voice = session(h).auto.solo {}
+        take("tasks/pending")
+        take("history/breeze-tts/pending/audio")
+        assertEquals(voice, config(h).savedHubSolo(app))
+        assertEquals(6, server.requestCount)
+    }
+
+    @Test
+    fun narratorCannotClaimALibraryEntryNamedForAnUnassignedActor() = runBlocking {
+        val h = settings.switchModel("miotts")
+        val actor = Actor("小雨")
+        val narrator = Actor(NARRATOR)
+        val auto = session(h).auto
+        json("""[{"vid":"a","name":"小雨","path":"a.wav"},
+            {"vid":"b","name":"朗读","path":"b.wav"}]""")
+        val one = auto.assign(narrator, h.solo(), emptySet(), unassigned = listOf(actor)) {}
+        val two = auto.assign(actor, HubVoice.forActor(actor, h), setOf(one.ref)) {}
+        assertEquals("library:b", one.sourceId)
+        assertEquals("library:a", two.sourceId)
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test
+    fun readerSwitchesOnlyAfterDefinitiveFailureAndStaysOnTheSameModel() = runBlocking {
+        val cfg = config(settings.copy(instance = ""))
+        val req = HubSpeech.render(Cue(1, "清晨。"), cfg.hub.solo().encode(), cfg)
+        json("""[{"modelId":"breeze-tts","status":"READY","id":"primary"},
+            {"modelId":"miotts","status":"READY","id":"other"},
+            {"modelId":"breeze-tts","status":"READY","id":"backup"}]""")
+        json("""{"id":"failed"}""")
+        json("""{"id":"failed","modelId":"breeze-tts","status":"FAILED"}""")
+        task("recovered")
+        assertEquals(2000L, cfg.hubSession!!.speak(req).ms)
+        take("instances")
+        assertEquals("primary", JSONObject(take("tasks").body.readUtf8()).getString("instanceId"))
+        take("tasks/failed")
+        assertEquals("backup", JSONObject(take("tasks").body.readUtf8()).getString("instanceId"))
+        assertEquals(6, server.requestCount)
+    }
+
+    @Test
+    fun realSegmentationPreservesInlineTermsAcrossAllHubModels() {
+        val body = "她站在「白塔」的门前。"
+        val rows = Script.segments(body).map { Cue(it.id, it.text, start = it.start) }
+        assertEquals(3, rows.size)
+        for (model in HubModels.speech) {
+            val h = settings.switchModel(model.id).copy(pin = false,
+                reference = if (model.needsRef) "a".repeat(64) else "")
+            val cfg = config(h)
+            val voices = mapOf(NARRATOR to h.solo().encode())
+            val take = Takes.plan(rows, voices, cfg).single()
+            val before = Takes.plan(rows, voices, cfg.copy(merge = false))
+            assertEquals(3, before.size)
+            assertEquals(model.id, before.joinToString("") { HubSpeech.text(it.request) }, HubSpeech.text(take.request))
+            assertEquals("她站在白塔的门前。", HubSpeech.text(take.request))
+            assertEquals(HubSpeech.text(take.request).characters(), take.request.characters)
+            assertNotEquals(before.first().request.cacheKey, take.request.cacheKey)
+            assertEquals(before.first().request.reference, take.request.reference)
+            val changed = rows.dropLast(1) + rows.last().copy(text = "的后面。")
+            assertNotEquals(take.hashes, Takes.plan(changed, voices, cfg).single().hashes)
+        }
+    }
+
+    @Test
+    fun partialLegacyRequestsInsideOneVisualPhraseMatchOnlyTheirOwnClips() {
+        val cfg = config()
+        val voice = settings.solo().encode()
+        val voices = mapOf(NARRATOR to voice)
+        val rows = Script.segments("她站在「白塔」的门前。").map { Cue(it.id, it.text, start = it.start) }
+        for (range in listOf(0..1, 1..2)) {
+            val part = rows.slice(range)
+            val req = part.map { HubSpeech.render(it, voice, cfg) }
+            val old = Takes.clipKeys(req.first().cacheKey, req.map { HubSpeech.weight(it) })
+            val group = rows.mapIndexed { i, row ->
+                row.copy(clip = if (i in range) old[i - range.first] else "other")
+            }
+            assertEquals(group.slice(range), Takes.truncatedHubTakes(group, voices, cfg).single())
+            val edited = group.mapIndexed { i, row -> if (i == 1) row.copy(clip = "edited") else row }
+            assertTrue(Takes.truncatedHubTakes(edited, voices, cfg).isEmpty())
+            if (range.first == 0) {
+                val paused = group.take(2) + group.last().copy(pause = 3)
+                assertEquals(2, Takes.plan(paused, voices, cfg).size)
+                assertEquals(group.take(2), Takes.truncatedHubTakes(paused, voices, cfg).single())
+            }
+        }
+    }
+
+    @Test
+    fun offerVerifiedTruncatedHubClipsForRepairWithoutRemovingOriginals() = runBlocking {
+        verifyRepair(solo = false)
+    }
+
+    @Test
+    fun verifiedSoloRepairPreservesOriginalVoiceAndRejectsPartialSelection() = runBlocking {
+        verifyRepair(solo = true)
+    }
+
+    private suspend fun verifyRepair(solo: Boolean) {
+        val text = "她站在「白塔」的门前。"
+        val cfg = config()
+        Library(app).use { db ->
+            val book = db.add(Importer.text("旧样本", text))
+            val ch = db.chapters(book).single()
+            val rows = db.scriptUnits(ch, emptyList()).map { Cue(it.id, it.text, start = it.start) }
+            val voice = cfg.hub.solo().encode()
+            val actor = if (solo) Actor(NARRATOR) else Actor(NARRATOR).withHubBinding(BREEZE_MODEL, voice)
+            db.ensureVoice(ch, if (solo) cfg.copy(singleVoice = cfg.hub.soloKey()) else cfg, solo)
+            db.append(ch, Page(listOf(actor), rows), rows.size)
+            val requests = rows.map { HubSpeech.render(it, voice, cfg) }
+            val weights = requests.map { HubSpeech.weight(it).coerceAtLeast(1) }
+            val keys = Takes.clipKeys(requests.first().cacheKey, weights)
+            db.commitClips(ch.id, rows.mapIndexed { i, row ->
+                val target = db.file(keys[i])
+                target.parentFile!!.mkdirs()
+                target.writeBytes(sample)
+                Library.Saved(row.id, keys[i], 2000L, target.length(), requests[i].cacheKey.digest())
+            })
+            val old = db.lines(ch.id)
+            val row = db.retakeList(book, cfg).rows.single()
+            assertEquals("修复 Hub 漏读", row.reason)
+            if (solo) {
+                val changed = config(cfg.hub.copy(seed = cfg.hub.seed + 1))
+                assertTrue(db.retakeList(book, changed).rows.isEmpty())
+                assertTrue(runCatching { db.planRetakes(book, setOf(row.place), cfg) }.isFailure)
+                assertTrue(db.retakeList(book, cfg.copy(merge = false)).rows.isEmpty())
+            }
+            val plan = db.planRetakes(book, row.places.toSet(), cfg)
+            assertEquals(1, plan.requests)
+            assertEquals(0, server.requestCount)
+            assertEquals(old, db.lines(ch.id))
+            ready()
+            task("correct")
+            Studio(db, Cloud(), interval = 0).retake(plan, cfg) {}
+            take("instances")
+            val sent = JSONObject(take("tasks").body.readUtf8()).getJSONObject("request")
+            assertEquals("她站在白塔的门前。", sent.getString("text"))
+            assertTrue(db.retakeList(book, cfg).rows.isEmpty())
+            if (solo) assertEquals(cfg.hub.soloKey() to true, db.soloInfo(ch.id))
+            for (line in old) assertEquals(line, db.previousRecording(ch.id, line.id))
+        }
     }
 
     @Test

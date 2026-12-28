@@ -68,6 +68,8 @@ class BreezeUiTest {
         val reader = vm
         try {
             ui.runOnIdle { reader.go(Screen.Settings) }
+            show("语音合成")
+            ui.onNodeWithText("语音合成").performClick()
             show("AudioCppHub")
             ui.onNodeWithText("AudioCppHub").performClick()
             ui.onNodeWithText("服务器地址")
@@ -85,7 +87,7 @@ class BreezeUiTest {
                 Assert.assertEquals("qwen3_tts_customvoice", reader.draft.hub.modelId)
                 Assert.assertEquals("""{"top_k":25}""", reader.draft.hub.extra)
             }
-            ui.onNodeWithText("音频工具 · 识别、对齐、分离等").performScrollTo()
+            ui.onNodeWithText("音频工具").performScrollTo()
             capture("hub-service")
             ui.onNodeWithText("保存").assertIsEnabled().performClick()
             ui.waitUntil(10000) {
@@ -96,16 +98,22 @@ class BreezeUiTest {
             ui.onNodeWithText("选声").performClick()
             ui.onNodeWithText("Vivian").performScrollTo().assertIsSelected()
             capture("hub-voice")
+            ui.onNodeWithText("自动分配内置音色，已有绑定保留。").performScrollTo().assertIsDisplayed()
+            ui.onNodeWithText("保存").assertIsDisplayed()
+            ui.onNodeWithText("保存选声设置").assertDoesNotExist()
+            capture("hub-voice-bottom")
             ui.onNodeWithText("固定样音").assertDoesNotExist()
             ui.onNodeWithText("选择参考音").assertDoesNotExist()
             ui.onNodeWithText("Aiden").performScrollTo().performClick()
             ui.onNodeWithText("服务").performClick()
+            show("语音合成")
+            ui.onNodeWithText("语音合成").performClick()
             show("AudioCppHub")
             ui.onNodeWithText("切换").performScrollTo().performClick()
             ui.onNodeWithText("MioTTS").performScrollTo().performClick()
             ui.onNodeWithText("选声").performClick()
-            ui.onNodeWithText("选择参考音 · 必填").performScrollTo().assertIsDisplayed()
-            ui.onNodeWithText("发送样句到 Hub 试听").assertIsNotEnabled()
+            ui.onNodeWithText("指定参考音 · 可选").performScrollTo().assertIsDisplayed()
+            ui.onNodeWithText("发送样句到 Hub 试听").assertIsEnabled()
             ui.onNodeWithText("声音描述").assertDoesNotExist()
             Assert.assertTrue(reader.draft.hub.extra.isBlank())
             Assert.assertEquals(
@@ -124,6 +132,8 @@ class BreezeUiTest {
         ui.waitUntil(10000) { ui.onAllNodesWithText("导入第一本书").fetchSemanticsNodes().isNotEmpty() }
         val reader = vm
         ui.runOnIdle { reader.go(Screen.Settings) }
+        show("语音合成")
+        ui.onNodeWithText("语音合成").performClick()
         show("AudioCppHub")
         ui.onNodeWithText("AudioCppHub").performClick()
         show("保存并检测连接")

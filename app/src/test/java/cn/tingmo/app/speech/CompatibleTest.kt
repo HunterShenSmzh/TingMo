@@ -196,6 +196,31 @@ class CompatibleTest {
     }
 
     @Test
+    fun retryOnlyRateRejectionsAndRetainBudgetForUnknownResults() = runBlocking {
+        val access = tts.access
+        val payload = JSONObject().put("text", "晚安。")
+        server.enqueue(MockResponse().setResponseCode(429).setHeader("Retry-After", "0"))
+        audio()
+        val reply = CompatibleHttp.post(access, apiEndpoint(access.url), payload, "自定义")
+        assertArrayEquals(wave, reply.bytes)
+        assertEquals(2, server.requestCount)
+        assertEquals(take("/speak").body.readUtf8(), take("/speak").body.readUtf8())
+        val budget = Allowance(1.0)
+        val options = cfg.copy(allowance = budget)
+        server.enqueue(MockResponse().setResponseCode(429))
+        val quota = runCatching { ChatCompatibility.probe(options) }.exceptionOrNull()
+        assertEquals(429, (quota as ServiceError).code)
+        assertEquals(0.0, budget.total, 1e-8)
+        assertEquals(3, server.requestCount)
+        server.enqueue(MockResponse().setResponseCode(503).setHeader("Retry-After", "0"))
+        server.enqueue(MockResponse().setResponseCode(400))
+        val gateway = runCatching { ChatCompatibility.probe(options) }.exceptionOrNull()
+        assertEquals(503, (gateway as ServiceError).code)
+        assertTrue(budget.total > 0.0)
+        assertEquals(4, server.requestCount)
+    }
+
+    @Test
     fun typedSlotsAreEscapedAndExpandedExactlyOnce() {
         val raw =
             """{"items":[{"phrase":"{{role}}: {{text}}","details":["{{readings}}","{{pauses}}","{{speed}}","{{is_narrator}}","{{mood_id}}","{{pause_ms}}"]}],"lang":"{{lang}}","desc":"{{prompt}}"}"""

@@ -5,6 +5,7 @@ import android.os.Looper
 import androidx.media3.common.Player
 import java.io.IOException
 import kotlinx.coroutines.*
+import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
 import org.junit.Test
@@ -25,6 +26,11 @@ class ContinuityTest {
         runBlocking { app.startup.await() }
     }
 
+    @After
+    fun closeLibrary() {
+        if (::app.isInitialized) db.close()
+    }
+
     private fun book(title: String, count: Int = 3) =
         db.add(Manuscript(title, "", "TXT", (1..count).map { Part("第 $it 章", "$title 的第 $it 天。") }))
 
@@ -36,6 +42,17 @@ class ContinuityTest {
         db.append(c, Page(db.cast(c.book), listOf(Cue(1, db.body(c.id)))), 1)
         db.clip(c.id, 1, hash, 1248, file.length())
         return db.chapter(c.id)!!
+    }
+
+    @Test
+    fun spendingRequiresAPositiveAmountOrExplicitUnlimitedSelection() {
+        for (amount in listOf("", " ", "0", "0.0", "-1", "NaN", "Inf", "1e2", "10000.1"))
+            assertNull(listeningCap(amount, unlimited = false))
+        assertEquals(2.5, listeningCap("2.5", false)!!, 0.0)
+        assertEquals(10000.0, listeningCap("10000", false)!!, 0.0)
+        assertEquals(0.0, listeningCap("", true)!!, 0.0)
+        assertEquals("仅本书 · 上限 ¥0.00001", on.copy(cap = 0.00001).authorizationLabel())
+        assertEquals("全系列 · 不限额", on.copy(series = true).authorizationLabel())
     }
 
     @Test
@@ -105,7 +122,7 @@ class ContinuityTest {
                 api: Cloud, request: SpeechRequest, options: Options, gate: RequestGate?,
             ): ByteArray {
                 assertTrue(request.body.getString("input").contains("沿着小路"))
-                if (++calls == 1) throw IOException("offline")
+                if (++calls == 1) throw NetworkDrop("测试", java.net.ConnectException("offline"))
                 return javaClass.getResourceAsStream("/silence.mp3")!!.use { it.readBytes() }
             }
         }
@@ -119,6 +136,54 @@ class ContinuityTest {
         assertTrue(db.chapter(ch.id)!!.done)
         assertEquals(line.speech, db.lines(ch.id).single().speech)
         assertEquals(0, db.chapter(ch.id)!!.queue)
+    }
+
+    @Test
+    fun lostResponseAndLocalWriteFailuresNeverSubmitTheSameLineTwice() = runBlocking {
+        for (error in listOf(IOException("write"), NetworkDrop("测试", java.net.SocketTimeoutException()))) {
+            val b = book("回应丢失 ${error.message}")
+            val ch = db.chapters(b).first()
+            db.append(ch, Page(listOf(Actor(NARRATOR, voice = "v")), listOf(Cue(1, db.body(ch.id)))), 1)
+            var calls = 0
+            val fake = object : SpeechProvider by MossSpeech {
+                override val pcm: StreamingSpeech? = null
+                override suspend fun synthesize(
+                    api: Cloud, request: SpeechRequest, options: Options, gate: RequestGate?,
+                ): ByteArray {
+                    calls++
+                    throw error
+                }
+            }
+            val cfg = Options(provider = fake, moss = "local", allowance = Allowance(1.0))
+            val failure = runCatching {
+                Studio(db, Cloud(), interval = 0).bufferChapter(db, AutoTarget(ch, 1), cfg, listOf(0L, 0L)) {}
+            }.exceptionOrNull()
+            // Coroutine stack trace recovery may copy an IOException.
+            assertEquals(error.javaClass, failure?.javaClass)
+            assertEquals(error.message, failure?.message)
+            assertEquals(1, calls)
+            assertEquals(0, db.chapter(ch.id)!!.queue)
+            assertTrue(checkNotNull(cfg.allowance).total > 0.0)
+        }
+    }
+
+    @Test
+    fun staleBudgetAndDetachedVolumeCannotSpendAfterSettingsChange() {
+        val first = book("山前")
+        val second = book("山后")
+        db.saveSeries(Series(0, "山", listOf(first, second)))
+        val plan = on.copy(series = true, cap = 1.0)
+        app.plans.save(first, plan)
+        val stale = app.plans.allowance(first, second)
+        stale.reserve(.8)
+        app.plans.save(second, plan.copy(series = false))
+        assertEquals(.8, app.plans.read(second).spent, .00001)
+        assertThrows(IllegalStateException::class.java) { stale.reserve(.1) }
+        assertThrows(IllegalStateException::class.java) { app.plans.allowance(first, second) }
+        assertThrows(IllegalStateException::class.java) { app.plans.allowance(second).reserve(.3) }
+        val local = app.plans.allowance(second)
+        app.plans.save(second, plan.copy(series = false, generate = false))
+        assertThrows(IllegalStateException::class.java) { local.reserve(.1) }
     }
 
     @Test

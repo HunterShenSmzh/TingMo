@@ -277,7 +277,7 @@ internal fun ColumnScope.Player(vm: Reader, s: Listening?) {
                         s.ch.makingAudio -> "边配边听 · 已就绪 ${s.ch.ready}/${s.ch.total}"
                         else -> "试听已合成片段"
                     }
-                Hint(status, tint = colors.primary)
+                Hint(status)
                 if (s.sampleEnd == 0) NextAudio(vm, s) { popup = 6 }
             }
             TextButton(vm::readAlong, contentPadding = PaddingValues(horizontal = 6.dp)) {
@@ -364,13 +364,15 @@ private fun ColumnScope.PlayerTranscript(
                             }
                         val layout = if (active) activeText else null
                         val accent = colors.primary
+                        val highlight = colors.primaryContainer.copy(alpha = .34f)
+                        val longActive = layout != null && layout.lineCount >= 5
                         val text = buildAnnotatedString {
                             append(block.text)
-                            if (active && layout != null && layout.lineCount >= 5 && length > 0) {
+                            if (longActive && layout != null && length > 0) {
                                 val at = (fraction * length).toInt().coerceIn(0, length - 1)
                                 val line = layout.getLineForOffset(at)
                                 addStyle(
-                                    SpanStyle(color = accent),
+                                    SpanStyle(color = accent, background = highlight),
                                     layout.getLineStart(line),
                                     layout.getLineEnd(line),
                                 )
@@ -390,7 +392,12 @@ private fun ColumnScope.PlayerTranscript(
                                             seekTo(block.indexAt(offset))
                                         }
                                     },
-                            color = if (active) colors.onSurface else colors.onSurfaceVariant,
+                            color = when {
+                                active && !longActive -> colors.onSurface
+                                !active && colors.surface.luminance() < .5f ->
+                                    colors.onSurfaceVariant.copy(alpha = .8f)
+                                else -> colors.onSurfaceVariant
+                            },
                             onTextLayout = {
                                 measured = it
                                 if (active) activeText = it

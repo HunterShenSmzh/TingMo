@@ -159,6 +159,9 @@ internal class VoicePreview(private val vm: Reader, private val scope: Coroutine
             check(play(url)) { "无法播放试听音频，请检查文件或重新获取试听链接" }
         }
 
+    fun listen(id: String, sample: VoiceSample) =
+        toggle(id) { check(play(bytes = sample.bytes)) { "无法播放候选样音" } }
+
     fun listen(v: Voice) =
         toggle(v.id) {
             if (!v.personal) {

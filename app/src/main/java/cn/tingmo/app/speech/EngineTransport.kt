@@ -120,9 +120,11 @@ internal fun engineRequest(cfg: EngineConfig, text: String, credential: String):
         Request.Builder()
             .url(cfg.endpoint())
             .post(
-                renderEngineJson(cfg, text)
-                    .toString()
-                    .toRequestBody("application/json; charset=utf-8".toMediaType())
+                SubmitOnce(
+                    renderEngineJson(cfg, text)
+                        .toString()
+                        .toRequestBody("application/json; charset=utf-8".toMediaType())
+                )
             )
     if (credential.isNotEmpty()) {
         require(cfg.auth in engineAuth && credential.all { it.code in 33..126 }) { "请检查鉴权方式和密钥" }

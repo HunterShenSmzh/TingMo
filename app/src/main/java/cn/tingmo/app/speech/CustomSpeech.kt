@@ -4,6 +4,14 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 internal val customScopePattern = Regex("custom:[0-9a-f]{64}")
+internal const val REFERENCE_TEMPLATE =
+    """{
+  "model": "{{model}}",
+  "input": "{{input}}",
+  "reference_audio": "{{reference_audio}}",
+  "reference_text": "{{reference_text}}",
+  "language": "{{lang}}"
+}"""
 internal const val RICH_TEMPLATE =
     """{
   "model": "{{model}}",
@@ -29,7 +37,13 @@ data class CustomTts(
     val pitch: Double = 1.0,
     val price: String = "",
     val describe: Boolean = false,
+    val voicePool: String = "",
 ) {
+    val requiresAudio get() = "{{reference_audio}}" in template
+    internal val hasVoiceId get() = "{{voice}}" in template || "{{voice_id}}" in template
+    internal val dynamicVoice get() =
+        listOf("prompt", "role", "speaker", "style", "age", "gender").any { "{{$it}}" in template }
+    internal val availableIds get() = (listOf(voice.trim()) + voicePool.voiceIds()).filter { it.isNotEmpty() }.distinct()
     val scope = "custom:" + (access.url.trim() + "|" + model).digest()
     val label
         get() = model.ifBlank { "自定义语音" }
@@ -51,6 +65,13 @@ data class CustomTts(
             "模型 ID 最多 160 字"
         }
         require(price.isBlank() || rateValue(price) != null) { "请核对语音单价" }
+        require(voicePool.length <= 16000 && availableIds.all { id ->
+            id.length <= 512 && id.none(Char::isISOControl)
+        }) { "音色 ID 每行一个，每项至多 512 字符" }
+        require(!requiresAudio || template.indexOf("{{reference_audio}}") == template.lastIndexOf("{{reference_audio}}")) {
+            "参考音只需插入一次"
+        }
+        require(requiresAudio || "{{reference_text}}" !in template) { "请同时加入参考音占位符" }
         require(
             response.isEmpty() ||
                 response.length <= 256 &&
@@ -89,6 +110,7 @@ data class CustomTts(
             .put("pitch", pitch)
             .put("price", price)
             .put("describe", describe)
+            .put("voicePool", voicePool)
 
     companion object {
         fun decode(o: JSONObject, access: ApiAccess) =
@@ -103,6 +125,7 @@ data class CustomTts(
                 o.optDouble("pitch", 1.0),
                 o.optString("price"),
                 o.optBoolean("describe"),
+                o.optString("voicePool"),
             )
     }
 }
@@ -113,12 +136,17 @@ internal data class CustomVoice(
     val style: String = "",
     val age: String = "unknown",
     val gender: String = "neutral",
+    val ref: String = "",
+    val transcript: String = "",
+    val sourceId: String = "",
 ) {
     init {
         require(
             id.length <= 512 &&
                 prompt.length <= 2000 &&
                 style.length <= 2000 &&
+                (ref.isEmpty() || ref.matches(Regex("[0-9a-f]{64}"))) &&
+                transcript.length <= 400 && sourceId.length <= 128 &&
                 age in ages &&
                 gender in genders
         ) {
@@ -133,6 +161,9 @@ internal data class CustomVoice(
             .put("style", style)
             .put("age", age)
             .put("gender", gender)
+            .apply {
+                if (ref.isNotEmpty()) put("ref", ref).put("transcript", transcript).put("sourceId", sourceId)
+            }
             .toString()
 
     companion object {
@@ -144,6 +175,9 @@ internal data class CustomVoice(
                     getString("style"),
                     getString("age"),
                     getString("gender"),
+                    optString("ref"),
+                    optString("transcript"),
+                    optString("sourceId"),
                 )
             }
 
@@ -153,8 +187,24 @@ internal data class CustomVoice(
                 ?.let {
                     return decode(it)
                 }
+            // Only templates that opt into voice instructions should receive a profile.
+            // Keep language and per-line emotion out of the stable, shared role binding.
             val prompt =
-                if (a.name == NARRATOR) cfg.prompt else brief ?: cfg.prompt.ifBlank { a.style }
+                when {
+                    a.name == NARRATOR -> cfg.prompt
+                    !brief.isNullOrBlank() -> brief
+                    cfg.prompt.isNotBlank() -> cfg.prompt
+                    "{{prompt}}" !in cfg.template -> a.style
+                    else ->
+                        listOfNotNull(
+                                a.age.takeUnless { it == "unknown" }?.zh(),
+                                a.gender.takeUnless { it == "neutral" }?.let { it.zh() + "声" },
+                                a.style.takeIf { it.isNotBlank() },
+                            )
+                            .joinToString("，")
+                            .ifBlank { "自然的对话语气，吐字清晰，语速适中" }
+                            .take(2000)
+                }
             return CustomVoice(cfg.voice, prompt, a.style, a.age, a.gender)
         }
     }
@@ -174,22 +224,109 @@ internal suspend fun customCast(
             .filterNot { db.hasClip(it) }
             .map { it.role }
             .toSet()
-    val missing = cast.filter { it.name in needs && it.hubBinding(cfg.voiceScope).isBlank() }
-    val briefs = db.externalVoiceBriefs(api, ch, cfg, missing, cast, lines, report)
-    val fresh = missing.map { a ->
-        a.withHubBinding(
-            cfg.voiceScope,
-            CustomVoice.forActor(a, cfg.custom, briefs[a.name]).encode(),
-        )
+    val custom = cfg.tts
+    val store = cfg.sampleStore ?: CustomReferences(db.sampleContext)
+    fun binding(a: Actor) = a.hubBinding(cfg.voiceScope).takeIf { it.isNotBlank() }?.let(CustomVoice::decode)
+    val missing = cast.filter { a ->
+        if (a.name !in needs) false
+        else binding(a)?.let { custom.requiresAudio && !store.available(cfg.voiceScope, it.ref) } ?: true
+    }.sortedWith(voiceOrder)
+    if (missing.isEmpty()) return cast.associate { it.name to it.copy(voice = it.hubBinding(cfg.voiceScope)) }
+    val sid = db.seriesId(ch.book)
+    val people = sid?.let(db::seriesPeople).orEmpty()
+    val independent = db.localVoices(ch.book)
+    val represented = cast.filterNot { it.name in independent }
+        .mapNotNullTo(hashSetOf()) { people.match(it)?.actor?.name }
+    val series = people.map { it.actor }.filterNot { it.name in represented }
+    val missingNames = missing.mapTo(hashSetOf()) { it.name }
+    val known = (cast + series).distinctBy { it.name }
+        .filterNot { it.name in missingNames }
+        .mapNotNull { a -> binding(a)?.let { a.name to it } }.toMap().toMutableMap()
+    val ids = if (custom.hasVoiceId) custom.availableIds else emptyList()
+    val usedIds = known.values.mapTo(hashSetOf()) { it.id }
+    // Compare the actual voice parameters independently of dialogue or mood.
+    fun signature(name: String, v: CustomVoice) =
+        CustomSpeech.render(Cue(1, "试音", name), v.encode(), cfg).cacheKey
+    val signatures = hashSetOf<String>()
+    if (!custom.requiresAudio) known.forEach { (name, v) -> signatures += signature(name, v) }
+    fun remember(name: String, v: CustomVoice) {
+        known[name] = v
+        usedIds += v.id
+        if (!custom.requiresAudio) signatures += signature(name, v)
     }
-    if (fresh.isNotEmpty()) db.actors(ch.book, fresh)
-    return (cast + fresh).associate { it.name to it.copy(voice = it.hubBinding(cfg.voiceScope)) }
+    if (!custom.requiresAudio && (!custom.dynamicVoice || custom.hasVoiceId && custom.voicePool.isNotBlank())) {
+        val pool = if (custom.hasVoiceId) custom.availableIds.ifEmpty { listOf("") } else listOf("")
+        val remaining = pool - known.values.map { if (custom.hasVoiceId) it.id else "" }.toSet()
+        check(remaining.size >= missing.size) {
+            "自定义模板只有固定音色，请在选声中补充不同的音色 ID、加入角色描述或选择单音色制作"
+        }
+    }
+    val briefs = db.externalVoiceBriefs(api, ch, cfg, missing, cast, lines, report)
+    for (a in missing) {
+        val before = a.hubBinding(cfg.voiceScope)
+        val existing = db.cast(ch.book).firstOrNull { it.name == a.name } ?: continue
+        if (existing.hubBinding(cfg.voiceScope) != before) {
+            binding(existing)?.let { remember(a.name, it) }
+            continue
+        }
+        val base = if (cfg.usesMimo && cfg.mimo.mode == MiMoMode.DESIGN && a.name != NARRATOR)
+            CustomVoice.forActor(a, custom.copy(prompt = ""), briefs[a.name]).let { v ->
+                v.copy(prompt = (v.prompt + "，" + voiceTone(a, 0) + "。").take(2000))
+            }
+        else CustomVoice.forActor(a, custom, briefs[a.name])
+        val next = if (custom.requiresAudio) {
+            val lang = lines.first { it.role == a.name }.lang
+            store.make(api, cfg, a, lang, base, known.values, report)
+        } else {
+            val unused = if (cfg.usesMimo && cfg.mimo.mode == MiMoMode.PRESET)
+                cfg.mimo.pickVoice(a, lines.first { it.role == a.name }.lang, ids.filterNot { it in usedIds })
+            else ids.firstOrNull { it !in usedIds }
+            var candidate = if (unused == null) base else base.copy(id = unused)
+            if (signature(a.name, candidate) in signatures &&
+                ("{{prompt}}" in custom.template || "{{style}}" in custom.template)) {
+                for (i in 0 until voiceVariations) {
+                    val suffix = "，" + voiceTone(a, i)
+                    val variant = candidate.copy(
+                        prompt = candidate.prompt.take(2000 - suffix.length) + suffix,
+                        style = candidate.style.take(2000 - suffix.length) + suffix,
+                    )
+                    if (signature(a.name, variant) !in signatures) {
+                        candidate = variant
+                        break
+                    }
+                }
+            }
+            check(signature(a.name, candidate) !in signatures) {
+                "「${a.name}」与已有角色选声参数相同，请补充音色 ID 或在模板中加入角色字段"
+            }
+            candidate
+        }
+        // Persist every completed binding for resume, respecting concurrent manual selections.
+        db.write {
+            val fresh = db.cast(ch.book).firstOrNull { it.name == a.name } ?: return@write
+            if (fresh.hubBinding(cfg.voiceScope) == before) {
+                val owner = if (before.isNotEmpty() && sid != null && sid == db.seriesId(ch.book) &&
+                    fresh.name !in db.localVoices(ch.book)) db.seriesPeople(sid).match(fresh)?.actor else null
+                if (owner != null && sid != null && owner.hubBinding(cfg.voiceScope) == before)
+                    db.bindSeriesVoice(sid, owner.name, cfg.voiceScope, next.encode(), includeIndependent = false)
+                else db.actors(ch.book, listOf(fresh.withHubBinding(cfg.voiceScope, next.encode())))
+                remember(a.name, next)
+            } else {
+                binding(fresh)?.let { remember(a.name, it) }
+            }
+        }
+    }
+    val resolved = db.cast(ch.book)
+    return resolved.associate { it.name to it.copy(voice = it.hubBinding(cfg.voiceScope)) }
 }
 
 internal fun Options.speechCharge(chars: Int, model: String = ""): Charge {
+    if (usesFish) return fish.charge(chars)
+    if (usesMimo) return Charge(Meter(ServiceKind.TTS, "小米 MiMo", mimo.mode.id, "字符"),
+        chars.toLong(), 0.0, 0.0, origin = UsageOrigin.LOCAL)
     if (!usesCustom) return provider.charge(chars, model, prices = prices)
-    val rate = rateValue(custom.price)
-    return CustomSpeech.charge(chars, custom.label)
+    val rate = rateValue(tts.price)
+    return CustomSpeech.charge(chars, tts.label)
         .copy(
             low = chars * (rate ?: 0.0) / 10000,
             high = chars * (rate ?: 0.0) / 10000,
@@ -221,7 +358,7 @@ object CustomSpeech : SpeechProvider {
     override fun input(c: Cue, cfg: Options) = c.speech.ifBlank { c.text }.spokenText().text
 
     override fun render(cue: Cue, voice: String, options: Options): SpeechRequest {
-        val cfg = options.custom
+        val cfg = options.tts
         val v = if (voice == "compare") cfg.solo() else CustomVoice.decode(voice)
         val spoken = cue.speech.ifBlank { cue.text }.spokenText()
         val text = spoken.text
@@ -249,10 +386,12 @@ object CustomSpeech : SpeechProvider {
             listOf("zh", "en", "ja", "ko", "fr", "de", "es", "ru")
                 .getOrNull(languages.indexOf(cue.lang)) ?: cue.lang
         val mood = moods.getOrElse(cue.mood) { moods.first() }
-        val body =
+        fun bodyWith(audio: String) =
             expandSpeechTemplate(
                 cfg.template,
                 mapOf(
+                    "reference_audio" to audio,
+                    "reference_text" to v.transcript,
                     "model" to cfg.model,
                     "voice" to v.id,
                     "voice_id" to v.id,
@@ -280,10 +419,13 @@ object CustomSpeech : SpeechProvider {
                     "is_narrator" to (cue.role == NARRATOR),
                 ),
             )
+        val body = bodyWith(v.ref.ifEmpty { "<WAV Base64>" })
         val hash =
             ("custom1|" + cfg.scope + "|" + cfg.access.headers + "|" + cfg.response + "|" + body)
                 .digest()
-        return SpeechRequest(body, text.characters(), hash)
+        return if (cfg.requiresAudio)
+            SpeechRequest(body, text.characters(), hash, reference = v.ref, withSample = ::bodyWith)
+        else SpeechRequest(body, text.characters(), hash)
     }
 
     override suspend fun synthesize(
@@ -292,15 +434,28 @@ object CustomSpeech : SpeechProvider {
         options: Options,
         gate: RequestGate?,
     ): ByteArray {
-        val cfg = options.custom
+        val cfg = options.tts
+        if (options.usesMimo) options.mimo.validate(true)
+        val payload = if (cfg.requiresAudio) {
+            val samples = checkNotNull(options.sampleStore) { "请先在服务中配置角色样音来源" }
+            val wav = samples.read(cfg.scope, request.reference)
+            checkNotNull(request.withSample)(java.util.Base64.getEncoder().encodeToString(wav))
+        } else request.body
+        val access = if (options.usesMimo) cfg.access.copy(url = api.mimoEndpoint) else cfg.access
         val response =
             CompatibleHttp.post(
-                cfg.access,
-                apiEndpoint(cfg.access.url),
-                request.body,
-                "自定义 TTS",
+                access,
+                apiEndpoint(access.url),
+                payload,
+                if (options.usesMimo) "小米 MiMo" else "自定义 TTS",
                 max = 12 * 1024 * 1024,
             )
+        if (options.usesMimo) {
+            val choice = parseEngineObject(response.bytes.decodeToString(), 24).optJSONArray("choices")?.optJSONObject(0)
+            require(choice != null && choice.optString("finish_reason", "stop") == "stop") {
+                "MiMo 未完整合成音频，请检查文本长度和服务限制"
+            }
+        }
         val bytes = engineAudio(response.bytes, cfg.response)
         val magic = bytes.decodeToString(0, 4)
         val mp3 =

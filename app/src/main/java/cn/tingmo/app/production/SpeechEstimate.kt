@@ -3,8 +3,13 @@ package cn.tingmo.app
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 
-internal fun Options.soloBinding() =
-    if (usesCustom) custom.solo().encode() else if (usesHub) hub.solo().encode() else singleVoice
+internal fun Options.soloBinding(language: String = "Chinese") =
+    when {
+        usesFish -> fish.narrator().encode()
+        usesCustom -> tts.solo().encode()
+        usesHub -> hub.solo().withSampleLanguage(hub.model, language).encode()
+        else -> singleVoice
+    }
 
 internal fun Chapter.speechChunks(reads: List<Cue>, fromCue: Int) =
     if (listeningLanguage.enabled) reads.chunked(if (fromCue > 0) 8 else 32) else listOf(reads)
@@ -22,6 +27,16 @@ internal class EstimatedCache(private val db: Library) {
     }
 }
 
+internal fun Options.speechCost(characters: Long, price: Double, unpriced: Boolean) =
+    when {
+        usesFish -> fish.estimate(characters) +
+            (if (unpriced || fish.model.free) "" else " · 约 " + price.yuan())
+        usesHub -> "本地记账 ¥0"
+        usesMimo && price == 0.0 -> "约 ¥0 · 限时免费估算"
+        unpriced -> "未设单价"
+        else -> "约 " + price.yuan()
+    }
+
 internal data class SpeechEstimate(
     val missing: Int,
     val reused: Int,
@@ -32,16 +47,20 @@ internal data class SpeechEstimate(
     val provisional: Boolean,
     val translating: Boolean,
     val voices: ReviewedVoices? = null,
+    val fishDesigns: Int = 0,
+    val designUpperBound: Boolean = false,
 ) {
-    fun cost(cfg: Options) =
-        when {
-            cfg.usesHub -> "本地记账 ¥0"
-            unpriced -> "未设单价"
-            else -> "约 " + price.yuan()
-        }
+    fun fishNotice(cfg: Options): String {
+        val count = voices?.designs?.size ?: fishDesigns
+        if (!cfg.usesFish || count == 0) return ""
+        val label = if (designUpperBound) "最多" else "预计"
+        return "Fish 私有音色${label}新增 $count 个，设计费另计 " + cfg.fish.designCost(count)
+    }
 
-    fun detail() = buildString {
-        append("预计合成 $missing 句 · $characters 字符")
+    fun cost(cfg: Options) = cfg.speechCost(characters, price, unpriced)
+
+    fun detail(cfg: Options? = null) = buildString {
+        append("预计合成 $missing 句 · $characters " + if (cfg?.usesFish == true) "字节" else "字符")
         if (reused > 0) append(" · 复用 $reused 句")
         if (silent > 0) append(" · 静音 $silent 句")
         if (provisional)
@@ -63,6 +82,7 @@ internal suspend fun Library.estimateSpeech(
     require(chapters.all { it.book == book })
     val rules = filters(book)
     val actors = cast(book).associateBy { it.name }
+    val savedSolo by lazy { savedCustomSolo(book, cfg)?.encode().orEmpty() }
     val cache = EstimatedCache(this)
     var missing = 0
     var reused = 0
@@ -72,6 +92,9 @@ internal suspend fun Library.estimateSpeech(
     var unpriced = false
     var provisional = false
     var translating = false
+    val designable = mutableSetOf<String>()
+    val design = cfg.usesFish && cfg.fish.design && cfg.singleVoice.isBlank()
+    var unmarkedRoles = false
     fun add(count: Int, length: Int, model: String = "") {
         val cost = cfg.speechCharge(length, model)
         missing += count
@@ -100,6 +123,7 @@ internal suspend fun Library.estimateSpeech(
             "分段规则已改变，请先核对台本"
         }
         val unknown = mutableSetOf<Int>()
+        val spoken = mutableSetOf<String>()
         val reads = mutableListOf<Cue>()
         for (unit in units) {
             if (throughCue > 0 && unit.id > throughCue) break
@@ -109,7 +133,8 @@ internal suspend fun Library.estimateSpeech(
                 if (revision != null) {
                     check(revision.before == old) { "台本已变化，请重新确认" }
                     revision.after
-                } else old ?: Cue(unit.id, unit.text, start = unit.start)
+                } else old ?: if (cfg.singleVoice.isNotBlank()) unit.soloCue()
+                    else Cue(unit.id, unit.text, start = unit.start)
             val line = if (only > 0) row.copy(clip = "", duration = 0, size = 0) else row
             if (hasClip(line)) {
                 reused++
@@ -117,12 +142,17 @@ internal suspend fun Library.estimateSpeech(
                 reads += line
                 continue
             }
-            if (rules.silences(line)) {
+            if (rules.silences(line, cfg)) {
                 silent++
                 continue
             }
             val pending = Translation.pending(line, ch.listeningLanguage, rules)
             val unmarked = old == null && cfg.singleVoice.isEmpty()
+            if (!unmarked) spoken += line.spokenLanguage(ch.listeningLanguage)
+            if (design) {
+                if (unmarked) unmarkedRoles = true
+                else actors[line.role]?.takeIf(cfg.fish::shouldDesign)?.let { designable += it.name }
+            }
             if (pending != null || unmarked && ch.listeningLanguage.enabled) translating = true
             if (unmarked || pending != null) unknown += line.id
             reads +=
@@ -133,6 +163,7 @@ internal suspend fun Library.estimateSpeech(
                         }
                 )
         }
+        cfg.checkSpokenLanguages(spoken)
         for (chunk in ch.speechChunks(reads, fromCue)) {
             currentCoroutineContext().ensureActive()
             val todo = chunk.filterNot(::hasClip).map(rules::forSpeech)
@@ -140,14 +171,25 @@ internal suspend fun Library.estimateSpeech(
             val voices = mutableMapOf<String, String>()
             for (line in todo) {
                 val binding =
-                    if (cfg.singleVoice.isNotEmpty()) cfg.soloBinding()
+                    if (cfg.singleVoice.isNotEmpty()) {
+                        if (cfg.usesCustom && cfg.tts.requiresAudio) savedSolo
+                        else if (cfg.autoHubReference && cfg.hub.reference.isEmpty()) ""
+                        else cfg.soloBinding(line.lang)
+                    }
                     else actors[line.role]?.binding(cfg.externalVoice, cfg.voiceScope).orEmpty()
                 if (binding.isBlank()) unknown += line.id
                 voices[line.role] = binding.ifBlank { "compare" }
             }
             if (unknown.isNotEmpty()) provisional = true
-            if (todo.all { it.id in unknown } && (saved.isEmpty() || cfg.usesHub)) {
-                for (line in todo) add(1, effective.provider.input(line, effective).characters())
+            // Unbound clone-only voices will be resolved at production time. A forecast
+            // must neither query a server nor render a bogus "compare" reference.
+            val needsSample = (cfg.usesHub && cfg.hub.model.needsRef ||
+                cfg.usesCustom && cfg.tts.requiresAudio) && "compare" in voices.values
+            if (needsSample || todo.all { it.id in unknown } && (saved.isEmpty() || cfg.usesHub)) {
+                for (line in todo) {
+                    val text = effective.provider.input(line, effective)
+                    add(1, if (effective.usesFish) text.toByteArray().size else text.characters())
+                }
                 continue
             }
             for (take in Takes.plan(todo, voices, effective)) {
@@ -174,5 +216,7 @@ internal suspend fun Library.estimateSpeech(
         unpriced,
         provisional,
         translating,
+        fishDesigns = if (unmarkedRoles) cfg.fish.designLimit else minOf(designable.size, cfg.fish.designLimit),
+        designUpperBound = unmarkedRoles,
     )
 }

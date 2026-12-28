@@ -11,6 +11,7 @@ internal const val BREEZE_SAMPLE = "清晨，河边的石桥上还有一层薄�
 
 internal class HubReferences(context: Context) {
     private val dir = File(context.noBackupFilesDir, "breeze")
+    private val verified = mutableMapOf<String, Pair<Long, Long>>()
 
     private fun file(key: String): AtomicFile {
         require(key.matches(Regex("[a-f0-9]{64}")))
@@ -19,6 +20,26 @@ internal class HubReferences(context: Context) {
 
     fun read(key: String): ByteArray? =
         file(key).let { if (it.baseFile.isFile) it.readFully() else null }
+
+    fun checkedSample(key: String): ByteArray {
+        val bytes = checkNotNull(read(key)) { "参考音缺失，请重新选择" }
+        val pcm = hubPcm(bytes)
+        pcm.checkSample()
+        fingerprint(key)?.let { check(fingerprint(pcm) == it) { "参考音损坏，请重新选择" } }
+        return bytes
+    }
+
+    // A book can span thousands of chapters. Do not decode every unchanged file
+    // on each chapter boundary. Upload always checks the actual bytes again.
+    fun available(key: String): Boolean {
+        val source = file(key).baseFile
+        if (!source.isFile) return false
+        val stamp = source.length() to source.lastModified()
+        if (verified[key] == stamp) return true
+        if (runCatching { checkedSample(key) }.isFailure) return false
+        verified[key] = stamp
+        return true
+    }
 
     private fun store(key: String, data: ByteArray) {
         dir.mkdirs()
@@ -38,6 +59,7 @@ internal class HubReferences(context: Context) {
     fun add(address: String, bytes: ByteArray, words: String): String {
         val wav = hubPcm(bytes)
         require(wav.ms in 2000..20000 && words.trim().length <= 400) { "参考音需为 2–20 秒，原文至多 400 字" }
+        wav.checkSample()
         val hash =
             android.util.Base64.encodeToString(
                 MessageDigest.getInstance("SHA-256").digest(bytes),
@@ -50,6 +72,7 @@ internal class HubReferences(context: Context) {
                 .edit()
                 .putString(key, words.trim())
                 .putString("endpoint-" + key, hubEndpoint(address).toString())
+                .putString("pcm-" + key, fingerprint(wav))
                 .commit()
         )
         return key
@@ -72,6 +95,35 @@ internal class HubReferences(context: Context) {
 
     fun serverId(key: String) = info.getString("voice-" + key, null)
 
+    fun fingerprint(pcm: Pcm): String =
+        android.util.Base64.encodeToString(
+            MessageDigest.getInstance("SHA-256").digest(pcm.bytes),
+            android.util.Base64.NO_WRAP,
+        )
+
+    fun fingerprint(key: String) = info.getString("pcm-" + key, null)
+
+    fun source(key: String) =
+        serverId(key)?.let { "library:$it" } ?: info.getString("source-" + key, null).orEmpty()
+
+    fun narrator(key: String): String? = info.getString("solo-" + key, null)
+
+    fun rememberNarrator(key: String, ref: String) {
+        check(info.edit().putString("solo-" + key, ref).commit()) { "无法保存自动旁白" }
+    }
+
+    fun pendingDesigner(key: String): HubInstance? {
+        val saved = info.getString("designer-$key", null) ?: return null
+        val model = saved.substringBefore('|')
+        if (model !in helperModels) return null
+        return HubInstance(saved.substringAfter('|'), "", "", model)
+    }
+
+    fun rememberDesigner(key: String, source: HubInstance?) {
+        val value = source?.let { it.modelId + "|" + it.id }
+        check(info.edit().putString("designer-$key", value).commit()) { "无法保存制样进度" }
+    }
+
     fun transcript(address: String, key: String): String {
         check(info.getString("endpoint-" + key, null) == hubEndpoint(address).toString()) {
             "参考音与当前服务器不匹配，请重新选择参考音"
@@ -80,6 +132,15 @@ internal class HubReferences(context: Context) {
     }
 
     fun saveDesigned(key: String, pcm: Pcm) = store(key, pcm.wav())
+
+    fun generated(id: String): String? = info.getString("generated-" + id, null)
+        ?.takeIf { file(it).baseFile.isFile }
+
+    fun keepGenerated(id: String, address: String, audio: ByteArray, words: String, source: String): String {
+        val ref = add(address, audio, words)
+        check(info.edit().putString("generated-" + id, ref).putString("source-" + ref, source).commit())
+        return ref
+    }
 }
 
 /**
@@ -88,7 +149,7 @@ internal class HubReferences(context: Context) {
  */
 class HubSession
 internal constructor(
-    context: Context,
+    private val context: Context,
     private val settings: HubSettings,
     private val hub: AudioCppHub = AudioCppHub(settings.address),
 ) {
@@ -97,16 +158,52 @@ internal constructor(
     private val uploaded = mutableMapOf<String, Pair<String, String>>()
     private var instance: HubInstance? = null
     internal var onDesign: (Charge) -> Unit = {}
+    internal fun configureSources(api: Cloud, cfg: Options) {
+        auto.configure(api, cfg)
+    }
+    private fun designKey(body: JSONObject) = "auto-design|" + body.toString().digest()
 
-    private fun token(key: String) =
-        (hub.origin.toString() + "|" + settings.modelId + "|" + settings.instance + "|" + key)
+    internal val auto = HubAutoVoices(context, settings, hub, references,
+        pending = { source, body -> tickets.contains(token(designKey(body), source.modelId, source.id)) },
+    ) { source, body, report ->
+        // A design must have its own instance, ticket and history, even on the same Hub.
+        val config = HubSettings(address = settings.address, instance = source.id, modelId = source.modelId)
+        val designer = HubSession(context, config, hub)
+        designer.instance = source
+        val sample = designer.request(body, designKey(body), report)
+        onDesign(HubSpeech.charge(body.getString("text").characters(), source.modelId, true))
+        sample
+    }
+
+    private fun token(key: String, model: String = settings.modelId, id: String = settings.instance) =
+        (hub.origin.toString() + "|" + model + "|" + id + "|" + key)
             .digest()
 
     private suspend fun selected() =
-        instance ?: hub.ready(settings.instance, settings.modelId).also { instance = it }
+        instance ?: auto.selected().also { instance = it }
 
     private suspend fun request(body: JSONObject, key: String, report: (String) -> Unit): Pcm {
         val token = token(key)
+        // Only a definitive failure can switch instances. A resumed request may not
+        // have its reference path attached, so it only polls the saved task.
+        val resumed = tickets.contains(token)
+        val tried = mutableSetOf<String>()
+        while (true) {
+            try {
+                return postAndAwait(body, token, report)
+            } catch (e: Exception) {
+                currentCoroutineContext().ensureActive()
+                val failed = e is HubTaskEnded ||
+                    (e is ServiceError && e.code in setOf(404, 409, 429) && !tickets.contains(token))
+                if (resumed || !failed || settings.instance.isNotBlank()) throw e
+                tried += instance?.id ?: throw e
+                instance = auto.alternatives().firstOrNull { it.id !in tried } ?: throw e
+                report("切换至同模型的备用实例")
+            }
+        }
+    }
+
+    private suspend fun postAndAwait(body: JSONObject, token: String, report: (String) -> Unit): Pcm {
         val old = tickets.getString(token, null)
         val id =
             old
@@ -133,7 +230,7 @@ internal constructor(
                     e is IllegalArgumentException
             ) {
                 tickets.edit().remove(token).apply()
-                if (e is ServiceError) error("Hub 任务或音频已被清理，继续制作可重新生成")
+                if (e is ServiceError) throw HubTaskEnded("Hub 任务或音频已被清理，继续制作可重新生成")
             }
             throw e
         }
@@ -152,13 +249,13 @@ internal constructor(
             words = references.transcript(settings.address, voice.ref)
             require(!model.needsTranscript || words.isNotBlank()) { "请重新选取参考音，并填写逐字原文" }
             references.serverId(voice.ref)?.let { id ->
-                val v = hub.voices().singleOrNull { it.id == id } ?: error("Hub 音色库已变更，请重新选声")
+                val v = auto.library().singleOrNull { it.id == id } ?: error("Hub 音色库已变更，请重新选声")
                 return (v.path to words).also { uploaded[cache] = it }
             }
-            bytes = checkNotNull(references.read(voice.ref)) { "参考音缺失，请重新选择" }
+            bytes = references.checkedSample(voice.ref)
         } else {
             check(model.canPin)
-            words = model.sample
+            words = if (voice.sampleLanguage.isBlank()) model.sample else stockVoiceSample(voice.sampleLanguage)
             val body =
                 HubRequests.speech(
                     model,
@@ -168,15 +265,15 @@ internal constructor(
                     settings.guidance,
                     settings.extra,
                     voice.speaker,
-                    model.defaultLanguage.ifEmpty { "Chinese" },
+                    voice.sampleLanguage.ifEmpty { model.defaultLanguage.ifEmpty { "Chinese" } },
                 )
             val key = token("design|" + raw + "|" + body)
             bytes =
-                references.read(key)
+                references.read(key)?.takeIf { runCatching { hubPcm(it).checkSample() }.isSuccess }
                     ?: run {
                         report("生成专属样音")
                         val sample = request(body, key) { report("设计音色 · " + it) }
-                        require(sample.ms in 1500..30000) { "设计样音时长异常，请调整描述后重试" }
+                        sample.checkSample()
                         references.saveDesigned(key, sample)
                         onDesign(
                             HubSpeech.charge(words.characters(), settings.modelId, design = true)
@@ -217,21 +314,92 @@ internal suspend fun hubCast(
     report: (String) -> Unit,
 ): Map<String, Actor> {
     val cast = db.cast(ch.book)
-    val needs =
-        lines
-            .filterNot { db.hasClip(it) }
-            .map { it.role }
-            .toSet()
+    val unspoken = lines.filterNot(db::hasClip).groupBy { it.role }
     val model = cfg.hub.model
-    val missing = cast.filter { it.name in needs && it.hubBinding(model.id).isBlank() }
-    for (actor in cast.filter { it.name in needs }) {
-        HubVoice.forActor(actor, cfg.hub).validateFor(model, actor.name)
+    val auto = cfg.hubSession?.also { it.configureSources(api, cfg) }?.auto
+    val previous = cast.associate { it.name to it.hubBinding(model.id) }
+    val sid = db.seriesId(ch.book)
+    val people = sid?.let { db.seriesPeople(it) }.orEmpty()
+    val local = db.localVoices(ch.book)
+    val represented = cast.filterNot { it.name in local }.mapNotNullTo(hashSetOf()) {
+        people.match(it)?.actor?.name
+    }
+    val used = mutableSetOf(cfg.hub.solo().speaker)
+    val prompts = mutableSetOf<String>()
+    val refs = mutableSetOf(cfg.hub.reference)
+    val sources = mutableSetOf<String>()
+    fun reserve(v: HubVoice) {
+        prompts += v.prompt
+        if (v.speaker.isNotEmpty()) used += v.speaker
+        if (v.ref.isNotEmpty()) refs += v.ref
+        if (v.sourceId.isNotEmpty()) sources += v.sourceId
+    }
+    // Speakers present only in other volumes also own their timbres. Respect every
+    // manual choice before deciding which automatic bindings need replacement.
+    for ((actor) in people) {
+        if (actor.name !in represented)
+            actor.hubBinding(model.id).takeIf(String::isNotBlank)?.let { reserve(HubVoice.decode(it)) }
+    }
+    val bound = previous.filterValues { it.isNotBlank() }.mapValues { HubVoice.decode(it.value) }
+    bound.values.filter { it.sourceId.isBlank() }.forEach(::reserve)
+    val missing = mutableListOf<Actor>()
+    for (actor in cast.sortedWith(voiceOrder)) {
+        val voice = bound[actor.name]
+        val needed = actor.name in unspoken
+        if (voice == null) {
+            if (needed) missing += actor
+        } else if (voice.sourceId.isNotEmpty()) {
+            if (needed && voice.ref.isNotBlank()) {
+                val allocator = checkNotNull(auto)
+                if (voice.sourceId in sources || allocator.conflicts(voice.ref, refs) ||
+                    !allocator.available(voice.ref)) {
+                    missing += actor.withHubBinding(model.id, "")
+                    continue
+                }
+            }
+            reserve(voice)
+        }
     }
     val briefs = db.externalVoiceBriefs(api, ch, cfg, missing, cast, lines, report)
-    val fresh = missing.map { a ->
-        val voice = HubVoice.forActor(a, cfg.hub, briefs[a.name])
-        a.withHubBinding(model.id, voice.encode())
+    val fresh = mutableMapOf<String, String>()
+    try {
+        for ((index, a) in missing.withIndex()) {
+            currentCoroutineContext().ensureActive()
+            val language = unspoken.getValue(a.name).first().lang
+            val candidate = HubVoice.forActor(a, cfg.hub, briefs[a.name], used)
+                .withSampleLanguage(model, language)
+            val base = if (a.name == NARRATOR || candidate.ref.isNotBlank()) candidate
+                else candidate.copy(prompt = model.distinctDirection(candidate.prompt, candidate.seed, prompts::contains))
+            if (a.name != NARRATOR && base.speaker.isNotBlank() && base.speaker in used)
+                report("预设音色已全部使用，${a.name} 将复用 ${base.speaker}")
+            val voice = if (cfg.autoHubReference && base.ref.isBlank()) {
+                checkNotNull(auto).assign(a, base, refs, language, sources,
+                    unassigned = missing.subList(index + 1, missing.size), report = report)
+            } else base
+            voice.validateFor(model, a.name)
+            reserve(voice)
+            fresh[a.name] = voice.encode()
+        }
+    } finally {
+        // Preserve completed assignments on pause or source failure. A manual edit
+        // during a network request always wins, including an independent volume.
+        if (fresh.isNotEmpty()) db.write {
+            val updates = db.cast(ch.book).mapNotNull { a ->
+                val encoded = fresh[a.name] ?: return@mapNotNull null
+                val old = previous[a.name]
+                if (a.hubBinding(model.id) != old) return@mapNotNull null
+                if (!old.isNullOrEmpty() && sid != null && sid == db.seriesId(ch.book) &&
+                    a.name !in db.localVoices(ch.book)) {
+                    val owner = db.seriesPeople(sid).match(a)?.actor
+                    if (owner != null && owner.hubBinding(model.id) == old) {
+                        db.bindSeriesVoice(sid, owner.name, model.id, encoded, includeIndependent = false)
+                        return@mapNotNull null
+                    }
+                }
+                a.withHubBinding(model.id, encoded)
+            }
+            if (updates.isNotEmpty()) db.actors(ch.book, updates)
+        }
     }
-    if (fresh.isNotEmpty()) db.actors(ch.book, fresh)
-    return (cast + fresh).associate { it.name to it.copy(voice = it.hubBinding(model.id)) }
+    return db.cast(ch.book).associate { it.name to it.copy(voice = it.hubBinding(model.id)) }
 }

@@ -5,6 +5,8 @@ import java.net.ConnectException
 import java.net.NoRouteToHostException
 import java.net.UnknownHostException
 import javax.net.ssl.SSLException
+import javax.net.ssl.SSLHandshakeException
+import javax.net.ssl.SSLPeerUnverifiedException
 import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.*
@@ -16,11 +18,34 @@ import kotlinx.coroutines.flow.first
 internal class NetworkDrop(val provider: String, cause: IOException) :
     IOException("$provider 连接失败或超时，请检查网络后续做", cause) {
     val uncertain =
-        cause !is UnknownHostException && cause !is ConnectException && cause !is NoRouteToHostException
+        cause !is UnknownHostException && cause !is ConnectException &&
+            cause !is NoRouteToHostException && cause !is SSLHandshakeException &&
+            cause !is SSLPeerUnverifiedException
     val retryable = cause !is SSLException
 }
 
 internal class OfflineTimeout : IOException("等待网络恢复超时，进度已保留，可在制作队列继续")
+
+private class CancelledBeforeSend(cause: CancellationException) : CancellationException(cause.message) {
+    init { initCause(cause) }
+}
+
+// Only wrap a preflight or a delay after a confirmed refusal. Cancelling an active call
+// cannot establish whether its response, a charge or a private voice was created.
+internal suspend fun waitingToSubmit(wait: suspend () -> Unit) {
+    try {
+        wait()
+    } catch (e: CancellationException) {
+        throw CancelledBeforeSend(e)
+    }
+}
+
+/** A gateway timeout or a dropped response does not establish whether the operation ran. */
+internal fun Exception.notSubmitted() =
+    this is NetworkDrop && !uncertain ||
+        this is OfflineTimeout ||
+        this is CancelledBeforeSend ||
+        this is ServiceError && code in setOf(400, 401, 402, 403, 404, 405, 413, 415, 422, 429)
 
 /** Scoped to the foreground job. Independent previews, player buffering and local engines
  * retain their own policies. Workers share one status, even when a peer finishes a clip. */
@@ -57,23 +82,20 @@ internal class ProductionNetwork(
 
     // Speech uses RequestGate instead so all parallel workers observe its cooldown.
     suspend fun <T> textOrLookup(
-        reserveAgain: (() -> Unit)?,
+        readOnly: Boolean,
         request: suspend () -> T,
     ): T {
-        var repeated = false
         var retries = 0
         while (true) {
             try {
                 return request()
             } catch (drop: NetworkDrop) {
-                if (!drop.retryable || retries >= delays.size || (repeated && drop.uncertain))
+                if (!drop.retryable || retries >= delays.size || (!readOnly && drop.uncertain))
                     throw drop
                 event("${drop.provider} · 第 ${retries + 1} 次重试")
-                delay(delays[retries++])
-                awaitReady()
-                if (drop.uncertain && reserveAgain != null) {
-                    reserveAgain()
-                    repeated = true
+                waitingToSubmit {
+                    delay(delays[retries++])
+                    awaitReady()
                 }
             }
         }

@@ -58,7 +58,7 @@ internal fun Library.checkReviewed(
     }
     if (cfg.singleVoice.isNotBlank()) return emptyList()
     val speakers =
-        lines.filterNot { hasClip(it) || rules.silences(it) }.mapTo(hashSetOf()) { it.role }
+        lines.filterNot { hasClip(it) || rules.silences(it, cfg) }.mapTo(hashSetOf()) { it.role }
     val missing =
         (people ?: cast(c.book)).filter {
             it.name in speakers && it.binding(cfg.externalVoice, cfg.voiceScope).isBlank()

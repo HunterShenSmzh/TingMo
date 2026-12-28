@@ -7,7 +7,10 @@ import androidx.media3.datasource.DataSpec
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.RandomAccessFile
+import java.util.concurrent.FutureTask
+import java.util.concurrent.TimeUnit
 import java.util.zip.ZipInputStream
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -36,6 +39,141 @@ class CompressionTest {
         commitClips(ch.id, takes)
         position(book, ch.id, 2, 101)
         return chapter(ch.id)!!
+    }
+
+    private fun Library.pendingMp3() = query("SELECT ch FROM auto_mp3") { getLong(0) }
+
+    @Test fun recordingSwitchAndDatabaseWriterUseIndependentLocks() {
+        Library(app).use { db ->
+            val chapter = db.setup()
+            // A writer already inside SQLite must still be able to read its chapter while
+            // the compression thread holds the recording lock and waits for the write slot.
+            val writer = FutureTask { db.write { db.chapter(chapter.id) } }
+            val thread = Thread(writer)
+            try {
+                synchronized(db.recordingLock) {
+                    thread.start()
+                    assertEquals(chapter, writer.get(5, TimeUnit.SECONDS))
+                }
+            } finally {
+                thread.join(5000)
+            }
+        }
+    }
+
+    @Test fun automaticNeverBackfillsAndCanBeDisabledBeforeSwitching() = runBlocking {
+        Library(app).use { db ->
+            val ch = db.setup()
+            val old = db.lines(ch.id)
+            assertFalse(db.autoMp3.enabled)
+            Vault(app).save(Options(autoMp3 = true))
+            db.autoMp3.drain()
+            assertEquals(old, db.lines(ch.id))
+            val cue = old.last()
+            db.commitClips(ch.id, listOf(Library.Saved(cue.id, cue.clip, cue.duration, cue.size)))
+            assertEquals(listOf(ch.id), db.pendingMp3())
+            Vault(app).save(Options())
+            db.autoMp3.clearIfDisabled()
+            assertTrue(db.pendingMp3().isEmpty())
+            Vault(app).save(Options(autoMp3 = true))
+            db.autoMp3.drain()
+            assertEquals(old, db.lines(ch.id))
+        }
+    }
+
+    @Test fun automaticKeepsLiveWavAndReusesVerifiedCopyAfterRestart() = runBlocking {
+        Vault(app).save(Options(autoMp3 = true))
+        val pack = Library(app).use { db ->
+            val ch = db.setup()
+            val old = db.lines(ch.id)
+            db.autoMp3.loading(ch.id).use {
+                db.autoMp3.drain()
+                assertTrue(db.compressionChoices().single().retained)
+                assertEquals(old, db.lines(ch.id))
+                assertTrue(old.all(db::hasClip))
+                assertEquals(listOf(ch.id), db.pendingMp3())
+                db.exportClips(ch).first().file
+            }
+        }
+        Library(app).use { db ->
+            db.recover()
+            val id = db.pendingMp3().single()
+            val old = db.lines(id)
+            db.autoMp3.drain()
+            assertTrue(db.pendingMp3().isEmpty())
+            assertTrue(old.none { db.file(it.clip).exists() })
+            assertTrue(db.lines(id).all { db.hasClip(it) && db.recording(it.clip).file == pack })
+            assertEquals(2, db.books().single().line)
+            assertEquals(101L, db.books().single().offset)
+        }
+    }
+
+    @Test fun automaticIgnoresUnfinishedJobsAndPreservesUndoAcrossNewTakes() = runBlocking {
+        Vault(app).save(Options(autoMp3 = true))
+        Library(app).use { db ->
+            val ch = db.setup()
+            val other = db.chapters(ch.book).last()
+            val raw = db.lines(ch.id)
+            db.append(other, Page(db.cast(ch.book), raw), 3)
+            val take = raw.first().let { Library.Saved(it.id, it.clip, it.duration, it.size) }
+            db.beginPage(other.id)
+            db.commitClips(other.id, listOf(take))
+            db.endPage(other.id)
+            db.autoMp3.drain()
+            assertTrue(db.pendingMp3().isEmpty())
+            assertTrue(db.hasClip(raw.first()))
+            val old = db.lines(ch.id).last()
+            db.autoMp3.editing(ch.id).use {
+                db.commitClips(ch.id, listOf(take.copy(id = old.id)),
+                    revision = CueRevision(old, old.copy(mood = 2)))
+                db.autoMp3.drain()
+                assertEquals(raw.first().clip, db.lines(ch.id).last().clip)
+            }
+            db.autoMp3.drain()
+            assertEquals(old, db.previousRecording(ch.id, old.id))
+            assertTrue(db.hasClip(old))
+            db.restoreRecording(ch.id, old)
+            db.recover()
+            assertTrue(db.lines(ch.id).all(db::hasClip))
+        }
+    }
+
+    @Test fun automaticDoesNotPromoteCorruptCopiesOrDeleteTheirSources() = runBlocking {
+        Vault(app).save(Options(autoMp3 = true))
+        Library(app).use { db ->
+            val ch = db.setup()
+            val old = db.lines(ch.id)
+            db.autoMp3.loading(ch.id).use { db.autoMp3.drain() }
+            val pack = db.exportClips(ch).first().file
+            RandomAccessFile(pack, "rw").use { it.writeInt(0) }
+            db.autoMp3.drain()
+            assertEquals(old, db.lines(ch.id))
+            assertTrue(old.all(db::hasClip))
+            assertEquals(listOf(ch.id), db.pendingMp3())
+            assertTrue(db.exportClips(ch).all { it.file.extension == "wav" })
+            db.compressChapter(ch, true, app.cacheDir)
+            assertTrue(db.pendingMp3().isEmpty())
+            assertTrue(db.lines(ch.id).all { db.recording(it.clip).packed })
+        }
+    }
+
+    @Test fun batchListExcludesQueuedPartialAndAlreadyConvertedChapters() {
+        Library(app).use { db ->
+            val first = db.setup()
+            val other = db.chapters(first.book).last()
+            val shared = db.lines(first.id).first()
+            db.append(other, Page(emptyList(), listOf(shared)), 2)
+            db.clip(other.id, shared.id, shared.clip, shared.duration, shared.size)
+            val candidate = db.booksToCompress().single()
+            assertEquals(listOf(first.id), candidate.choices.map { it.chapter.id })
+            assertTrue(candidate.savings in 1 until candidate.wav)
+            db.writableDatabase.execSQL("UPDATE chapters SET queue=2 WHERE id=?", arrayOf(first.id))
+            assertTrue(db.booksToCompress().isEmpty())
+            db.writableDatabase.execSQL("UPDATE chapters SET queue=0 WHERE id=?", arrayOf(first.id))
+            db.compressChapter(first, true, app.cacheDir)
+            assertTrue(db.booksToCompress().isEmpty())
+            assertTrue(db.hasClip(db.lines(other.id).single()))
+        }
     }
 
     @Test fun keepThenSwitchWithoutEncodingAgainAndRestorePortableClips() {

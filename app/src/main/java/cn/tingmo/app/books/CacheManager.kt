@@ -10,7 +10,11 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import java.util.Locale
 
-internal fun Long.storageLabel() = String.format(Locale.ROOT, "%.2f MB", this / 1048576.0)
+internal fun Long.storageLabel() = when {
+    this >= 1073741824L -> String.format(Locale.ROOT, "%.2f GB", this / 1073741824.0)
+    this in 1..1048575L -> String.format(Locale.ROOT, "%.1f KB", this / 1024.0)
+    else -> String.format(Locale.ROOT, "%.2f MB", this / 1048576.0)
+}
 
 internal fun Library.remainingAudio(book: Book): Long {
     val chapters = chapters(book.id)

@@ -5,7 +5,7 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 
-internal const val MOSS_RETRY_NOTICE = "临时错误最多重试 3 次，重试可能重复计费。"
+internal const val MOSS_RETRY_NOTICE = "未送达或限流时最多重试 3 次。提交结果不明时暂停，避免重复计费。"
 internal val MOSS_RETRY_DELAYS = listOf(4000L, 10000L, 25000L)
 
 internal fun Take.location(ch: Chapter): String {
@@ -67,8 +67,8 @@ class RequestGate(private val spacing: Long, private val waits: List<Long> = MOS
         }
     }
 
-    // The service may retry one ambiguous speech submission. Each attempt gets a fresh
-    // reservation. A successful take is committed outside this loop and never replayed here.
+    // Never replay an ambiguous speech submission. A new reservation is taken only
+    // after a rate rejection or a connection failure known to precede submission.
     internal suspend fun <T : Any> speech(
         location: String,
         parallelism: Int,
@@ -78,7 +78,6 @@ class RequestGate(private val spacing: Long, private val waits: List<Long> = MOS
     ): T? {
         var retries = 0
         var lastCode = 0
-        var replayed = false
         try {
             while (acquire(retries > 0, failure)) {
                 try {
@@ -93,9 +92,8 @@ class RequestGate(private val spacing: Long, private val waits: List<Long> = MOS
                     val network = currentCoroutineContext()[ProductionNetwork]
                     val drop = e as? NetworkDrop
                     val recover =
-                        network != null && drop != null && drop.retryable &&
-                            (!drop.uncertain || !replayed)
-                    val transient = http?.code in setOf(429, 502, 503, 504)
+                        drop != null && drop.retryable && !drop.uncertain
+                    val transient = http?.code == 429
                     if (
                         (!recover && !transient) ||
                             retries >= waits.size ||
@@ -108,7 +106,7 @@ class RequestGate(private val spacing: Long, private val waits: List<Long> = MOS
                             append(e.userMessage())
                             if (http != null && retries > 0) append("（已重试 $retries 次）")
                             if (http != null && http.retryAfterMs > 120000) append("，请稍后继续")
-                            if (transient || retries > 0 || drop?.uncertain == true)
+                            if (http != null && http.code >= 500 || drop?.uncertain == true)
                                 append("。进度已保留，重试可能重复计费。")
                         }
                         val error =
@@ -120,7 +118,6 @@ class RequestGate(private val spacing: Long, private val waits: List<Long> = MOS
                         failure.compareAndSet(null, error)
                         throw error
                     }
-                    if (drop?.uncertain == true) replayed = true
                     val ms = maxOf(waits[retries], http?.retryAfterMs ?: 0L)
                     lastCode = http?.code ?: 0
                     val reason = if (http != null) "MOSS $lastCode" else "网络中断"

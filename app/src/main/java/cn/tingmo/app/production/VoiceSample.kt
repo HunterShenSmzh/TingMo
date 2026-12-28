@@ -136,9 +136,9 @@ internal fun ColumnScope.VoiceSamplePicker(
                 val cached = plan.missing == 0
                 if (cached) Hint("已有完整录音，直接播放。")
                 else {
-                    Hint(if (vm.production.solo) "当前使用单音色。" else "多角色配音 · 正式制作会沿用这段录音。")
+                    Hint(if (vm.production.solo) "单音色配音" else "多角色配音 · 正式制作沿用样片")
                     if (!vm.production.solo && plan.needsScript)
-                        Hint("首次需分析整章台本，语音只合成所选段落。确认用量后才会提交。")
+                        Hint("首次分析整章台本，只合成所选段落。")
                 }
                 MainButton(
                     if (cached) "播放样片" else "查看试配用量",

@@ -817,6 +817,82 @@ class PipelineTest {
     }
 
     @Test
+    fun automaticMp3SwitchesAfterPlaybackAndSharesTakesWithoutAnotherRequest() = runBlocking {
+        Vault(db.sampleContext).save(Options(autoMp3 = true))
+        val c = ready(listOf("下雨了。", "回家吧。"))
+        val settings = cfg.copy(merge = true)
+        val studio = Studio(db, cloud, { 0 }, 0)
+        val worker = launch(Dispatchers.IO) { db.autoMp3.run() }
+        try {
+            val lease = db.autoMp3.loading(c.id)
+            answer(stream())
+            studio.produce(c, settings) {}
+            val raw = db.lines(c.id)
+            db.autoMp3.drain()
+            assertEquals(raw, db.lines(c.id))
+            db.finish(c.id)
+            withTimeout(15000) {
+                while (db.compressionChoices().singleOrNull()?.retained != true) delay(20)
+            }
+            assertTrue(raw.all(db::hasClip))
+            val chosen = setOf(ScriptPlace(c.id, 1))
+            val plan = db.planRetakes(c.book, chosen, settings)
+            lease.close()
+            withTimeout(15000) {
+                while (db.lines(c.id).any { !db.recording(it.clip).packed }) delay(20)
+            }
+            assertEquals(plan, db.planRetakes(c.book, chosen, settings))
+            assertTrue(db.retakeList(c.book, settings).rows.isEmpty())
+            val other = db.add(Importer.text("下一卷", "第二次相遇。下雨了。\n回家吧。"))
+            assertNotEquals(c.book, other)
+            val next = db.chapters(other).single()
+            db.append(next, Page(listOf(Actor(NARRATOR, voice = "v")),
+                listOf(Cue(1, "下雨了。"), Cue(2, "回家吧。"))), 2)
+            db.enqueue(listOf(next.id), REVIEWED_AUDIO)
+            assertEquals(2, db.estimateSpeech(listOf(db.pending()!!), settings).reused)
+            db.processQueue { studio.produce(it, settings) {} }
+            assertEquals(1, server.requestCount)
+            db.autoMp3.foreground {
+                db.clearChapterAudio(c.id)
+                db.prune()
+                assertTrue(db.lines(next.id).all { db.recording(it.clip).packed && db.hasClip(it) })
+            }
+        } finally {
+            worker.cancelAndJoin()
+        }
+    }
+
+    @Test
+    fun roleChangeCompressesOnlyTheNewWavAndKeepsTheOtherSpeaker() = runBlocking {
+        Vault(db.sampleContext).save(Options(autoMp3 = true))
+        val book = db.add(Importer.text("深夜", "门开了。\n你是谁？"))
+        val ch = db.chapters(book).single()
+        val actor = Actor("来客", voice = "first")
+        val lines = listOf(Cue(1, "门开了。"), Cue(2, "你是谁？", actor.name))
+        db.append(ch, Page(listOf(actor, Actor(NARRATOR, voice = "v")), lines), 2)
+        db.enqueue(listOf(ch.id), 2)
+        val settings = cfg.copy(streaming = true, parallelism = 1)
+        val studio = Studio(db, cloud, { 0 }, 0)
+        repeat(2) { answer(stream()) }
+        db.processQueue { studio.produce(it, settings) {} }
+        db.autoMp3.drain()
+        val packed = db.lines(ch.id)
+        assertTrue(packed.all { db.recording(it.clip).packed })
+        db.changeActor(book, actor.copy(voice = "second"))
+        val plan = db.revoicePlan(book, actor.name, settings)
+        assertEquals(1, plan.count)
+        answer(stream())
+        studio.revoice(book, actor.name, plan.signature, settings) {}
+        db.autoMp3.drain()
+        db.recover()
+        val current = db.lines(ch.id)
+        assertEquals(packed.first(), current.first())
+        assertNotEquals(packed.last().clip, current.last().clip)
+        assertTrue(current.all { db.recording(it.clip).packed && db.hasClip(it) })
+        assertEquals(3, server.requestCount)
+    }
+
+    @Test
     fun streamMergeResumeAndEdit() = runBlocking {
         val c = ready(listOf("下雨了。", "回家吧。"))
         val options = cfg.copy(merge = true)
@@ -917,7 +993,7 @@ class PipelineTest {
     }
 
     @Test
-    fun interruptedStreamRetriesOnceWithoutCommittingPartialPcm() = runBlocking {
+    fun interruptedStreamWaitsForExplicitResumeWithoutCommittingPartialPcm() = runBlocking {
         val ch = ready(listOf("等一下。", "继续。"))
         val budget = Allowance(1.0)
         val session = ProductionNetwork(MutableStateFlow(true), {}, {})
@@ -925,6 +1001,13 @@ class PipelineTest {
         answer(stream(false))
         answer(stream())
         withContext(session) {
+            val failure = runCatching {
+                studio.produce(ch, cfg.copy(merge = true, allowance = budget)) {}
+            }.exceptionOrNull()
+            assertTrue(failure.toString(), failure is IOException && "可能重复计费" in failure.userMessage())
+            assertEquals(1, server.requestCount)
+            assertEquals(0, db.chapter(ch.id)!!.ready)
+            assertTrue(db.charges().isEmpty())
             studio.produce(ch, cfg.copy(merge = true, allowance = budget)) {}
         }
         assertTrue(db.chapter(ch.id)!!.done)
@@ -953,19 +1036,18 @@ class PipelineTest {
         val session = ProductionNetwork(MutableStateFlow(true), {}, {})
         val studio = Studio(db, api, { 0 }, 0, listOf(1L, 1L, 1L))
         val fail = runBlocking(session) { runCatching { studio.produce(ch, cfg) {} }.exceptionOrNull() }
-        assertEquals(2, server.requestCount)
+        assertEquals(1, server.requestCount)
         val first = server.takeRequest()
-        val second = server.takeRequest()
         assertEquals("/speech", first.path)
-        assertEquals(first.path, second.path)
-        assertEquals(first.body.readUtf8(), second.body.readUtf8())
+        assertEquals("POST", first.method)
+        assertTrue(first.body.size > 0)
         assertTrue(fail.toString(), fail is IOException && "可能重复计费" in fail.userMessage())
         assertEquals(0, db.chapter(ch.id)!!.ready)
         assertTrue(db.charges().isEmpty())
     }
 
     @Test
-    fun secondUncertainSpeechSubmissionStops() {
+    fun firstUncertainSpeechSubmissionStops() {
         repeat(4) { server.enqueue(MockResponse()) }
         checkUncertainSpeech(loseResponses())
     }
@@ -1041,7 +1123,7 @@ class PipelineTest {
         val ch = ready(listOf("慢慢走。"))
         val labels = mutableListOf<String>()
         val budget = Allowance(1.0)
-        for (code in listOf(502, 503, 504)) server.enqueue(MockResponse().setResponseCode(code))
+        repeat(3) { server.enqueue(MockResponse().setResponseCode(429)) }
         answer("ID3" + "a".repeat(130))
         Studio(db, cloud, { 900 }, 0, listOf(20L, 30L, 40L)).produce(
             ch,
@@ -1052,10 +1134,10 @@ class PipelineTest {
         assertEquals(4, server.requestCount)
         assertEquals(1, List(4) { server.takeRequest().body.readUtf8() }.distinct().size)
         assertEquals(3, labels.count { "秒后重试" in it })
-        assertTrue(labels.any { "503" in it && "单路" in it })
+        assertTrue(labels.any { "429" in it && "单路" in it })
         assertEquals(1, db.chapter(ch.id)!!.ready)
         assertEquals(4L, db.bill().chars)
-        assertEquals(db.bill().high * 4, budget.total, 1e-10)
+        assertEquals(db.bill().high, budget.total, 1e-10)
         Unit
     }
 
@@ -1064,11 +1146,11 @@ class PipelineTest {
         val ch = ready(listOf("第一句。", "第二句。", "第三句。"))
         val studio = Studio(db, cloud, { 850 }, 0, listOf(1L, 1L, 1L))
         answer("ID3" + "b".repeat(140))
-        repeat(4) { server.enqueue(MockResponse().setResponseCode(502)) }
+        repeat(4) { server.enqueue(MockResponse().setResponseCode(429)) }
         val fail = runCatching { studio.produce(ch, cfg) {} }.exceptionOrNull() as ServiceError
-        assertEquals(502, fail.code)
+        assertEquals(429, fail.code)
         val reason = fail.userMessage()
-        listOf("第 1 章", "第 2 句", NARRATOR, "502", "已重试 3 次", "可能重复计费").forEach {
+        listOf("第 1 章", "第 2 句", NARRATOR, "429", "已重试 3 次").forEach {
             assertTrue(reason, it in reason)
         }
         db.finish(ch.id, reason)
@@ -1097,13 +1179,56 @@ class PipelineTest {
         assertTrue(e.userMessage(), "第 1–2 句" in e.userMessage())
         assertEquals(4, server.requestCount)
         assertEquals(0.0, options.allowance!!.total, 1e-10)
-        server.enqueue(MockResponse().setResponseCode(503))
+        server.enqueue(MockResponse().setResponseCode(429))
         answer(stream())
         studio.produce(ch, options) {}
         assertEquals(6, server.requestCount)
         assertEquals(2, db.chapter(ch.id)!!.ready)
         assertEquals(23L, db.bill().chars)
         Unit
+    }
+
+    @Test
+    fun fishRegistrationAndDesignRequestsNeverReplayAfter503WithZeroDelay() = runBlocking {
+        val local = okhttp3.OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            chain.proceed(request.newBuilder().url(root + request.url.encodedPath).build())
+        }.build()
+        val fish = Cloud(local).fish
+        val sample = VoiceSample(Pcm(24000, ByteArray(24000), 0).wav(), "wav", 500L)
+        repeat(3) { server.enqueue(MockResponse().setResponseCode(503).setHeader("Retry-After", "0")) }
+        server.enqueue(MockResponse().setResponseCode(400))
+        val design = runCatching { fish.design("test", "年轻", "你好。", "zh", 1) }
+        assertEquals(503, (design.exceptionOrNull() as ServiceError).code)
+        assertEquals(1, server.requestCount)
+        val upload = runCatching { fish.createPrivate("test", "小雨", listOf(sample), "abc") }
+        assertEquals(503, (upload.exceptionOrNull() as ServiceError).code)
+        assertEquals(2, server.requestCount)
+        val register = runCatching { cloud.register("test", "小雨", sample) }
+        assertEquals(503, (register.exceptionOrNull() as ServiceError).code)
+        assertEquals(3, server.requestCount)
+        assertEquals("/v1/voice-design", server.takeRequest().path)
+        assertEquals("/model", server.takeRequest().path)
+        assertEquals("/voices", server.takeRequest().path)
+    }
+
+    @Test
+    fun gatewayErrorsIncludingImmediateRetryAfterNeverReplaySpeech() = runBlocking {
+        val ch = ready(listOf("小路。"))
+        val budget = Allowance(1.0)
+        val codes = listOf(502, 503, 504)
+        for (code in codes) server.enqueue(MockResponse().setResponseCode(code).setHeader("Retry-After", "0"))
+        for ((index, code) in codes.withIndex()) {
+            val error = runCatching {
+                Studio(db, cloud, { 0 }, 0, listOf(1L)).produce(ch, cfg.copy(allowance = budget)) {}
+            }.exceptionOrNull() as ServiceError
+            assertEquals(code, error.code)
+            assertTrue(error.userMessage(), "可能重复计费" in error.userMessage())
+            assertEquals(index + 1, server.requestCount)
+            assertEquals((index + 1) * MossSpeech.charge(3).high, budget.total, 1e-10)
+            assertEquals(0, db.chapter(ch.id)!!.ready)
+            assertTrue(db.charges().isEmpty())
+        }
     }
 
     @Test
@@ -1119,7 +1244,12 @@ class PipelineTest {
                 ) {}
             }
                 .exceptionOrNull()!!
-        assertTrue(e.message.orEmpty(), "预算" in e.message.orEmpty() && "502" in e.message.orEmpty())
+        assertTrue(e.message.orEmpty(), "可能重复计费" in e.message.orEmpty() && "502" in e.message.orEmpty())
+        assertEquals(MossSpeech.charge(3).high, budget.total, 1e-10)
+        val retry = runCatching {
+            Studio(db, cloud, { 0 }, 0, listOf(1L)).produce(ch, cfg.copy(allowance = budget)) {}
+        }.exceptionOrNull()!!
+        assertTrue(retry.message.orEmpty(), "预算" in retry.message.orEmpty())
         assertEquals(1, server.requestCount)
         assertEquals(0L, db.bill().chars)
         Unit
@@ -1129,7 +1259,7 @@ class PipelineTest {
     fun retryAfterCanBeCancelledBeforeAnotherSend() = runBlocking {
         val ch = ready(listOf("春天。", "夏天。"))
         val waiting = CompletableDeferred<Unit>()
-        server.enqueue(MockResponse().setResponseCode(503).setHeader("Retry-After", "35"))
+        server.enqueue(MockResponse().setResponseCode(429).setHeader("Retry-After", "35"))
         val job = launch {
             Studio(db, cloud, { 0 }, 200, listOf(1L, 1L, 1L)).produce(
                 ch,

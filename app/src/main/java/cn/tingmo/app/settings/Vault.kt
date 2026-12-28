@@ -75,6 +75,8 @@ class Vault internal constructor(context: Context, private val secret: () -> Sec
             prefs.getBoolean("freeDialogue", false),
             provider =
                 when {
+                    prefs.getBoolean("useMimo", false) -> MiMoSpeech
+                    prefs.getBoolean("useFish", false) -> FishSpeech
                     prefs.getBoolean("useCustom", false) -> CustomSpeech
                     prefs.getBoolean("useHub", false) -> HubSpeech
                     else -> MossSpeech
@@ -87,6 +89,16 @@ class Vault internal constructor(context: Context, private val secret: () -> Sec
                 profile("anthropic")?.let { (o, a) -> ChatEndpoint.decode(o, a) }
                     ?: ChatEndpoint(ApiAccess(auth = "x-api-key")),
             custom = profile("custom")?.let { (o, a) -> CustomTts.decode(o, a) } ?: CustomTts(),
+            mimo = value("mimo").takeIf { it.isNotBlank() }?.let {
+                MiMoSettings.decode(JSONObject(it), decrypt("mimoKey", MIMO_ENDPOINT))
+            } ?: MiMoSettings(),
+            samples = value("samples").takeIf { it.isNotBlank() }?.let { raw ->
+                SampleSettings.decode(JSONObject(raw),
+                    profile("sampleHttp")?.let { (o, a) -> CustomTts.decode(o, a) })
+            } ?: SampleSettings(),
+            fish = value("fish").takeIf { it.isNotBlank() }?.let {
+                FishSettings.decode(JSONObject(it), decrypt("fishKey", "fish.audio"))
+            } ?: FishSettings(),
             hub =
                 HubSettings(
                     value("hubAddress"),
@@ -105,6 +117,7 @@ class Vault internal constructor(context: Context, private val secret: () -> Sec
                 ),
             merge = prefs.getBoolean("mergeShortV2", true),
             streaming = prefs.getBoolean("streaming", false),
+            autoMp3 = prefs.getBoolean("autoMp3", false),
             parallelism = prefs.getInt("parallelism", 2).coerceIn(1, 4),
             prices = PriceBook.decode(value("prices")),
             casting =
@@ -128,6 +141,7 @@ class Vault internal constructor(context: Context, private val secret: () -> Sec
         merge: Boolean = false,
         text: TextApi? = o.textApi,
         speech: SpeechProvider? = o.provider,
+        restoreSamples: Boolean = false,
     ) =
         prefs.edit().apply {
             fun profile(name: String, config: JSONObject, access: ApiAccess) {
@@ -137,11 +151,27 @@ class Vault internal constructor(context: Context, private val secret: () -> Sec
             }
             if (!merge || o.llm.isNotEmpty()) putString("ds", encrypt(o.llm))
             if (!merge || o.moss.isNotEmpty()) putString("moss", encrypt(o.moss))
+            if (!merge || o.mimo.key.isNotEmpty()) {
+                putString("mimo", o.mimo.encode().toString())
+                putString("mimoKey", encrypt(o.mimo.key, MIMO_ENDPOINT))
+            }
+            if (!merge || o.fish.key.isNotEmpty()) {
+                putString("fish", o.fish.encode().toString())
+                putString("fishKey", encrypt(o.fish.key, "fish.audio"))
+            }
             profile("custom", o.custom.encode(), o.custom.access)
+            if (!merge || restoreSamples) {
+                putString("samples", o.samples.encode().toString())
+                val c = o.samples.custom
+                putString("sampleHttp", c.encode().toString())
+                putString("sampleHttpKey", encrypt(c.access.key, "sampleHttp" + c.access.scope()))
+            }
             profile("anthropic", o.anthropic.encode(), o.anthropic.access)
             profile("openAi", o.openAi.encode(), o.openAi.access)
             if (text != null) putString("textApi", text.name)
             if (speech != null) {
+                putBoolean("useFish", speech === FishSpeech)
+                putBoolean("useMimo", speech === MiMoSpeech)
                 putBoolean("useCustom", speech === CustomSpeech)
                 putBoolean("useHub", speech === HubSpeech)
             }
@@ -150,7 +180,12 @@ class Vault internal constructor(context: Context, private val secret: () -> Sec
     @Synchronized
     fun save(o: Options) {
         Script.dictionary(o.dict)
-        if (o.usesCustom) o.custom.validate()
+        o.fish.validate()
+        o.mimo.validate(o.usesMimo || o.textApi == TextApi.MIMO)
+        o.samples.validate(o)
+        if (o.usesCustom && o.tts.requiresAudio)
+            require(o.samples.primary != SampleSource.HUB) { "克隆或参考音模板需要选择 MiMo、Fish 或自定义免费样音来源" }
+        if (o.usesCustom) o.tts.validate()
         if (o.textApi != TextApi.DEEPSEEK) o.chat.validate(o.textApi)
         o.validateApiSecrets()
         require(
@@ -202,6 +237,7 @@ class Vault internal constructor(context: Context, private val secret: () -> Sec
                 .putBoolean("freeDialogue", o.freeDialogue)
                 .putBoolean("mergeShortV2", o.merge)
                 .putBoolean("streaming", o.streaming)
+                .putBoolean("autoMp3", o.autoMp3)
                 .putBoolean("voiceDesign", o.casting.enabled)
                 .putBoolean("publicWhenOff", o.casting.publicWhenOff)
                 .putString("narratorVoice", o.casting.narrator.name)

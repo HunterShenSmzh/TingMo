@@ -124,7 +124,7 @@ class VoiceCastingTest {
         val ch = prepared(people)
         db.pauseAll()
         db.enqueue(listOf(ch.id), REVIEWED_AUDIO)
-        db.saveVoices(listOf(Voice("pub", "公用")))
+        db.saveVoices(listOf(Voice("pub", "公用"), Voice("other", "另一位")))
         val settings = cfg.copy(casting = cfg.casting.copy(support = VoiceMode.MANUAL, limit = 1))
         val plan = db.reviewedVoices(listOf(db.pending()!!), settings)
         assertEquals(1, plan.unpicked)
@@ -134,8 +134,7 @@ class VoiceCastingTest {
         saved("designed")
         val voices = casting().resolve(db.pending()!!, db.lines(ch.id), settings) {}
         assertEquals("designed", voices.getValue(profile.name).voice)
-        assertEquals("pub", voices.getValue("未选择").voice)
-        assertEquals("pub", voices.getValue("超限").voice)
+        assertEquals(setOf("pub","other"), setOf(voices.getValue("未选择").voice, voices.getValue("超限").voice))
         assertEquals(1, server.requestCount)
     }
 
@@ -170,7 +169,7 @@ class VoiceCastingTest {
         for ((ch, actor) in chapters.zip(listOf(profile, Actor("船长")))) {
             db.append(ch, Page(listOf(actor), listOf(Cue(1, "你好。", actor.name))), 1)
         }
-        db.saveVoices(listOf(Voice("pub", "公用")))
+        db.saveVoices(listOf(Voice("pub", "公用"), Voice("other", "另一位")))
         val plan = db.reviewedVoices(chapters, settings)
         assertEquals(setOf(profile.name), plan.prompts)
         assertEquals(setOf("船长"), plan.publicVoices)
@@ -182,9 +181,8 @@ class VoiceCastingTest {
             engine.resolve(db.chapter(ch.id)!!, db.lines(ch.id), settings) {}
         }
         assertEquals(1, server.requestCount)
-        assertTrue(
-            db.cast(book).filter { it.name in setOf(profile.name, "船长") }.all { it.voice == "pub" }
-        )
+        assertEquals(setOf("pub","other"),
+            db.cast(book).filter { it.name in setOf(profile.name, "船长") }.map { it.voice }.toSet())
     }
 
     @Test
@@ -364,6 +362,73 @@ class VoiceCastingTest {
     }
 
     @Test
+    fun publicPoolRefreshesWithoutAssigningDuplicateVoicesAndHonorsManualChoices() = runBlocking {
+        val ch = prepared(listOf(profile, profile.copy(name = "来客", aliases = emptyList())))
+        db.saveVoices(listOf(Voice("first", "公用")))
+        val options = cfg.copy(casting = VoicePolicy())
+        val lines = db.lines(ch.id)
+        answer("""{"data":[{"id":"first","name":"一号","gender":"female"}]}""")
+        val failure = runCatching { casting().resolve(ch, lines, options) {} }.exceptionOrNull()
+        assertTrue(failure.toString(), "公用音色不足" in failure?.message.orEmpty())
+        assertTrue(db.cast(ch.book).all { it.voice.isBlank() })
+        answer("""{"data":[{"id":"first","gender":"female"},{"id":"second","gender":"male"}]}""")
+        val roles = casting().resolve(ch, lines, options) {}
+        assertEquals(setOf("first","second"), setOf(roles.getValue("来客").voice, roles.getValue(profile.name).voice))
+        for (name in listOf("来客", profile.name))
+            db.changeActor(ch.book, roles.getValue(name).copy(voice = "first", locked = true))
+        val kept = casting().resolve(ch, lines, options) {}
+        assertTrue(listOf("来客", profile.name).all { kept.getValue(it).voice == "first" })
+        assertEquals(2, server.requestCount)
+        assertTrue(db.charges().isEmpty())
+    }
+
+    @Test
+    fun previousVolumesPendingCreationBlocksASecondCharge() = runBlocking {
+        val ch = prepared(listOf(profile.copy(brief = warm)))
+        val next = db.add(Importer.text("第二卷", "雨停了。"))
+        db.saveSeries(Series(0, "四季", listOf(ch.book, next)))
+        db.reserveVoice(ch.book, profile.name, warm)
+        val future = db.chapters(next).single()
+        val lines = listOf(Cue(1, "雨停了。", profile.name))
+        db.append(future, Page(listOf(profile.copy(brief = warm)), lines), 1)
+        saved("unused")
+        val options = cfg.copy(allowance = Allowance(1.0))
+        val err = runCatching { casting().resolve(future, lines, options) {} }.exceptionOrNull()
+        assertTrue(err.toString(), "其他卷" in err?.message.orEmpty())
+        assertEquals(0, server.requestCount)
+        assertEquals(0.0, options.allowance!!.total, 1e-9)
+        assertTrue(db.charges().isEmpty())
+    }
+
+    @Test
+    fun mossRejectedOrUndeliveredDesignReleasesFullHoldButUnknownResponseKeepsIt() = runBlocking {
+        val ch = prepared(listOf(profile.copy(brief = warm)))
+        val lines = db.lines(ch.id)
+        val budget = Allowance(1.0)
+        val options = cfg.copy(allowance = budget)
+        val down = Cloud(okhttp3.OkHttpClient.Builder().addInterceptor {
+            throw java.net.UnknownHostException()
+        }.build())
+        val missing = runCatching { VoiceCasting(db, down, RequestGate(0)).resolve(ch, lines, options) {} }
+        assertTrue(missing.exceptionOrNull() is NetworkDrop)
+        assertEquals(0.0, budget.total, 1e-10)
+        assertFalse(db.cast(ch.book).single { it.name == profile.name }.designPending)
+        server.enqueue(MockResponse().setResponseCode(402))
+        val refusal = runCatching { casting().resolve(ch, lines, options) {} }.exceptionOrNull()
+        assertEquals(402, (refusal as ServiceError).code)
+        assertEquals(0.0, budget.total, 1e-10)
+        assertFalse(db.cast(ch.book).single { it.name == profile.name }.designPending)
+        server.enqueue(MockResponse().setResponseCode(503).setHeader("Retry-After", "0"))
+        saved("must-not-repeat")
+        val unknown = runCatching { casting().resolve(ch, lines, options) {} }.exceptionOrNull()
+        assertTrue(unknown.toString(), "待核对" in unknown?.message.orEmpty())
+        assertTrue(budget.total > 0.0)
+        assertTrue(db.cast(ch.book).single { it.name == profile.name }.designPending)
+        assertTrue(db.charges().isEmpty())
+        assertEquals(2, server.requestCount)
+    }
+
+    @Test
     fun unconfirmedRemoteResultBlocksSilentRepeatEvenAfterRestart() = runBlocking {
         val ch = prepared(listOf(profile.copy(brief = warm)))
         val lines = db.lines(ch.id)
@@ -413,25 +478,22 @@ class VoiceCastingTest {
         val config = cfg.copy(casting = cfg.casting.copy(limit = 1))
         saved("one")
         flow.resolve(a, db.lines(a.id), config) {}
-        try {
-            flow.resolve(b, db.lines(b.id), config) {}
-            fail()
-        } catch (e: IllegalStateException) {
-            assertTrue("上限" in e.message.orEmpty())
-        }
+        db.saveVoices(listOf(Voice("public", "公用")))
+        val fallback = flow.resolve(b, db.lines(b.id), config) {}
+        assertEquals("public", fallback["林叔"]?.voice)
         assertEquals(1, server.requestCount)
-        saved("two")
         val result = casting().resolve(b, db.lines(b.id), config) {}
         assertEquals("one", result["林夏"]?.voice)
-        assertEquals("two", result["林叔"]?.voice)
-        assertEquals(2, server.requestCount)
+        assertEquals("public", result["林叔"]?.voice)
+        assertEquals(1, server.requestCount)
         Unit
     }
 
     @Test
-    fun invalidBriefDoesNotCreateAnyVoice() = runBlocking {
+    fun invalidBriefFallsBackToPublicVoicesWithoutBuyingDesigns() = runBlocking {
         val ch = prepared(listOf(profile, Actor(NARRATOR)))
         val lines = db.lines(ch.id)
+        db.saveVoices(listOf(Voice("shared", "公用"), Voice("other", "另一位")))
         for (data in
             listOf(
                 """[[1,"$calm"],[1,"$warm"]]""",
@@ -440,16 +502,19 @@ class VoiceCastingTest {
                 """[[1,"$calm"],[2," "]]""",
             )) {
             model("""{"voices":$data}""")
-            try {
-                casting().resolve(ch, lines, cfg) {}
-                fail()
-            } catch (_: MarkError) {}
+            val roles = casting().resolve(ch, lines, cfg) {}
+            assertTrue(roles.values.all { !it.designPending && it.brief.isBlank() })
+            assertEquals(setOf("shared","other"), roles.values.map { it.voice }.toSet())
+            db.actors(ch.book, roles.values.map { it.copy(voice = "") })
         }
         assertTrue(
             db.cast(ch.book).all { it.brief.isBlank() && !it.designPending && it.voice.isBlank() }
         )
         assertEquals(4, server.requestCount)
         assertEquals(36L, db.bill().out)
+        assertEquals(setOf("shared","other"),
+            casting().resolve(ch, lines, cfg.copy(llm = "")) {}.values.map { it.voice }.toSet())
+        assertEquals(4, server.requestCount)
         Unit
     }
 

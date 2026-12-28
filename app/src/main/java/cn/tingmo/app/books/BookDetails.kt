@@ -25,11 +25,6 @@ import androidx.core.content.edit
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.*
 
-@Composable
-fun SizeLabel(b: Bill) {
-    Hint("音频占用 " + String.format(java.util.Locale.ROOT, "%.2f MB", b.bytes / 1048576.0))
-}
-
 internal fun Chapter.isAppendix() =
     listOf(
             "后记",

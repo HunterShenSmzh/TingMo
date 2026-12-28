@@ -25,6 +25,16 @@ class SeriesTest {
 
     private fun book(name: String) = db.add(Importer.text(name, "$name，海风吹来。"))
 
+    @Test fun longShelfTitlesDistinguishVolumesWithoutRenamingTheBook() {
+        val name = "山海与群星之间的漫长旅程"
+        assertEquals(VolumeCaption("归途", 12), shelfCaption("$name 012 归途"))
+        assertEquals(VolumeCaption(name, 3), shelfCaption("$name 第三卷"))
+        assertEquals(VolumeCaption("雨季", 3), shelfCaption("$name 第三卷：雨季"))
+        assertEquals(VolumeCaption("归途", 12), shelfCaption("$name Vol.１２_归途"))
+        assertEquals(VolumeCaption("山海 01"), shelfCaption("山海 01"))
+        assertEquals(VolumeCaption(name + "独立篇"), shelfCaption(name + "独立篇"))
+    }
+
     private fun cache(book: Long, actor: Actor): Chapter {
         val c = db.chapters(book).single()
         db.append(c, Page(listOf(actor), listOf(Cue(1, "海风吹来。", actor.name))), 1)

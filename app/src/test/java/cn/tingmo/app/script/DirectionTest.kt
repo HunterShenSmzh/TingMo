@@ -38,8 +38,13 @@ class DirectionTest {
         val context =
             VoiceDirector.context(actor, listOf(first, second, Cue(3, "“怎么了？”", actor.name)))
         assertEquals("English", context.language)
-        assertEquals("I was waiting by the door for you.", context.sample())
-        assertEquals("Wait.", VoiceDirector.context(actor, listOf(first)).sample())
+        assertEquals(stockVoiceSample("English"), context.sample())
+        assertEquals(context.sample(), VoiceDirector.context(actor, listOf(first)).sample())
+        val translated = VoiceDirector.context(actor, listOf(first.copy(text = "私有原文")))
+        assertEquals(context.sample(), translated.sample())
+        assertTrue(translated.sample().none { it in '\u4e00'..'\u9fff' })
+        assertEquals(languages.size, languages.map { stockVoiceSample(it) }.distinct().size)
+        assertTrue(languages.all { stockVoiceSample(it).length in 1..VoiceDirector.SAMPLE_LIMIT })
     }
 
     private fun returned(mark: String, extra: String = "") = """{"last":2,"r":[],"m":$mark$extra}"""

@@ -7,7 +7,7 @@ import org.json.JSONObject
 internal object ChatCompatibility {
     fun body(source: JSONObject, type: TextApi, endpoint: ChatEndpoint): JSONObject {
         require(type != TextApi.DEEPSEEK)
-        val open = type == TextApi.OPENAI
+        val open = type != TextApi.ANTHROPIC
         val messages = source.getJSONArray("messages")
         val system = mutableListOf<String>()
         val chat = JSONArray()
@@ -28,6 +28,7 @@ internal object ChatCompatibility {
             .put(if (open && endpoint.modernLimit) "max_completion_tokens" else "max_tokens", max)
             .apply {
                 if (system.isNotEmpty()) put("system", system.joinToString("\n\n"))
+                if (type == TextApi.MIMO) put("thinking", JSONObject().put("type", "disabled"))
                 if (open && endpoint.jsonMode)
                     put("response_format", JSONObject().put("type", "json_object"))
                 if (endpoint.temperature && source.has("temperature"))
@@ -51,7 +52,7 @@ internal object ChatCompatibility {
 
     fun content(result: JSONObject, type: TextApi): String {
         val answer =
-            if (type == TextApi.OPENAI) {
+            if (type != TextApi.ANTHROPIC) {
                     val choice =
                         result.optJSONArray("choices")?.optJSONObject(0)
                             ?: throw MarkError("接口未返回 choices")
@@ -83,9 +84,12 @@ internal object ChatCompatibility {
         return json
     }
 
-    suspend fun complete(source: JSONObject, cfg: Options, record: (Charge) -> Unit): String {
+    suspend fun complete(source: JSONObject, cfg: Options, mimoEndpoint: String = MIMO_ENDPOINT, record: (Charge) -> Unit): String {
         val type = cfg.textApi
-        val config = cfg.chat
+        val config = if (type == TextApi.MIMO) {
+            cfg.mimo.validate(true)
+            cfg.chat.copy(access = cfg.chat.access.copy(url = mimoEndpoint))
+        } else cfg.chat
         config.validate(type)
         val request = body(source, type, config)
         val pricing = CompatibleBilling(type, config)
@@ -98,13 +102,18 @@ internal object ChatCompatibility {
         val reserved =
             cfg.allowance?.reserve(pricing.reservation(config.model, cfg.prices, request))
         val reply =
-            CompatibleHttp.post(
-                config.access,
-                config.endpoint(type),
-                request,
-                cfg.llmName,
-                if (type == TextApi.ANTHROPIC) config.version else null,
-            )
+            try {
+                CompatibleHttp.post(
+                    config.access,
+                    config.endpoint(type),
+                    request,
+                    cfg.llmName,
+                    if (type == TextApi.ANTHROPIC) config.version else null,
+                )
+            } catch (e: Exception) {
+                if (reserved != null && e.notSubmitted()) cfg.allowance?.settle(reserved, 0.0)
+                throw e
+            }
         val result =
             try {
                 parseEngineObject(reply.bytes.decodeToString(), 32)
@@ -167,7 +176,7 @@ internal class CompatibleBilling(private val type: TextApi, private val config: 
             }
             return n.toLong()
         }
-        val open = type == TextApi.OPENAI
+        val open = type != TextApi.ANTHROPIC
         val hit =
             if (open) count("cached_tokens", usage?.optJSONObject("prompt_tokens_details"), true)
             else count("cache_read_input_tokens", optional = true)

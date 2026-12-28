@@ -5,6 +5,22 @@ import android.database.sqlite.SQLiteDatabase
 
 // A resumed reviewed job may fill missing voices but must never rewrite the script or translation.
 internal const val REVIEWED_AUDIO = 3
+// Store this in production_jobs.mode so resuming after an interruption never enables analysis.
+internal const val DIRECT_TEXT = 4
+
+// Recheck the selected route after starting the foreground service. A stale
+// confirmation must not send a book or a provider-specific voice to a new model.
+internal fun Options.productionRoute(): String {
+    val speech = when {
+        usesHub -> listOf(hub.address, hub.modelId, hub.instance, hub.reference, hub.speaker)
+        usesCustom -> listOf(tts.scope, tts.template, tts.voice)
+        usesFish -> listOf("fish", fish.model.id, fish.voice, fish.design.toString())
+        else -> listOf("moss", template)
+    }
+    val text = if (textApi == TextApi.DEEPSEEK) model else chat.access.url + "|" + chat.model
+    val source = if (autoHubReference || usesCustom && tts.requiresAudio) samples.sourceKey(this) else ""
+    return (speech + listOf(textApi.name, text, source)).joinToString("\u0000").digest()
+}
 
 // Each queue owns one allowance. Outstanding reservations count even when requests run in parallel.
 class Allowance(
@@ -26,20 +42,28 @@ class Allowance(
         check(cap == 0.0 || total + cost <= cap + 1e-9) {
             "本次预算 ${cap.yuan()} 不足。已用及预留 ${total.yuan()}，下一次请求需预留 ${cost.yuan()}。已保存进度"
         }
-        total += cost
-        persist(total)
+        val next = total + cost
+        persist(next)
+        total = next
         return cost
     }
 
     @Synchronized
     fun settle(held: Double, actual: Double) {
         require(held >= 0 && actual.isFinite() && actual >= 0)
-        total = (total - held).coerceAtLeast(0.0) + actual
-        persist(total)
+        val next = (total - held).coerceAtLeast(0.0) + actual
+        persist(next)
+        total = next
     }
 }
 
-data class Production(val ahead: Int = 0, val cap: Double = 0.0, val voice: String = "") {
+data class Production(val ahead: Int = 0, val cap: Double = 0.0, val voice: String = "", val textOnly: Boolean = false) {
+    // One explicit request only. Never turn a later multi-role job into a solo recording.
+    internal fun directText(cfg: Options) = copy(
+        voice = if (cfg.externalVoice) "@hub" else voice.ifBlank { "@hub" },
+        ahead = 0,
+        textOnly = true,
+    ).forPlayback(cfg)
     val solo
         get() = voice.isNotBlank()
 

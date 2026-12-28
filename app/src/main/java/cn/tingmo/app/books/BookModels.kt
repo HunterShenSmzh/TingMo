@@ -51,7 +51,7 @@ data class Chapter(
     val extraReason: String = "",
 ) {
     val makingAudio
-        get() = queue == 2 || queue == REVIEWED_AUDIO
+        get() = queue == 2 || queue == REVIEWED_AUDIO || queue == DIRECT_TEXT
 
     val scripted
         get() = total > 0 && marked == total

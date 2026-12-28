@@ -49,23 +49,23 @@ data class VoiceContext(
     val examples: List<String>,
     val language: String = "Chinese",
 ) {
-    fun sample(): String {
-        // Keep the reference voice independent of dramatic punctuation, translated dialogue and
-        // attribution errors.
-        if (language == "Chinese") return VoiceDirector.sample(actor.name == NARRATOR)
-        val words =
-            examples
-                .map { it.trim().trim('“', '”', '「', '」', '『', '』', '"') }
-                .filter {
-                    it.any(Char::isLetter) &&
-                        it.length <= VoiceDirector.SAMPLE_LIMIT &&
-                        '[' !in it &&
-                        ']' !in it
-                }
-        return words.minByOrNull { kotlin.math.abs(it.length - 36) }
-            ?: VoiceDirector.sample(actor.name == NARRATOR)
-    }
+    fun sample() = stockVoiceSample(language, actor.name == NARRATOR)
 }
+
+// Excerpts are for the director only. A designer may be on another service and
+// must receive neither a private line nor the source language of a translated line.
+internal fun stockVoiceSample(language: String, narrator: Boolean = false): String =
+    when (language) {
+        "Chinese" -> VoiceDirector.sample(narrator)
+        "English" -> "The morning train is here. Let's take our books and walk to the station."
+        "Japanese" -> "朝の風が気持ちいいですね。本を持って、ゆっくり駅まで歩きましょう。"
+        "Korean" -> "아침 바람이 시원하네요. 책을 챙겨서 천천히 역까지 걸어가요."
+        "French" -> "Le train arrive bientôt. Prenons nos livres et allons à la gare à pied."
+        "German" -> "Der Zug kommt bald. Nehmen wir die Bücher und gehen zum Bahnhof."
+        "Spanish" -> "Ya viene el tren. Vamos a recoger los libros y a caminar hasta la estación."
+        "Russian" -> "Утром было тихо. Мы взяли книги и не спеша пошли к станции."
+        else -> error("未设置该语种的参考音样句")
+    }
 
 object VoiceDirector {
     const val SAMPLE_LIMIT = 80

@@ -6,14 +6,15 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 
+internal fun HubSettings.soloKey() =
+    (if (modelId == BREEZE_MODEL) "breeze-" else "hub-$modelId-") + solo().encode().digest()
+
 internal fun Production.forPlayback(options: Options): Production =
     when {
+        options.usesFish && solo -> copy(voice = "fish-" + options.fish.voice.digest())
         options.usesCustom && solo ->
-            copy(voice = "custom-" + (options.voiceScope + options.custom.solo().encode()).digest())
-        options.usesHub && solo -> copy(
-            voice = (if (options.hub.modelId == BREEZE_MODEL) "breeze-"
-                else "hub-${options.hub.modelId}-") + options.hub.solo().encode().digest()
-        )
+            copy(voice = "custom-" + (options.voiceScope + options.tts.solo().encode()).digest())
+        options.usesHub && solo -> copy(voice = options.hub.soloKey())
         else -> this
     }
 
@@ -38,8 +39,9 @@ internal suspend fun Studio.bufferChapter(
                 produce(chapter, settings, fromCue = target.first, automatic = true, report = report)
                 return
             } catch (e: IOException) {
-                // Rate limits and gateway errors already use RequestGate's retry policy.
-                if (e is ServiceError || attempt == backoff.size) throw e
+                // Only retry a connection failure known to precede submission.
+                // The provider owns 429s and polling already accepted jobs.
+                if (e !is NetworkDrop || e.uncertain || !e.retryable || attempt == backoff.size) throw e
                 val wait = backoff[attempt++]
                 report(Progress(id, chapter.title, "网络中断 · ${wait/1000} 秒后重试"))
                 delay(wait)
@@ -88,7 +90,9 @@ internal class ListeningBuffer(private val app: TingMo, private val scope: Corou
         val db = app.db
         val previous = job ?: stopping
         job = scope.launch(start = CoroutineStart.LAZY) {
-            previous?.join()
+            // A second rapid pause must still wait for the oldest writer's
+            // cancellation and budget settlement.
+            if (previous != null) withContext(NonCancellable) { previous.join() }
             try {
                 app.startup.await()
                 val studio = Studio(db, app.api)
@@ -118,9 +122,12 @@ internal class ListeningBuffer(private val app: TingMo, private val scope: Corou
                             val options = app.vault.read()
                             val production = Production.read(app).forPlayback(options)
                             check(options.speechReady) { "请先配置语音服务" }
+                            check(options.externalVoice || production.voice != "@hub") {
+                                "请先为 MOSS 选择单音色"
+                            }
                             check(ch.scripted || production.solo || options.llmReady) { "请先配置台本分析服务" }
                             val settings = options.copy(
-                                allowance = app.plans.allowance(owner),
+                                allowance = app.plans.allowance(owner, ch.book),
                                 singleVoice = production.voice,
                                 streaming = true,
                             )
@@ -138,6 +145,9 @@ internal class ListeningBuffer(private val app: TingMo, private val scope: Corou
                 throw e
             } catch (e: Exception) {
                 if (isActive) {
+                    // Advancing through cached audio changes the cursor. Do not
+                    // treat that as permission to repeat a failed request.
+                    suspended = true
                     app.buffering.value = "自动合成暂停 · " + e.userMessage()
                     app.notice.value = app.buffering.value
                 }

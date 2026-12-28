@@ -17,6 +17,40 @@ class ProductionTest {
     private fun shelf() = Library(RuntimeEnvironment.getApplication())
 
     @Test
+    fun speechQuoteDistinguishesTrialUnknownAndSmallPaidAmounts() {
+        val quote = SpeechEstimate(1, 0, 0, 1, 0.0, false, false, false)
+        val mimo = Options(provider = MiMoSpeech)
+        assertEquals("约 ¥0 · 限时免费估算", quote.cost(mimo))
+        assertEquals("冰糖", mimo.narratorLabel("custom-opaque", emptyList()))
+        val custom = Options(provider = CustomSpeech)
+        assertEquals("未设单价", quote.copy(unpriced = true).cost(custom))
+        assertEquals("约 ¥0.00000015", quote.copy(price = 0.00000015).cost(custom))
+        assertEquals("约 <¥0.00000001", quote.copy(price = 1e-10).cost(Options()))
+        val fish = Options(provider = FishSpeech, fish = FishSettings(model = FishModel.S3))
+        assertEquals("约 0.000015 美元", quote.copy(unpriced = true).cost(fish))
+        assertTrue(quote.copy(fishDesigns = 1).fishNotice(fish).contains("另计 0.01 美元"))
+    }
+
+    @Test
+    fun listeningQuoteUsesUncachedCountAndDisclosesCloneDestinations() {
+        val chapter = Chapter(10, 1, 1, "渡口", 80, 3, 3, 1, 1200, 0, "")
+        val plan = PageListenPlan(chapter, 2, 3, 2, 8, false)
+        val quote = SpeechEstimate(1, 1, 0, 4, 0.0, false, false, false)
+        assertEquals("第 2 句至章末 · 补配 1 句", plan.rangeLabel(quote))
+        assertEquals("仅试配第 2 句 · 补配 1 句", plan.copy(sampleEnd = 2).rangeLabel(quote))
+        val cfg = Options(
+            provider = MiMoSpeech,
+            mimo = MiMoSettings(mode = MiMoMode.CLONE),
+            samples = SampleSettings(primary = SampleSource.FISH, fallback = SampleSource.CUSTOM),
+        )
+        assertTrue(cfg.speechDestination().contains("参考音 → 小米 MiMo"))
+        assertTrue(cfg.sampleNotice().contains("Fish · S3 Pro 免费 → 自定义"))
+        assertTrue(cfg.sampleNotice().contains("固定样句和音色参数"))
+        assertFalse(Options(provider = MiMoSpeech).speechDestination().contains("参考音"))
+        assertEquals("", Options(provider = MiMoSpeech).sampleNotice())
+    }
+
+    @Test
     fun explicitWorkshopRangeDoesNotPullInOtherChaptersOrRecordings() {
         val first = Chapter(10, 1, 1, "", 80, 2, 2, 1, 1200, 0, "")
         val complete = first.copy(id = 11, no = 2, ready = 2)

@@ -28,6 +28,8 @@ private data class Records(
     val time: List<JournalDay>,
     val cost: List<DailyCharge>,
     val bytes: Long,
+    val allAudio: Long,
+    val free: Long,
 )
 
 private data class ScopeOption(val key: String, val title: String, val matches: (Meter) -> Boolean)
@@ -76,7 +78,7 @@ private fun ServicePicker(
                 option.title,
                 Modifier.weight(1f, false),
                 maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+                overflow = TextOverflow.MiddleEllipsis,
             )
             Icon(Icons.Rounded.ArrowDropDown, "筛选服务", Modifier.size(20.dp))
         }
@@ -222,8 +224,8 @@ private fun CostPanel(
     val model = if (night) Color(0xFFFFBE7E) else Color(0xFFC76F29)
     val charges = summary.buckets.getOrNull(index)?.charges ?: summary.charges
     Panel {
-        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-            Heading("费用估算", Modifier.weight(1f), 17)
+        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Heading("费用估算", Modifier.align(Alignment.CenterVertically), 17)
             ServicePicker(choices, option, filter)
         }
         val partial = charges.any { it.incomplete }
@@ -287,7 +289,15 @@ private fun ChargeRow(row: Charge) {
                     maxLines = if (expanded) Int.MAX_VALUE else 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Hint(m.model, limit = if (expanded) Int.MAX_VALUE else 1)
+                Text(
+                    m.model,
+                    color = colors.onSurfaceVariant,
+                    fontSize = 13.sp,
+                    lineHeight = 19.sp,
+                    letterSpacing = 0.sp,
+                    maxLines = if (expanded) Int.MAX_VALUE else 1,
+                    overflow = if (expanded) TextOverflow.Clip else TextOverflow.MiddleEllipsis,
+                )
             }
             Column(Modifier.weight(.8f), horizontalAlignment = Alignment.End) {
                 Text(
@@ -325,11 +335,8 @@ private fun ChargeRow(row: Charge) {
                         else if (part.origin == UsageOrigin.UNPRICED)
                             "${number(part.quantity)} $unit"
                         else "${number(part.quantity)} $unit · ${priceRange(part.low,part.high)}"
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Hint(part.origin.title + band, Modifier.weight(1f), colors.onSurface)
+                    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Hint(part.origin.title + band, Modifier.padding(end = 6.dp), colors.onSurface)
                         Hint(info, tint = colors.onSurface)
                     }
                 }
@@ -373,7 +380,11 @@ fun Stats(vm: Reader) {
     val records by
         produceState<Records?>(null, book, version, update) {
             val id = book
-            value = vm.io { Records(id, vm.db.days(id), vm.db.charges(id), vm.db.audioBytes(id)) }
+            value = vm.io {
+                val all = vm.db.audioBytes()
+                Records(id, vm.db.days(id), vm.db.charges(id),
+                    if (id == 0L) all else vm.db.audioBytes(id), all, vm.app.filesDir.usableSpace)
+            }
         }
     Bar("阅读与用量") {
         ThemeButton(vm)
@@ -399,7 +410,31 @@ fun Stats(vm: Reader) {
     var index by rememberSaveable(summary.period, book, mode) { mutableIntStateOf(-1) }
     val focus = summary.buckets.getOrNull(index)
     val rows = focus?.charges ?: summary.charges
+    var compress by rememberSaveable { mutableStateOf(false) }
+    if (compress) StorageDialog(vm, book) { compress = false }
     LazyColumn(contentPadding = pagePadding, verticalArrangement = gap) {
+        item {
+            Surface(shape = regular, color = colors.surface) {
+                FlowRow(
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Column(Modifier.align(Alignment.CenterVertically).padding(end = 6.dp)) {
+                        val label = if (book == 0L) "音频占用" else "本书音频"
+                        Heading("$label ${data.bytes.storageLabel()}", size = 16)
+                        if (book != 0L) Hint("全部音频 ${data.allAudio.storageLabel()}")
+                        Hint("手机可用 " + data.free.storageLabel())
+                    }
+                    FilledTonalButton(
+                        onClick = { compress = true },
+                        modifier = Modifier.align(Alignment.CenterVertically),
+                        enabled = data.allAudio > 0,
+                        contentPadding = PaddingValues(horizontal = 12.dp),
+                    ) { Text("选书转 MP3") }
+                }
+            }
+        }
         stickyHeader {
             Column(Modifier.background(colors.background)) {
                 PeriodBar(mode, delta, summary, focus) { m, d ->
@@ -412,14 +447,5 @@ fun Stats(vm: Reader) {
         item { TimePanel(summary, index) { index = it } }
         item { CostPanel(summary, index, choices, option, { service = it }) { index = it } }
         if (rows.isNotEmpty()) item { Details(rows) }
-        item {
-            Row(
-                Modifier.fillMaxWidth().padding(vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Hint("离线存储", Modifier.weight(1f))
-                SizeLabel(Bill(bytes = data.bytes))
-            }
-        }
     }
 }

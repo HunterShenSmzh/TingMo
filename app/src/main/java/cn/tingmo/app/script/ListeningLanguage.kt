@@ -44,11 +44,33 @@ val Cue.transcript
 internal val Chapter.languageConflict
     get() = ready > 0 && recordedLanguage != listeningLanguage
 
+internal fun Cue.spokenLanguage(mode: ListeningLanguage): String =
+    if (speech.isNotBlank()) lang else mode.target(role).ifBlank { lang }
+
+// Plain solo scripts bypass the director. For those new rows only, use script
+// clues instead of labelling Japanese, Korean and Latin text as Chinese.
+internal fun Segment.soloCue(): Cue {
+    val language = when {
+        text.any { it in '\u3041'..'\u309f' || it in '\u30a1'..'\u30fa' } -> "Japanese"
+        text.any { it in '\uac00'..'\ud7a3' } -> "Korean"
+        text.any { it in '\u3400'..'\u9fff' } -> "Chinese"
+        text.any { it in '\u0400'..'\u04ff' } -> "Russian"
+        text.any { it in 'A'..'Z' || it in 'a'..'z' } -> "English"
+        else -> "Chinese"
+    }
+    return Cue(id, text, start = start, lang = language)
+}
+
 internal fun ListeningLanguage.notice(cfg: Options) =
     "$title · 手工稿优先\n待译句与相邻原文发给 ${cfg.llmTarget}，翻译另计。"
 
 internal fun Options.checkLanguage(mode: ListeningLanguage) {
-    if (!mode.enabled || !usesHub) return
+    if (mode.enabled) checkSpokenLanguages(listOf(mode.dialogue, mode.narrator), explicit = true)
+}
+
+/** Check the language actually read, including untranslated roles and manual overrides. */
+internal fun Options.checkSpokenLanguages(spoken: Collection<String>, explicit: Boolean = false) {
+    if (!usesHub) return
     val model = hub.model
     val choices =
         if (model.id == "index_tts2_5") listOf("auto", "zh", "en", "ja", "es", "ar")
@@ -56,9 +78,10 @@ internal fun Options.checkLanguage(mode: ListeningLanguage) {
     if (choices.isEmpty()) return
     val extra = model.options(hub.extra)
     val override = extra.optString(if (model.id == "index_tts2_5") "lang" else "language")
-    for (lang in listOf(mode.dialogue, mode.narrator).filter { it.isNotEmpty() }.distinct()) {
-        val code = HubRequests.languageCode(lang, choices, "")
-        check(code.isNotBlank()) { "${model.label} 的语言选项不含${lang.zh()}，请切换模型" }
+    val fallback = if (!explicit && choices.any { it.equals("auto", true) }) "auto" else ""
+    for (lang in spoken.filter { it.isNotEmpty() }.distinct()) {
+        val code = HubRequests.languageCode(lang, choices, fallback)
+        check(code.isNotBlank()) { "${model.label} 的语言选项不含${lang.zh()}，请设置翻译语种或切换模型" }
         check(override.isBlank() || override.equals("auto", true) || code.equals(override, true)) {
             "请先移除 ${model.label} 合成参数中固定的语言"
         }

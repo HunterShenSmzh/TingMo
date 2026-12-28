@@ -46,7 +46,8 @@ internal fun PlayerRepair(vm: Reader, point: RepairPoint, dismiss: () -> Unit) {
         panel == 2 && actor != null -> {
             when {
                 vm.options.usesHub -> HubActorDialog(vm, actor, data = page) { panel = 0 }
-                vm.options.usesCustom -> CustomActorDialog(vm, actor, data = page) { panel = 0 }
+                vm.options.usesCustom || vm.options.usesFish ->
+                    CustomActorDialog(vm, actor, data = page) { panel = 0 }
                 else -> ActorDialog(vm, actor, page) { panel = 0 }
             }
         }

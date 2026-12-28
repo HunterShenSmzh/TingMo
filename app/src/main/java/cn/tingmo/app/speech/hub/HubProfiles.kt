@@ -86,7 +86,8 @@ internal fun Chapter.sameEngine(options: Options) =
 
 internal val Chapter.engineLabel
     get() =
-        if (hubModel.startsWith("custom:")) "自定义 TTS"
+        if (hubModel == fishScope) "Fish Audio"
+        else if (hubModel.startsWith("custom:")) mimoScopes[hubModel] ?: "自定义 TTS"
         else if (usesHub) HubModels.get(hubModel).label else "MOSS"
 
 internal fun HubVoice.validateFor(model: HubModel, role: String = "") {

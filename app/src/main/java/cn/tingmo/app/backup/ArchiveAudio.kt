@@ -227,19 +227,28 @@ internal object ArchiveAudio {
         }
     }
 
-    private fun compressed(clip: Recording, sink: Sink) {
-        val file = clip.file
+    private fun compressed(clip: Recording, sink: Sink) =
+        decodeCompressed(clip.file.extension == "clip", { source ->
+            if (clip.packed)
+                clip.file.inputStream().use { source.setDataSource(it.fd, clip.start, clip.size) }
+            else source.setDataSource(clip.file.path)
+        }, sink::accept)
+
+    // The same bounded decoder is used for in-memory MP3 reference samples.
+    internal fun decodeCompressed(
+        allowOther: Boolean,
+        open: (MediaExtractor) -> Unit,
+        consume: (ByteBuffer, Int, Int) -> Unit,
+    ) {
         val source = MediaExtractor()
         try {
-            if (clip.packed)
-                file.inputStream().use { source.setDataSource(it.fd, clip.start, clip.size) }
-            else source.setDataSource(file.path)
+            open(source)
             require(source.trackCount > 0)
             val format = source.getTrackFormat(0)
             val mime = format.getString(MediaFormat.KEY_MIME)
             require(
                 mime != null &&
-                    (mime == "audio/mpeg" || file.extension == "clip" && mime.startsWith("audio/"))
+                    (mime == "audio/mpeg" || allowOther && mime.startsWith("audio/"))
             )
             source.selectTrack(0)
             val codec = MediaCodec.createDecoderByType(mime)
@@ -286,7 +295,7 @@ internal object ArchiveAudio {
                             val data = checkNotNull(codec.getOutputBuffer(slot))
                             data.position(info.offset)
                             data.limit(info.offset + info.size)
-                            sink.accept(
+                            consume(
                                 data,
                                 raw.getInteger(MediaFormat.KEY_SAMPLE_RATE),
                                 raw.getInteger(MediaFormat.KEY_CHANNEL_COUNT),

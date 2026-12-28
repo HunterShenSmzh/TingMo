@@ -275,7 +275,11 @@ internal fun BoxScope.ShelfDragOverlay(
                 }
         ) {
             if (isFolder) FolderCover(null, held.row, books, held.width)
-            else Cover(held.book, held.width, held.image)
+            else {
+                Cover(held.book, held.width, held.image)
+                val number = remember(held.book.name) { volumeTitle(held.book.name)?.number }
+                if (number != null) VolumeBadge(number)
+            }
         }
     }
 }

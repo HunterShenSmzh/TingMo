@@ -57,12 +57,13 @@ class HubToolsUiTest {
         val reader = ViewModelProvider(ui.activity)[Reader::class.java]
         try {
             ui.runOnIdle { reader.go(Screen.Settings) }
+            ui.onNodeWithText("语音合成").performScrollTo().performClick()
             ui.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("AudioCppHub"))
             ui.onNodeWithText("AudioCppHub").performClick()
             ui.onNodeWithText("服务器地址")
                 .performScrollTo()
                 .performTextReplacement("127.0.0.1:" + server.port)
-            ui.onNodeWithText("音频工具 · 识别、对齐、分离等").performScrollTo().performClick()
+            ui.onNodeWithText("音频工具").performScrollTo().performClick()
             ui.onNodeWithText("Hub 音频工具").assertIsDisplayed()
             ui.onNodeWithText("Citrinet ASR", substring = true).performClick()
             ui.onNodeWithText("Qwen3 ASR").performClick()

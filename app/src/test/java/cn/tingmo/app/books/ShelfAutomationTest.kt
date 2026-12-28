@@ -60,6 +60,19 @@ class ShelfAutomationTest {
     }
 
     @Test
+    fun numericSeriesSurvivesOtherTitlesWithTheSameVolumeNumbers() {
+        val folder = ShelfFolder("source", "海边")
+        val files = listOf("00", "01", "02", "03", "远山 Vol. 1", "远山 Vol. 2", "2卷10卷合订", "3")
+        val ids = files.indices.map { volume("独立故事$it") }
+        val batch = FolderImport()
+        for (i in files.indices.reversed()) batch.add(folder, files[i] + ".epub", ids[i])
+        assertEquals(3, batch.apply(db))
+        assertEquals(ids.take(3), db.allSeries().single().books)
+        assertEquals(0, batch.apply(db))
+        ids.drop(3).forEach { assertNull(db.seriesId(it)) }
+    }
+
+    @Test
     fun mixedVolumeNamesSortNumericallyAndLeaveStandaloneEditionsAlone() {
         val directory = ShelfFolder("root", "正文")
         val ids = (1..5).map { volume("分卷 $it") }

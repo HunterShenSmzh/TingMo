@@ -6,6 +6,7 @@ import java.net.Proxy
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.suspendCancellableCoroutine
 import okhttp3.*
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -17,6 +18,7 @@ enum class TextApi(val label: String) {
     DEEPSEEK("DeepSeek"),
     OPENAI("OpenAI"),
     ANTHROPIC("Anthropic"),
+    MIMO("MiMo"),
 }
 
 // Private HTTP endpoints use a dedicated Android network-security exception.
@@ -169,7 +171,7 @@ data class ChatEndpoint(
     fun endpoint(type: TextApi): HttpUrl {
         require(type != TextApi.DEEPSEEK)
         val base = apiEndpoint(access.url)
-        val suffix = if (type == TextApi.OPENAI) "chat/completions" else "messages"
+        val suffix = if (type != TextApi.ANTHROPIC) "chat/completions" else "messages"
         val path = base.encodedPath.trimEnd('/')
         val target =
             when {
@@ -181,6 +183,9 @@ data class ChatEndpoint(
     }
 
     fun validate(type: TextApi) {
+        if (type == TextApi.MIMO) require(access.key.isNotBlank() && model in mimoTextModels) {
+            "请先填写小米 MiMo 密钥并选择文字模型"
+        }
         endpoint(type)
         access.fields()
         require(
@@ -240,6 +245,7 @@ data class ChatEndpoint(
 internal val Options.chat
     get() =
         when (textApi) {
+            TextApi.MIMO -> mimo.chat
             TextApi.OPENAI -> openAi
             TextApi.ANTHROPIC -> anthropic
             else -> error("DeepSeek 使用独立设置")
@@ -257,13 +263,14 @@ internal val Options.llmTarget
             "$llmName · ${chat.model} · ${runCatching { chat.endpoint(textApi).host }.getOrDefault("未配置")}"
 internal val Options.secrets
     get() =
-        listOf(llm, moss, openAi.access.key, anthropic.access.key, custom.access.key)
+        listOf(llm, moss, fish.key, mimo.key, openAi.access.key, anthropic.access.key, custom.access.key, samples.custom.access.key)
             .map { it.trim() }
             .filter { it.isNotEmpty() }
 internal val Reader.apiSecrets
     get() = (options.secrets + draft.secrets).distinct()
 
 internal fun Options.validateApiSecrets() {
+    validateSampleSecrets()
     val fields =
         listOf(
             template,
@@ -281,6 +288,11 @@ internal fun Options.validateApiSecrets() {
             custom.prompt,
             custom.response,
             custom.price,
+            fish.title,
+            fish.voice,
+            fish.exchange,
+            mimo.direction,
+            mimo.textModel,
         ) +
             listOf(openAi, anthropic).flatMap {
                 listOf(it.model, it.version, it.limit, it.input, it.output, it.cached, it.write)
@@ -377,13 +389,23 @@ internal object CompatibleHttp {
                 if (access.auth == "Bearer") "Bearer " + access.key else access.key,
             )
         if (version != null) builder.header("anthropic-version", version)
-        val call = client(url).newCall(builder.build())
+        val network = currentCoroutineContext()[ProductionNetwork]
+        val request = builder.build()
+        return retryTemporaryLimit {
+            waitingToSubmit { network?.awaitReady() }
+            if (network == null) send(request, url, label, max)
+            else network.textOrLookup(false) { send(request, url, label, max) }
+        }
+    }
+
+    private suspend fun send(request: Request, url: HttpUrl, label: String, max: Int): ApiReply {
+        val call = client(url).newCall(request)
         return suspendCancellableCoroutine { cont ->
             cont.invokeOnCancellation { call.cancel() }
             call.enqueue(
                 object : Callback {
                     override fun onFailure(call: Call, e: IOException) {
-                        cont.resumeWithException(IOException("$label 连接失败或超时，请核对地址和网络"))
+                        cont.resumeWithException(NetworkDrop(label, e))
                     }
 
                     override fun onResponse(call: Call, response: Response) {
@@ -404,6 +426,8 @@ internal object CompatibleHttp {
                                                 429 -> "已限流或额度不足"
                                                 else -> "请检查服务状态、请求字段和模型"
                                             },
+                                        retryAfterMs = r.retryAfterMs() ?: 0L,
+                                        temporaryLimit = r.retryAfterMs() != null,
                                     )
                                 val stream = checkNotNull(r.body) { "$label 没有返回数据" }
                                 require(stream.contentLength() <= max) { "$label 响应过大" }

@@ -28,7 +28,9 @@ class TingMo : Application() {
                 startup.complete(Unit)
             } catch (e: Exception) {
                 startup.completeExceptionally(e)
+                return@launch
             }
+            db.autoMp3.run()
         }
     }
 }

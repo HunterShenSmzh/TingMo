@@ -58,9 +58,10 @@ class StudioTest {
         answer(
             """{"data":[{"id":"x","name":"一","characteristics":{"gender":"female","age_range":"adult"},"voice_tags":[{"tag_key":"audiobook","label_zh":"有声书"}]}],"has_more":true,"next_cursor":"abc+/xyz"}"""
         )
-        answer("""{"data":[{"id":"y","name":"二"}],"has_more":false}""")
+        answer("""{"data":[{"id":"y","name":"二"},{"id":"z","name":"失效","status":"DISABLED"}],"has_more":false}""")
         val pool = cloud.voices("key")
         assertEquals(2, pool.size)
+        assertEquals(listOf("x", "y"), pool.map { it.id })
         assertEquals("female", pool.first().gender)
         assertTrue("有声书" in pool.first().tags)
         server.takeRequest()

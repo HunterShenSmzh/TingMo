@@ -259,7 +259,7 @@ class Reader(application: Application) : AndroidViewModel(application) {
         busy = label
         viewModelScope.launch {
             try {
-                block()
+                db.autoMp3.foreground(block)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -405,10 +405,17 @@ class Reader(application: Application) : AndroidViewModel(application) {
             ids.firstOrNull()?.let { go(Screen.Book, it) }
         }
 
-    fun paste(title: String, body: String) =
+    fun paste(title: String, body: String, textOnly: Boolean = false) =
         run("导入文本") {
             val id = io { db.add(Importer.text(title, body), body.toByteArray()) }
             go(Screen.Book, id)
+            if (textOnly) {
+                val chapters = io { db.chapters(id) }
+                if (route.page == Screen.Book && route.book == id) {
+                    busy = ""
+                    prepare(chapters, mode = DIRECT_TEXT, expand = false)
+                }
+            }
         }
 
     private fun saveLabel(test: Int) =
@@ -417,12 +424,22 @@ class Reader(application: Application) : AndroidViewModel(application) {
             2 -> "同步中文音色"
             3 -> "检查 audio.cpp Hub"
             4 -> "检查 " + draft.llmName
+            5 -> "连接 Fish Audio"
             else -> "保存配置"
         }
 
     fun save(test: Int = 0, afterSave: () -> Unit = {}) =
         run(saveLabel(test)) {
-            val config = draft.copy(moss = draft.moss.trim(), llm = draft.llm.trim())
+            val initial = draft
+            val clean = initial.copy(moss = initial.moss.trim(), llm = initial.llm.trim(),
+                fish = initial.fish.copy(key = initial.fish.key.trim()))
+            val selectNarrator = test == 0 && clean.usesFish && clean.fish.key.isNotBlank() &&
+                clean.fish.voice.isBlank()
+            val config = if (test == 5 || selectNarrator) {
+                require(clean.usesFish)
+                clean.validateApiSecrets()
+                clean.copy(fish = app.api.fish.connect(clean.fish))
+            } else clean
             val ready =
                 if (test == 3)
                     io {
@@ -431,14 +448,17 @@ class Reader(application: Application) : AndroidViewModel(application) {
                             .ready(config.hub.instance, config.hub.modelId)
                     }
                 else null
-            io { app.vault.save(config) }
+            io {
+                app.vault.save(config)
+                db.autoMp3.clearIfDisabled()
+            }
             options = config
             setupNeeds = null
             db.changed()
-            if (draft.copy(moss = draft.moss.trim(), llm = draft.llm.trim()) == config)
-                draft = config
+            if (draft == initial) draft = config
             when (test) {
                 4 -> say(io { ChatCompatibility.probe(config) })
+                5 -> say("Fish Audio 已连接 · 旁白 " + config.fish.narrator().fishLabel())
                 1 -> say(io { app.api.balance(config.llm) })
                 2 -> {
                     val count = io {
@@ -473,8 +493,14 @@ class Reader(application: Application) : AndroidViewModel(application) {
             say("已有任务运行，请先暂停或等待完成")
             return
         }
+        val textOnly = mode == DIRECT_TEXT
+        if (textOnly && (only != 0 || chapters.any { it.listeningLanguage.enabled })) {
+            say("原文直读不调用文字模型，请先把配音语言设为原文")
+            return
+        }
         planned =
             if (mode == 1) production.copy(voice = "", ahead = 0)
+            else if (textOnly) production.directText(options)
             else production.forPlayback(options)
         val selected =
             if (mode == 2 && expand && only == 0)
@@ -533,7 +559,7 @@ class Reader(application: Application) : AndroidViewModel(application) {
         }
         action = mode
         onlyCue = only
-        follow = listen && mode == 2
+        follow = listen && (mode == 2 || textOnly)
         pagePlan = page
         revision = edit
         confirm = target
@@ -550,6 +576,11 @@ class Reader(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    internal fun configureTranslation() {
+        setupNeeds = SetupNeeds(script = true, speech = true, solo = false)
+        go(Screen.Settings)
+    }
+
     fun start() {
         val tasks = confirm
         confirm = emptyList()
@@ -558,6 +589,7 @@ class Reader(application: Application) : AndroidViewModel(application) {
         val page = pagePlan
         pagePlan = null
         if (tasks.isEmpty() || working) return
+        val serviceRoute = options.productionRoute()
         run("准备队列") {
             if (onlyCue > 0 && app.listening.value?.ch?.id == tasks.first().id) app.deck?.close()
             app.active.value =
@@ -579,6 +611,7 @@ class Reader(application: Application) : AndroidViewModel(application) {
                 queued = true
                 val intent =
                     Intent(app, GenerateService::class.java)
+                        .putExtra("route", serviceRoute)
                         .putExtra("mode", action)
                         .putExtra("stream", follow)
                         .putExtra("only", onlyCue)
@@ -601,12 +634,13 @@ class Reader(application: Application) : AndroidViewModel(application) {
                     }
                 throw e
             }
-            if (page != null) playPage(page, true)
+            if (page != null) playPage(page, true, planned.textOnly)
             else if (follow) {
                 app.startService(
                     Intent(app, ListenService::class.java)
                         .setAction("follow")
                         .putExtra("ch", tasks.first().id)
+                        .putExtra("textOnly", planned.textOnly)
                 )
                 go(Screen.Play)
             }
@@ -623,6 +657,7 @@ class Reader(application: Application) : AndroidViewModel(application) {
                 app,
                 Intent(app, GenerateService::class.java)
                     .setAction("retakes")
+                    .putExtra("route", options.productionRoute())
                     .putExtra("cap", production.cap),
             )
         } catch (e: Exception) {
@@ -644,6 +679,7 @@ class Reader(application: Application) : AndroidViewModel(application) {
                 app,
                 Intent(app, GenerateService::class.java)
                     .setAction("revoice")
+                    .putExtra("route", options.productionRoute())
                     .putExtra("book", plan.book)
                     .putExtra("role", plan.role)
                     .putExtra("signature", plan.signature)

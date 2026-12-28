@@ -80,11 +80,20 @@ internal data class HubVoice(
     val pin: Boolean,
     val ref: String = "",
     val speaker: String = "",
+    // Empty for a manual binding, including those saved by earlier versions.
+    val sourceId: String = "",
+    val sampleLanguage: String = "",
 ) {
     init {
         require(prompt.isNotBlank() && prompt.length <= 1000 && seed >= 0) { "请检查 Hub 音色描述" }
         require(ref.isEmpty() || ref.matches(Regex("[a-f0-9]{64}"))) { "参考音编号无效" }
+        require(sourceId.length <= 256 && "://" !in sourceId && sourceId.none(Char::isISOControl))
+        require(sampleLanguage.isBlank() || sampleLanguage in languages)
     }
+
+    fun withSampleLanguage(model: HubModel, language: String) =
+        if (pin && ref.isEmpty() && !model.japaneseCaption && language in languages && language != "Chinese")
+            copy(sampleLanguage = language) else this
 
     fun encode(): String =
         JSONObject()
@@ -93,6 +102,8 @@ internal data class HubVoice(
             .put("pin", pin)
             .put("ref", ref)
             .apply { if (speaker.isNotEmpty()) put("speaker", speaker) }
+            .apply { if (sourceId.isNotEmpty()) put("sourceId", sourceId) }
+            .apply { if (sampleLanguage.isNotEmpty()) put("sampleLanguage", sampleLanguage) }
             .toString()
 
     companion object {
@@ -104,10 +115,14 @@ internal data class HubVoice(
                 o.getBoolean("pin"),
                 o.optString("ref"),
                 o.optString("speaker"),
+                o.optString("sourceId"),
+                o.optString("sampleLanguage"),
             )
         }
 
-        fun forActor(a: Actor, settings: HubSettings, suggestion: String? = null): HubVoice {
+        fun forActor(
+            a: Actor, settings: HubSettings, suggestion: String? = null, used: Set<String> = emptySet(),
+        ): HubVoice {
             a.hubBinding(settings.modelId)
                 .takeIf { it.isNotBlank() }
                 ?.let {
@@ -133,7 +148,9 @@ internal data class HubVoice(
                                 }
                             }
                             .ifEmpty { choices }
-                    fitting[(a.name.hashCode() and Int.MAX_VALUE) % fitting.size]
+                    val available = fitting.filterNot { it in used }
+                        .ifEmpty { choices.filterNot { it in used } }.ifEmpty { fitting }
+                    available[(a.name.hashCode() and Int.MAX_VALUE) % available.size]
                 }
             // Existing MOSS profiles often prescribe a language or a gender. Keep
             // them out of Japanese captions and preset speakers' style directions.
@@ -170,6 +187,28 @@ internal data class HubVoice(
             )
         }
     }
+}
+
+// Engines without seed support receive identical requests for roles with the same
+// profile. Keep the original direction whenever possible and vary only new collisions.
+internal fun HubModel.distinctDirection(
+    direction: String, seed: Int, used: (String) -> Boolean,
+): String {
+    if (hasSeed || !allowsPrompt || presetStyle || !used(direction)) return direction
+    val tone = if (japaneseCaption) listOf("明るい", "柔らかい", "落ち着いた", "透明感のある", "深みのある", "少しかすれた")
+        else listOf("明亮", "柔和", "沉稳", "清澈", "醇厚", "微哑")
+    val pitch = if (japaneseCaption) listOf("少し高め", "中音域", "少し低め")
+        else listOf("音调略高", "中等音调", "音调略低")
+    val count = tone.size * pitch.size
+    repeat(count) { n ->
+        val index = (seed % count + n) % count
+        val color = tone[index % tone.size]
+        val note = pitch[index / tone.size]
+        val extra = if (japaneseCaption) "${color}声で、$note。" else "音色$color，$note。"
+        val candidate = direction.take(970) + " " + extra
+        if (!used(candidate)) return candidate
+    }
+    return direction
 }
 
 internal object HubSpeech : SpeechProvider, StreamingSpeech {
@@ -330,7 +369,8 @@ internal object HubSpeech : SpeechProvider, StreamingSpeech {
         HubRequests.plainText(HubModels.get(request.hubModel), request.body)
 
     override fun streaming(base: SpeechRequest, texts: List<String>): SpeechRequest {
-        if (texts.size == 1) return base
+        // One spoken phrase can include several script rows (e.g. a quoted term).
+        if (texts.size == 1 && texts.single() == text(base)) return base
         val text = texts.joinToString(" ")
         val body = HubRequests.replaceText(HubModels.get(base.hubModel), base.body, text)
         return base.copy(

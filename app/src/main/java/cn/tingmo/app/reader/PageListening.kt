@@ -22,23 +22,9 @@ internal data class PageListenPlan(
     val sampleRange: String
         get() = if (first == sampleEnd) "第 $first 句" else "第 $first–$sampleEnd 句"
 
-    fun details(cfg: Options, production: Production, estimate: SpeechEstimate) = buildString {
-        append("${cfg.engineName} · ${estimate.detail()}")
-        if (cfg.usesHub) append("\nHub · ${cfg.hub.address}")
-        else if (cfg.usesCustom) append("\n朗读稿与模板参数将发送至 ${cfg.custom.access.url}")
-        if (production.cap > 0) append("\n本批预算 ${production.cap.yuan()}")
-        if (estimate.translating) append("\n" + chapter.listeningLanguage.notice(cfg))
-        if (cfg.usesHub) {
-            append("\n朗读稿、指令及所用参考音将发给该 Hub，服务器可能保留历史。")
-            if (!production.solo && cfg.hub.describe) append("自动拟写音色描述会使用 ${cfg.llmTarget}。")
-        } else if (cfg.usesCustom) {
-            if (!production.solo && cfg.custom.describe) append("\n自动拟写会使用 ${cfg.llmTarget}。")
-        } else if (!production.solo && cfg.casting.enabled)
-            append(cfg.casting.notice(cfg.prices, cfg.llmTarget))
-        else if (production.solo) append("\n单音色 · ${production.voice}")
-        if (!cfg.externalVoice) append("\n$MOSS_RETRY_NOTICE")
-        append("\n\n仅处理有权使用的内容。")
-    }
+    fun rangeLabel(estimate: SpeechEstimate) =
+        if (sampleEnd > 0) "仅试配$sampleRange · 补配 ${estimate.missing} 句"
+        else "第 $first 句至章末 · 补配 ${estimate.missing} 句"
 }
 
 internal fun Library.hasClip(c: Cue) =
@@ -114,7 +100,7 @@ internal fun Library.listenPlan(
     )
 }
 
-internal fun Reader.playPage(plan: PageListenPlan, wait: Boolean) {
+internal fun Reader.playPage(plan: PageListenPlan, wait: Boolean, textOnly: Boolean = false) {
     speech.pause()
     app.deck?.pause()
     if (!plan.inPlayer)
@@ -131,11 +117,12 @@ internal fun Reader.playPage(plan: PageListenPlan, wait: Boolean) {
             .putExtra("ch", plan.chapter.id)
             .putExtra("line", plan.first)
             .putExtra("sampleEnd", plan.sampleEnd)
+            .putExtra("textOnly", textOnly)
     )
     if (plan.inPlayer) go(Screen.Play)
 }
 
-internal fun Reader.listenHere(ch: Chapter, make: Boolean, fromBook: Book? = null) {
+internal fun Reader.listenHere(ch: Chapter, make: Boolean, fromBook: Book? = null, textOnly: Boolean = false) {
     val reader = session
     val anchor = fromBook?.anchor ?: reader.anchor
     val origin = route
@@ -153,22 +140,26 @@ internal fun Reader.listenHere(ch: Chapter, make: Boolean, fromBook: Book? = nul
             say("请先暂停本书的重配")
             return@run
         }
+        val cacheOnly = !make && fromBook == null
         when {
-            !plan.cachedStart && io { app.plans.read(ch.book).enabled } ->
+            cacheOnly && !plan.cachedStart -> say("本页还没有配音，请选择从本页开始听")
+            // An explicit cache-only tap also opts out of the player's automatic prefetch.
+            cacheOnly -> playPage(plan, false, textOnly = true)
+            !textOnly && !plan.cachedStart && io { app.plans.read(ch.book).enabled } ->
                 autoListen(ch, plan.first)
             !make && !plan.cachedStart && fromBook != null ->
                 go(Screen.Workshop, fromBook.id, ch.id)
-            !make && !plan.cachedStart -> say("本页还没有配音，请选择从本页边配边听")
-            !make || plan.missing == 0 || fromBook != null && plan.cachedStart ->
-                playPage(plan, false)
+            !make || plan.missing == 0 ->
+                playPage(plan, false, textOnly)
             plan.chapter.makingAudio &&
                 active != null &&
                 active.sampleEnd == 0 &&
-                (active.pageFirst == 0 || plan.first >= active.pageFirst) -> playPage(plan, true)
+                (active.pageFirst == 0 || plan.first >= active.pageFirst) -> playPage(plan, true, textOnly)
             active != null -> say("请先暂停当前制作任务")
             else -> {
                 busy = ""
-                prepare(listOf(plan.chapter), listen = true, expand = false, page = plan)
+                prepare(listOf(plan.chapter), mode = if (textOnly) DIRECT_TEXT else 2,
+                    listen = true, expand = false, page = plan)
             }
         }
     }

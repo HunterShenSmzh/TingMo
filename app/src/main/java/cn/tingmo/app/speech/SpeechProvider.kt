@@ -11,6 +11,8 @@ data class SpeechRequest(
     val pauses: List<Pair<Int, Int>> = emptyList(),
     val reference: String = "",
     val hubModel: String = "",
+    // Only materialize the large Base64 WAV while sending, never once per queued line.
+    val withSample: ((String) -> JSONObject)? = null,
 )
 
 interface SpeechProvider {
@@ -64,6 +66,9 @@ interface StreamingSpeech {
     ): Pcm = stream(api, request, options, gate) { progress("接收音频") }
 
     fun text(request: SpeechRequest): String
+
+    fun weight(request: SpeechRequest): Int =
+        text(request).replace(Regex("""\[pause [0-9.]+s\]"""), "").count { it.isLetterOrDigit() }
 
     fun streaming(base: SpeechRequest, texts: List<String>): SpeechRequest
 

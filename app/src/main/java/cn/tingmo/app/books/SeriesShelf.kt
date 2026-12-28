@@ -52,9 +52,20 @@ private val volumePattern =
         """(?i)^(.+?)[\s_·.\-\[（(【]*(?:第\s*([零〇一二两三四五六七八九十百0-9]+)\s*[卷册部集]|(?:vol(?:ume)?\.?|卷)\s*([0-9]{1,3})(?![0-9])|([0-9]{1,3})\s*[卷册]|[\s_\-]+([0-9]{1,3})(?=[\s_\-:：.\]）)]|$))"""
     )
 
-internal fun volumeTitle(name: String): VolumeTitle? {
-    val match =
-        volumePattern.find(Normalizer.normalize(name.trim(), Normalizer.Form.NFKC)) ?: return null
+internal fun volumeTitle(name: String): VolumeTitle? =
+    volumePattern.find(Normalizer.normalize(name.trim(), Normalizer.Form.NFKC))?.let(::parseVolume)
+
+internal fun shelfCaption(name: String): VolumeCaption {
+    if (name.length <= 12) return VolumeCaption(name)
+    val normalized = Normalizer.normalize(name.trim(), Normalizer.Form.NFKC)
+    val match = volumePattern.find(normalized) ?: return VolumeCaption(name)
+    val volume = parseVolume(match) ?: return VolumeCaption(name)
+    val subtitle = normalized.substring(match.range.last + 1)
+        .trimStart(' ', '_', '·', '.', '-', ':', ']', ')', '】')
+    return VolumeCaption(subtitle.ifBlank { volume.series }, volume.number)
+}
+
+private fun parseVolume(match: MatchResult): VolumeTitle? {
     val title = match.groupValues[1].trim(' ', '_', '-', '·', '.', '[', ']', '【', '】', '《', '》')
     if (title.isBlank()) return null
     val raw = match.groupValues.drop(2).first { it.isNotEmpty() }

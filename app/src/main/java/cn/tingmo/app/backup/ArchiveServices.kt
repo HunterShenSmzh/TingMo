@@ -13,15 +13,25 @@ internal class ArchiveServices(val vault: Vault, val engine: EngineStore) {
         val data = JSONObject()
         if (o.llm.isNotEmpty()) data.put("ds", o.llm)
         if (o.moss.isNotEmpty()) data.put("moss", o.moss)
+        if (o.fish.key.isNotEmpty()) data.put("fish", o.fish.encode().put("key", o.fish.key))
+        if (o.mimo.key.isNotEmpty()) data.put("mimo", o.mimo.encode().put("key", o.mimo.key))
         fun profile(name: String, config: JSONObject, access: ApiAccess) {
             if (access.key.isNotEmpty()) data.put(name, config.put("key", access.key))
         }
         profile("openAi", o.openAi.encode(), o.openAi.access)
         profile("anthropic", o.anthropic.encode(), o.anthropic.access)
         profile("custom", o.custom.encode(), o.custom.access)
+        if (o.samples != SampleSettings()) {
+            val c = o.samples.custom
+            data.put("samples", o.samples.encode().put("http", c.encode().apply {
+                if (c.access.key.isNotBlank()) put("key", c.access.key)
+            }))
+        }
         val activeKey = if (o.textApi == TextApi.DEEPSEEK) o.llm else o.chat.access.key
         if (activeKey.isNotEmpty()) data.put("text", o.textApi.name)
-        if (o.usesCustom && data.has("custom")) data.put("speech", "custom")
+        if (o.usesFish && data.has("fish")) data.put("speech", "fish")
+        else if (o.usesMimo && data.has("mimo")) data.put("speech", "mimo")
+        else if (o.usesCustom && data.has("custom")) data.put("speech", "custom")
         else if (o.provider === MossSpeech && data.has("moss")) data.put("speech", "moss")
 
         // A saved HTTP key may be dormant while the system reader is selected.
@@ -65,7 +75,7 @@ internal class ArchiveServices(val vault: Vault, val engine: EngineStore) {
     // Validate and re-encrypt before changing any preferences. A missing service never
     // receives an existing local key, even if the archive contains a different endpoint.
     fun prepare(data: JSONObject): List<SharedPreferences.Editor> {
-        val names = setOf("ds", "moss", "openAi", "anthropic", "custom", "text", "speech", "reader")
+        val names = setOf("ds", "moss", "fish", "mimo", "openAi", "anthropic", "custom", "text", "speech", "reader", "samples")
         require(data.keys().asSequence().all { it in names }) { "备份包含未知服务" }
         fun official(name: String): String {
             if (!data.has(name)) return ""
@@ -77,6 +87,8 @@ internal class ArchiveServices(val vault: Vault, val engine: EngineStore) {
             when (if (data.has("speech")) data.getString("speech") else null) {
                 null -> null
                 "moss" -> MossSpeech
+                "fish" -> FishSpeech
+                "mimo" -> MiMoSpeech
                 "custom" -> CustomSpeech
                 else -> error("备份中的语音服务无效")
             }
@@ -84,6 +96,9 @@ internal class ArchiveServices(val vault: Vault, val engine: EngineStore) {
             Options(
                 llm = official("ds"),
                 moss = official("moss"),
+                mimo = profile("mimo")?.let { MiMoSettings.decode(it, it.credential("key")) } ?: MiMoSettings(),
+                fish = profile("fish")?.let { FishSettings.decode(it, it.credential("key")) }
+                    ?: FishSettings(),
                 openAi =
                     profile("openAi")?.let { ChatEndpoint.decode(it, it.access()) }
                         ?: ChatEndpoint(),
@@ -92,18 +107,28 @@ internal class ArchiveServices(val vault: Vault, val engine: EngineStore) {
                         ?: ChatEndpoint(),
                 custom =
                     profile("custom")?.let { CustomTts.decode(it, it.access()) } ?: CustomTts(),
+                samples = profile("samples")?.let { s ->
+                    val h = s.getJSONObject("http")
+                    val access = if (h.has("key")) h.access() else ApiAccess.decode(h)
+                    SampleSettings.decode(s, CustomTts.decode(h, access))
+                } ?: SampleSettings(),
                 textApi = text ?: TextApi.DEEPSEEK,
                 provider = speech ?: MossSpeech,
             )
         options.validateApiSecrets()
+        options.samples.validate(options)
         if (text == TextApi.DEEPSEEK) require(options.llm.isNotEmpty())
         else if (text != null) options.chat.validate(text)
+        if (text == TextApi.MIMO) options.mimo.validate(true)
         if (speech === MossSpeech) require(options.moss.isNotEmpty())
+        if (speech === FishSpeech) require(options.fish.key.isNotEmpty())
+        if (speech === MiMoSpeech) options.mimo.validate(true)
         if (speech === CustomSpeech) options.custom.validate()
 
         return buildList {
-            if (options.secrets.isNotEmpty())
-                add(vault.serviceEditor(options, merge = true, text = text, speech = speech))
+            if (options.secrets.isNotEmpty() || data.has("samples"))
+                add(vault.serviceEditor(options, merge = true, text = text, speech = speech,
+                    restoreSamples = data.has("samples")))
             profile("reader")?.let { r ->
                 val cfg =
                     engine

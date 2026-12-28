@@ -2,7 +2,7 @@ package cn.tingmo.app
 
 import java.io.File
 import java.nio.file.Files
-import java.nio.file.StandardCopyOption
+import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.*
@@ -20,6 +20,41 @@ data class Take(
 object Takes {
     private const val MAX_TEXT = 170
     private const val MAX_SENTENCES = 3
+
+    private fun clipPrefix(key: String, weights: List<Int>) =
+        "wav1|" + key + "|" + weights.joinToString(",") + "|"
+
+    internal fun clipKeys(key: String, weights: List<Int>): List<String> {
+        val prefix = clipPrefix(key, weights)
+        return weights.indices.map { (prefix + it).digest() }
+    }
+
+    // A preview, pause, size limit or translation batch can split a visual phrase.
+    // Only accept a complete old recording, including every position and weight.
+    internal fun truncatedHubTakes(group: List<Cue>, voices: Map<String, String>, cfg: Options) = buildList<List<Cue>> {
+        val requests = group.map { HubSpeech.render(it, voices.getValue(it.role), cfg) }
+        val weights = requests.map { HubSpeech.weight(it).coerceAtLeast(1) }
+        val sizes = requests.map { HubSpeech.text(it).length }
+        var start = 0
+        while (start < group.lastIndex) {
+            val key = requests[start].cacheKey
+            var length = sizes[start]
+            for (end in start + 1..group.lastIndex) {
+                length += sizes[end]
+                if (length > MAX_TEXT) break
+                val prefix = clipPrefix(key, weights.subList(start, end + 1))
+                if ((prefix + 0).digest() != group[start].clip) continue
+                val part = group.subList(start, end + 1)
+                if (part.indices.any { (prefix + it).digest() != part[it].clip }) continue
+                val joined = plan(part, voices, cfg).singleOrNull() ?: continue
+                if (joined.request.cacheKey == key) continue
+                add(part)
+                start = end
+                break
+            }
+            start++
+        }
+    }
 
     fun plan(cues: List<Cue>, voices: Map<String, String>, cfg: Options): List<Take> {
         val takes = mutableListOf<Take>()
@@ -64,23 +99,17 @@ object Takes {
                 n = end
             }
             val group = cues.subList(i, n)
-            if (pcm == null || !pcm.alwaysPcm && !cfg.streaming && group.size == 1)
+            val singlePcm = pcm?.alwaysPcm == true || (cfg.streaming && !cfg.usesFish)
+            if (pcm == null || !singlePcm && group.size == 1)
                 takes += Take(group, base, false, listOf(base.cacheKey), emptyList())
             else {
                 val req = pcm.streaming(base, sentences)
                 // Keep the user's original clip IDs, including for continuous narration.
                 val weights =
                     requests.subList(i, n).map { request ->
-                        pcm.text(request)
-                            .replace(Regex("""\[pause [0-9.]+s\]"""), "")
-                            .count { it.isLetterOrDigit() }
-                            .coerceAtLeast(1)
+                        pcm.weight(request).coerceAtLeast(1)
                     }
-                val hashes =
-                    weights.indices.map {
-                        ("wav1|" + req.cacheKey + "|" + weights.joinToString(",") + "|" + it)
-                            .digest()
-                    }
+                val hashes = clipKeys(req.cacheKey, weights)
                 takes += Take(group, req, true, hashes, weights)
             }
             i = n
@@ -90,7 +119,7 @@ object Takes {
 }
 
 internal fun Library.cachedClip(id: Int, hash: String): Library.Saved? {
-    val (ms, size) = cached(hash) ?: return null
+    val (ms, size) = cached(hash) ?: return cachedPart(id, hash)
     return if (ms > 0 && size > 0 && recording(hash).size == size) Library.Saved(id, hash, ms, size)
     else null
 }
@@ -112,12 +141,9 @@ class AudioQueue(
             }
             val ms = pcm?.ms ?: metadata(tmp)
             require(ms > 0) { "第 $id 句音频无法解码，请重试" }
-            Files.move(
-                tmp.toPath(),
-                target.toPath(),
-                StandardCopyOption.REPLACE_EXISTING,
-                StandardCopyOption.ATOMIC_MOVE,
-            )
+            // Temporary and final files share a directory. Never replace a recording
+            // another writer may already have published for this key.
+            Files.move(tmp.toPath(), target.toPath())
             AudioEdges.analyze(target, pcm)
             return Library.Saved(id, hash, ms, target.length())
         } finally {
@@ -134,7 +160,12 @@ class AudioQueue(
         val hash = SILENT_CLIP
         val pcm = Pcm(24000, ByteArray(3840), 0)
         db.file(hash).parentFile!!.mkdirs()
-        val silent = db.cachedClip(0, hash) ?: write(0, hash, pcm.wav(), pcm)
+        val silent = db.cachedClip(0, hash) ?: run {
+            val file = db.file(hash)
+            if (file.isFile && file.length() == pcm.bytes.size + 44L && file.readBytes().contentEquals(pcm.wav()))
+                Library.Saved(0, hash, pcm.ms, file.length())
+            else write(0, if (file.exists()) UUID.randomUUID().toString().digest() else hash, pcm.wav(), pcm)
+        }
         db.commitClips(
             ch.id,
             cues.map { silent.copy(id = it.id, renderKey = hash) },
@@ -154,13 +185,14 @@ class AudioQueue(
     ) = coroutineScope {
         val todo = lines.filterNot(db::hasClip)
         if (todo.isEmpty()) return@coroutineScope
+        cfg.checkSpokenLanguages(todo.map { it.lang })
         val done = AtomicInteger(lines.size - todo.size)
         val folder = db.file("0".repeat(64)).parentFile!!
         folder.mkdirs()
         val takes =
             Takes.plan(todo, roles.mapValues { it.value.voice }, cfg).map { t ->
                 if (revision == null) t
-                else t.copy(hashes = t.hashes.map { (it + java.util.UUID.randomUUID()).digest() })
+                else t.copy(hashes = t.hashes.map { (it + UUID.randomUUID()).digest() })
             }
         val requests = takes.groupBy { it.hashes }.values.toList()
         val next = AtomicInteger()
@@ -177,7 +209,42 @@ class AudioQueue(
             )
         suspend fun render(batch: List<Take>) {
             val t = batch.first()
-            val old = t.cues.mapIndexedNotNull { idx, c -> db.cachedClip(c.id, t.hashes[idx]) }
+            val job = currentCoroutineContext()
+            fun commit(files: List<Library.Saved>, receipt: Charge?) {
+                val items = batch.flatMap { group ->
+                    files.mapIndexed { index, file ->
+                        val cue = group.cues[index]
+                        file.copy(
+                            id = cue.id,
+                            renderKey =
+                                cfg.provider
+                                    .render(cue, roles.getValue(cue.role).voice, cfg)
+                                    .cacheKey
+                                    .digest(),
+                        )
+                    }
+                }
+                if (revision != null || replacing.isNotEmpty()) job.ensureActive()
+                db.commitClips(ch.id, items, receipt, revision, replacing)
+                done.addAndGet(items.size)
+            }
+            // A shared WAV must not be unlinked between a cache hit and the new reference.
+            val old = synchronized(db.recordingLock) {
+                val hits = t.cues.mapIndexedNotNull { idx, c -> db.cachedClip(c.id, t.hashes[idx]) }
+                if (hits.size == t.cues.size) commit(hits, null)
+                hits
+            }
+            if (old.size == t.cues.size) {
+                progress("已保存音频")
+                return
+            }
+            // A regenerated take may split at different positions even when the
+            // request and weights match. Use a new set of keys for the entire take
+            // if any part would collide, including a clip held only by undo.
+            val output = if (old.isNotEmpty() || t.hashes.any { db.file(it).exists() || db.cached(it) != null }) {
+                val version = UUID.randomUUID().toString()
+                t.hashes.map { (it + version).digest() }
+            } else t.hashes
             var receipt: Charge? = null
             suspend fun send(): List<Library.Saved> {
                 check(folder.usableSpace > 48L * 1024 * 1024) { "存储空间不足，请清理缓存" }
@@ -211,7 +278,7 @@ class AudioQueue(
                                     Pacing.continues(t.cues[i], t.cues[i + 1])
                                 }
                                 .mapIndexed { i, part ->
-                                    write(t.cues[i].id, t.hashes[i], part.wav(), part)
+                                    write(t.cues[i].id, output[i], part.wav(), part)
                                 }
                         } else {
                             val data = cfg.provider.synthesize(api, t.request, cfg, gate)
@@ -220,16 +287,11 @@ class AudioQueue(
                                     hubPcm(data)
                                 else null
                             listOf(
-                                write(t.cues.first().id, t.hashes.first(), pcm?.wav() ?: data, pcm)
+                                write(t.cues.first().id, output.first(), pcm?.wav() ?: data, pcm)
                             )
                         }
-                    } catch (e: NetworkDrop) {
-                        if (!e.uncertain && hold != null) cfg.allowance?.settle(hold, 0.0)
-                        throw e
-                    } catch (e: ServiceError) {
-                        // A gateway error does not establish whether MOSS charged the call.
-                        // Keep the reservation, but only successful audio enters the ledger.
-                        if (hold != null && e.code == 429) cfg.allowance?.settle(hold, 0.0)
+                    } catch (e: Exception) {
+                        if (hold != null && e.notSubmitted()) cfg.allowance?.settle(hold, 0.0)
                         throw e
                     }
                 if (hold != null) cfg.allowance?.settle(hold, checkNotNull(receipt).high)
@@ -237,7 +299,6 @@ class AudioQueue(
             }
             val files =
                 when {
-                    old.size == t.cues.size -> old
                     cfg.provider === MossSpeech ->
                         gate.speech(t.location(ch), cfg.parallelism, failure, ::progress, ::send)
                             ?: return
@@ -248,22 +309,7 @@ class AudioQueue(
                         send()
                     }
                 }
-            val items = batch.flatMap { group ->
-                files.mapIndexed { index, file ->
-                    val cue = group.cues[index]
-                    file.copy(
-                        id = cue.id,
-                        renderKey =
-                            cfg.provider
-                                .render(cue, roles.getValue(cue.role).voice, cfg)
-                                .cacheKey
-                                .digest(),
-                    )
-                }
-            }
-            if (revision != null || replacing.isNotEmpty()) currentCoroutineContext().ensureActive()
-            db.commitClips(ch.id, items, receipt, revision, replacing)
-            done.addAndGet(items.size)
+            commit(files, receipt)
             progress("已保存音频")
         }
         List(workers) {

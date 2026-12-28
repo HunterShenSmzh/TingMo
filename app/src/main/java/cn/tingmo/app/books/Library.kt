@@ -18,12 +18,18 @@ class Library(private val context: Context) :
     }
 
     internal fun hubSession(settings: HubSettings) = HubSession(context, settings)
+    internal val sampleContext: Context get() = context.applicationContext
+    internal val fishDrafts get() = File(context.noBackupFilesDir, "fish-design")
 
     val changes = MutableStateFlow(0)
 
     fun changed() = changes.update { it + 1 }
 
     private val directory = File(context.filesDir, "audio")
+
+    // Protect a recording from the cache lookup through publication or removal.
+    // Never lock SQLiteOpenHelper itself here. A writer can re-enter it during a transaction.
+    internal val recordingLock = Any()
 
     fun file(hash: String): File {
         require(hash.matches(Regex("[0-9a-f]{64}")))
@@ -38,6 +44,20 @@ class Library(private val context: Context) :
     override fun onConfigure(db: SQLiteDatabase) {
         db.setForeignKeyConstraintsEnabled(true)
     }
+
+    override fun onOpen(db: SQLiteDatabase) {
+        super.onOpen(db)
+        if (db.isReadOnly) return
+        db.execSQL("CREATE INDEX IF NOT EXISTS history_files ON cue_history(clip)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS mp3_sources ON mp3_parts(original)")
+        db.execSQL(
+            """CREATE TABLE IF NOT EXISTS auto_mp3(
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                ch INTEGER NOT NULL UNIQUE REFERENCES chapters(id) ON DELETE CASCADE)"""
+        )
+    }
+
+    internal val autoMp3 by lazy { AutoMp3(this) }
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
@@ -396,6 +416,9 @@ class Library(private val context: Context) :
 
     fun chapters(book: Long) = query(chapterSql + "WHERE book=? ORDER BY num", book) { toChapter() }
 
+    internal fun completedChapters() =
+        query(chapterSql + "WHERE total>0 AND ready=total AND queue=0 ORDER BY book,num") { toChapter() }
+
     fun chapter(id: Long) = query(chapterSql + "WHERE id=?", id) { toChapter() }.firstOrNull()
 
     fun pending() =
@@ -462,6 +485,7 @@ class Library(private val context: Context) :
 
     internal fun restoreRecording(ch: Long, old: Cue) = write {
         check(previousRecording(ch, old.id) == old) { "旧录音已变化，请重新打开" }
+        delete("auto_mp3", "ch=?", arrayOf(ch.toString()))
         restoreRecordingMode(ch, old.id)
         replaceScript(ch, old)
         execSQL(
@@ -783,13 +807,13 @@ class Library(private val context: Context) :
 
     internal fun endPage(ch: Long, error: String = "") = write {
         execSQL("UPDATE chapters SET queue=0,error=? WHERE id=?", arrayOf<Any>(error, ch))
-    }
+    }.also { autoMp3.wake() }
 
     fun enqueue(ids: List<Long>, mode: Int, only: Int = 0, start: Boolean = true) = write {
         check(pending() == null) { "请先暂停当前制作任务" }
         require(
             ids.isNotEmpty() &&
-                mode in 1..REVIEWED_AUDIO &&
+                mode in 1..DIRECT_TEXT &&
                 (only == 0 || only > 0 && ids.size == 1 && mode == 2 && start)
         )
         val first =
@@ -849,14 +873,14 @@ class Library(private val context: Context) :
     fun pauseAll(reason: String = "用户暂停") = write {
         execSQL("UPDATE production_jobs SET run_order=-1 WHERE run_order>=0")
         execSQL("UPDATE chapters SET queue=0,error=? WHERE queue>0", arrayOf<Any>(reason))
-    }
+    }.also { autoMp3.wake() }
 
     fun finish(id: Long, error: String = "") = write {
         if (error.isBlank())
             delete("production_jobs", "ch=? AND run_order>=0", arrayOf(id.toString()))
         else execSQL("UPDATE production_jobs SET run_order=-1 WHERE ch=?", arrayOf<Any>(id))
         execSQL("UPDATE chapters SET queue=0,error=? WHERE id=?", arrayOf<Any>(error, id))
-    }
+    }.also { autoMp3.wake() }
 
     private fun SQLiteDatabase.metadata(ch: Long, c: Cue) {
         execSQL(
@@ -909,15 +933,17 @@ class Library(private val context: Context) :
         val ms: Long,
         val bytes: Long,
         val renderKey: String = "",
+        val packed: Boolean = false,
     )
 
     fun commitClips(
         ch: Long,
-        clips: List<Saved>,
+        takes: List<Saved>,
         charge: Charge? = null,
         revision: CueRevision? = null,
         replacing: Map<Int, String> = emptyMap(),
     ) = write {
+        val clips = if (takes.any { it.packed }) takes.map { attachPackedClip(ch, it) } else takes
         if (replacing.isNotEmpty()) {
             for (c in clips) {
                 val old =
@@ -952,13 +978,54 @@ class Library(private val context: Context) :
             )
         if (charge != null) spend(chapter(ch)!!.book, charge)
         recount(ch)
+        // Record the intent in the same transaction as the last successful take.
+        if (clips.isNotEmpty() && autoMp3.enabled) execSQL(
+            """INSERT OR REPLACE INTO auto_mp3(ch)
+                SELECT id FROM chapters WHERE id=? AND total>0 AND ready=total""", arrayOf(ch)
+        )
+        // The queue/page completion or the end of a retake wakes the worker once per chapter.
     }
 
     fun cached(hash: String) =
-        query("SELECT duration,size FROM lines WHERE clip=? LIMIT 1", hash) {
+        query(
+            """SELECT duration,size FROM lines WHERE clip=?
+               UNION ALL SELECT duration,size FROM cue_history WHERE clip=? LIMIT 1""",
+            hash, hash,
+        ) {
                 getLong(0) to getLong(1)
             }
             .firstOrNull()
+
+    private fun sameRendering(ch: Long, old: Cue, edited: Cue, options: Options): Boolean {
+        val chapter = chapter(ch) ?: return false
+        if (!chapter.sameEngine(options)) return false
+        val rules = filters(chapter.book)
+        val settings = forVolume(chapter.book, options)
+        // An automatic solo reference can live outside the role table. Comparing
+        // two requests never requires an upload or a replacement sample.
+        return try {
+            val solo = soloInfo(ch)?.first
+            val binding = if (solo != null) {
+                val language = rules.forSpeech(old).lang
+                if (settings.usesCustom && settings.tts.requiresAudio)
+                    savedCustomSolo(chapter.book, settings.copy(singleVoice = solo))?.encode() ?: return false
+                else settings.savedHubSolo(sampleContext, language)?.encode()
+                    ?: settings.copy(singleVoice = solo).soloBinding(language)
+            } else cast(chapter.book).firstOrNull { it.name == old.role }
+                ?.binding(settings.externalVoice, settings.voiceScope).orEmpty()
+            if (settings.usesHub && settings.hub.model.needsRef && binding.isBlank()) return false
+            val voice = binding.ifBlank { "compare" }
+            settings.provider.render(rules.forSpeech(old), voice, settings).cacheKey ==
+                settings.provider.render(rules.forSpeech(edited), voice, settings).cacheKey
+        } catch (_: IllegalArgumentException) {
+            // Even if a binding is no longer valid, allow the script edit and keep the undo slot.
+            false
+        } catch (_: IllegalStateException) {
+            false
+        } catch (_: org.json.JSONException) {
+            false
+        }
+    }
 
     fun edit(ch: Long, c: Cue, force: Boolean = false, options: Options = Options()) = write {
         val old = lines(ch).first { it.id == c.id }
@@ -968,8 +1035,7 @@ class Library(private val context: Context) :
                 old.speech == c.speech &&
                 old.role == c.role &&
                 old.clip.isNotEmpty() &&
-                options.provider.render(old, "compare", options).cacheKey ==
-                    options.provider.render(c, "compare", options).cacheKey
+                sameRendering(ch, old, c, options)
         val invalidate = if (keep) "" else ",clip='',size=0,duration=0,prior_voice=''"
         if (force) delete("cue_history", "ch=? AND num=?", arrayOf(ch.toString(), c.id.toString()))
         else if (!keep && hasClip(old)) rememberRecording(ch, c.id)
@@ -1142,6 +1208,7 @@ class Library(private val context: Context) :
     fun clearChapterAudio(ch: Long) = write { clearRecordings(ch) }
 
     private fun SQLiteDatabase.clearRecordings(ch: Long) {
+        delete("auto_mp3", "ch=?", arrayOf(ch.toString()))
         clearHistory(ch)
         execSQL(
             "UPDATE lines SET clip='',size=0,duration=0,prior_voice='' WHERE ch=?",
@@ -1152,6 +1219,7 @@ class Library(private val context: Context) :
     }
 
     fun reset(ch: Long) = write {
+        delete("auto_mp3", "ch=?", arrayOf(ch.toString()))
         delete("production_solo", "ch=?", arrayOf(ch.toString()))
         delete("production_jobs", "ch=?", arrayOf(ch.toString()))
         execSQL("DELETE FROM chapter_notes WHERE ch=?", arrayOf<Any>(ch))
@@ -1175,13 +1243,17 @@ class Library(private val context: Context) :
         if (bad.isNotEmpty())
             write {
                 val affected = mutableSetOf<Long>()
-                bad.forEach { (hash, _) ->
-                    delete("cue_history", "clip=?", arrayOf(hash))
+                bad.forEach { (hash, size) ->
+                    // An older release could overwrite one part of a shared take.
+                    // A stale size on that row must not invalidate healthy users of the file.
+                    delete("cue_history", "clip=? AND size=?", arrayOf(hash, size.toString()))
                     affected +=
-                        query("SELECT DISTINCT ch FROM lines WHERE clip=?", hash) { getLong(0) }
+                        query("SELECT DISTINCT ch FROM lines WHERE clip=? AND size=?", hash, size) {
+                            getLong(0)
+                        }
                     execSQL(
-                        "UPDATE lines SET clip='',size=0,duration=0,prior_voice='' WHERE clip=?",
-                        arrayOf<Any>(hash),
+                        "UPDATE lines SET clip='',size=0,duration=0,prior_voice='' WHERE clip=? AND size=?",
+                        arrayOf<Any>(hash, size),
                     )
                 }
                 affected.forEach {
@@ -1195,8 +1267,7 @@ class Library(private val context: Context) :
         prune()
     }
 
-    @Synchronized
-    fun prune() {
+    fun prune() = synchronized(recordingLock) {
         val packs = livePacks()
         val valid =
             query("SELECT clip FROM lines WHERE clip!='' UNION SELECT clip FROM cue_history") {

@@ -55,7 +55,7 @@ internal fun ProductionGuide(vm: Reader) {
         }.isFailure
     }
     Modal("息屏制作与诊断", { open = false }) {
-        Hint("断网时最多等待 30 分钟，联网后自动继续。提交结果不明的配音最多自动补发 1 次，可能重复计费。")
+        Hint("制作队列断网时最多等待 30 分钟，联网后继续。配音提交结果不明时保留进度并暂停，请先核对服务端记录，避免重复计费。")
         Heading("后台运行", size = 16)
         Hint(if (state.optimized) "系统电池优化已开启，长时间息屏可能中断制作。"
             else "听墨已豁免系统电池优化。")
