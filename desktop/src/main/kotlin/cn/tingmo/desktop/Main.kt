@@ -120,8 +120,7 @@ internal fun Workbench(
         if (current.passage.chapter.number == number) return
         run("正在打开章节…") {
             val result = withContext(Dispatchers.IO) {
-                library.saveReading(current.book.id, number, 0)
-                current.copy(passage = library.passage(current.book.id, number))
+                current.copy(passage = library.openPassage(current.book.id, number))
             }
             applyBook(result); status = "已记录章节位置"
         }

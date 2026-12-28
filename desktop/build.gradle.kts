@@ -17,6 +17,7 @@ dependencies {
     implementation("org.jetbrains.compose.material:material:1.10.3")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.10.2")
     implementation("org.xerial:sqlite-jdbc:3.50.3.0")
+    implementation("org.json:json:20250107")
     testImplementation("junit:junit:4.13.2")
 }
 compose.desktop {
@@ -37,4 +38,15 @@ tasks.withType<Test>().configureEach {
     systemProperty("user.home", home.absolutePath)
     environment("XDG_CACHE_HOME", home.resolve("cache").absolutePath)
     providers.gradleProperty("tingmoPreview").orNull?.let { systemProperty("tingmo.preview", it) }
+}
+
+// The studio talks to a private JVM over stdio. It needs neither Compose nor the Android SDK.
+tasks.register<Sync>("studioRuntime") {
+    dependsOn(tasks.jar)
+    from(tasks.jar)
+    from(configurations.runtimeClasspath.get().filter {
+        it.name.startsWith("kotlin-stdlib-") || it.name.startsWith("json-") ||
+            it.name.startsWith("sqlite-jdbc-") || it.name.startsWith("slf4j-api-")
+    })
+    into(layout.buildDirectory.dir("studio/lib"))
 }
