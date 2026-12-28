@@ -298,6 +298,43 @@ class DesignReviewTest {
     }
 
     @Test
+    fun independentReaderAndBindingStates() {
+        waitFor("导入第一本书")
+        val reader = vm
+        val db = reader.db
+        val id = db.add(Importer.text("雨后", "小云推开房门。"))
+        db.changeActor(id, Actor(NARRATOR, voice = "v1", locked = true))
+        db.actors(id, listOf(Actor("小云", voice = "v2"), Actor("店主")))
+        db.saveVoices(listOf(Voice("v1", "暮色"), Voice("v2", "春雨")))
+        ui.runOnIdle {
+            reader.options = Options(moss = "test", hub = HubSettings(address = "127.0.0.1:9001"))
+            reader.go(Screen.Cast, id)
+        }
+        waitFor("手动")
+        ui.onNodeWithText("自动").assertExists()
+        ui.onNodeWithText("未绑定").performScrollTo().assertExists()
+        val button = ui.onNodeWithContentDescription("朗读模型 · " + NARRATOR)
+        button.performScrollTo()
+        capture("role-colors")
+        ui.onNodeWithContentDescription("切换到夜间模式").performClick()
+        capture("role-colors-dark")
+        ui.onNodeWithContentDescription("切换到日间模式").performClick()
+        button.performClick()
+        ui.onNodeWithText("独立朗读模型").performClick()
+        ui.onNodeWithText("AudioCppHub").performClick()
+        capture("role-model")
+        ui.onNodeWithText("保存").performScrollTo().performClick()
+        waitFor("BreezeTTS 2")
+        Assert.assertEquals(MossSpeech, reader.options.provider)
+        Assert.assertEquals("hub:$BREEZE_MODEL", db.roleReaders(id)[NARRATOR]?.model)
+        capture("role-locked")
+        button.performScrollTo().performClick()
+        ui.onNodeWithText("独立朗读模型").performClick()
+        ui.onNodeWithText("保存").performClick()
+        ui.waitUntil(5000) { db.roleReaders(id).isEmpty() }
+    }
+
+    @Test
     fun replacingVoiceOffersOnlyTheOldAudioAndCancelPreservesIt() {
         waitFor("导入第一本书")
         val reader = vm
@@ -333,6 +370,33 @@ class DesignReviewTest {
         Assert.assertEquals(hash, db.lines(ch.id).single().clip)
         Assert.assertEquals(128L, db.file(hash).length())
         Assert.assertNull(reader.app.active.value)
+    }
+
+    @Test
+    fun playbackGapSliderStartsAtLegacyValueAndCanReturnToOriginal() {
+        waitFor("导入第一本书")
+        val reader = vm
+        val db = reader.db
+        val id = db.add(Manuscript("试读", "", "TXT", listOf(Part("第一章", "风停了。雨也停了。"))))
+        val cues = listOf(Cue(1, "风停了。", duration = 2600), Cue(2, "雨也停了。", duration = 2800))
+        val item = Listening(db.books().single(), db.chapters(id).first(), cues, starts(cues),
+            index = 0, time = 0, playing = false, speed = 2f, pacing = 3)
+        ui.runOnIdle {
+            reader.app.listening.value = item
+            reader.go(Screen.Play)
+        }
+        ui.onNodeWithContentDescription("播放设置").performClick()
+        waitFor("句间停顿")
+        ui.onNodeWithText("按实际时间补足停顿，倍速播放也有效。").assertDoesNotExist()
+        val control = ui.onNodeWithContentDescription("句间停顿").performScrollTo()
+        ui.onNodeWithText("475 毫秒").assertIsDisplayed()
+        ui.onNodeWithText("舒缓").assertDoesNotExist()
+        control.performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.SetProgress) { it(400f) }
+        ui.onNodeWithText("400 毫秒").assertIsDisplayed()
+        ui.onNodeWithText("缩短长静音").performScrollTo()
+        capture("playback-gap")
+        control.performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.SetProgress) { it(0f) }
+        ui.onNodeWithText("原音").assertIsDisplayed()
     }
 
     @Test
@@ -1018,7 +1082,7 @@ class DesignReviewTest {
         waitFor("导入第一本书")
         val reader = vm
         ui.runOnIdle { reader.go(Screen.Settings) }
-        waitFor("本地费率")
+        waitFor("语言模型")
         ui.onNodeWithText("语音合成").performScrollTo().performClick()
         ui.onNodeWithText("Fish Audio").performScrollTo().performClick()
         waitFor("填入密钥后可连接和选声")
@@ -1067,15 +1131,45 @@ class DesignReviewTest {
 
     @Test
     @Config(qualifiers = "zh-rCN-w360dp-h760dp-normal-long-port-240dpi")
+    fun mossCanUseHubMatchingWithoutChangingTheReader() {
+        waitFor("导入第一本书")
+        val reader = vm
+        ui.runOnIdle { reader.go(Screen.Settings) }
+        waitFor("语言模型")
+        Assert.assertEquals(SampleSource.MOSS, reader.draft.samples.primary)
+        ui.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("角色样音来源"))
+        ui.onNodeWithText("角色样音来源").performScrollTo().performClick()
+        Assert.assertEquals("AudiocppHub自动匹配", SampleSource.HUB.label)
+        val sources = SampleSource.entries.filter { it != SampleSource.HUB } + SampleSource.HUB
+        for (source in sources) {
+            ui.onNodeWithText("首选来源").performScrollTo().performClick()
+            ui.onNode(hasText(source.label) and hasAnyAncestor(isDialog())).performScrollTo().performClick()
+            ui.onNode(isDialog()).assertDoesNotExist()
+            Assert.assertEquals(source, reader.draft.samples.primary)
+            Assert.assertEquals(MossSpeech, reader.draft.provider)
+            Assert.assertEquals(SampleSource.MOSS, reader.options.samples.primary)
+        }
+        ui.onNodeWithText("制样 Hub 地址").performScrollTo().performTextReplacement("127.0.0.1:9001")
+        ui.onNodeWithText("首选来源").performScrollTo()
+        capture("sample-hub-auto")
+        Assert.assertTrue(reader.draft.importsSamples)
+        Assert.assertEquals(MossSpeech, reader.draft.provider)
+        Assert.assertEquals(SampleSource.HUB, reader.draft.samples.primary)
+        Assert.assertEquals("127.0.0.1:9001", reader.draft.samples.designerAddress)
+    }
+
+    @Test
+    @Config(qualifiers = "zh-rCN-w360dp-h760dp-normal-long-port-240dpi")
     fun sampleModelAndFallbackCanChangeWithoutReplacingTheReader() {
         waitFor("导入第一本书")
         val reader = vm
         ui.runOnIdle { reader.go(Screen.Settings) }
-        waitFor("本地费率")
+        waitFor("语言模型")
         ui.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("角色样音来源"))
         ui.onNodeWithText("角色样音来源").performScrollTo().performClick()
         ui.onNodeWithText("首选来源").performScrollTo().performClick()
         ui.onNodeWithText("Fish 免费").performClick()
+        ui.onNode(isDialog()).assertDoesNotExist()
         ui.onNodeWithText("S2.1 Pro 免费").performScrollTo().performClick()
         ui.onNodeWithText("失败时改用").performScrollTo().performClick()
         ui.onNodeWithText("自定义免费").performClick()
@@ -1091,7 +1185,7 @@ class DesignReviewTest {
         Assert.assertEquals("free-provider", reader.draft.samples.custom.model)
         Assert.assertEquals(FishModel.S3_FREE, reader.draft.fish.model)
         Assert.assertEquals(MossSpeech, reader.draft.provider)
-        Assert.assertEquals(SampleSettings(), reader.options.samples)
+        Assert.assertEquals(SampleSource.MOSS, reader.options.samples.primary)
         ui.onNodeWithText("失败时改用").performScrollTo().performClick()
         ui.onNodeWithText("MiMo 设计").performClick()
         Assert.assertEquals(SampleSource.MIMO, reader.draft.samples.fallback)
@@ -1107,7 +1201,7 @@ class DesignReviewTest {
         waitFor("导入第一本书")
         val reader = vm
         ui.runOnIdle { reader.go(Screen.Settings) }
-        waitFor("本地费率")
+        waitFor("语言模型")
         fun choose(label: String) {
             ui.onNode(hasScrollToIndexAction()).performScrollToNode(hasText(label))
             ui.onNodeWithText(label).performScrollTo().performClick()
@@ -1226,20 +1320,70 @@ class DesignReviewTest {
     }
 
     @Test
+    fun unifiedLibraryAndModelPricesStayInDraft() {
+        waitFor("导入第一本书")
+        val reader = vm
+        ui.runOnIdle {
+            reader.go(Screen.Settings)
+            reader.draft = Options(provider = MiMoSpeech, mimo = MiMoSettings(key = "test-key", mode = MiMoMode.CLONE),
+                samples = SampleSettings(primary = SampleSource.MIMO))
+        }
+        waitFor("语言模型")
+        ui.onNodeWithText("语音合成").performClick()
+        ui.onNodeWithText("本地费率").performClick()
+        waitFor("MiMo · 参考音克隆")
+        ui.onNodeWithText("DeepSeek Flash · 元 / 百万 Token").assertDoesNotExist()
+        ui.onNodeWithContentDescription("元 / 万字符").performScrollTo().performTextReplacement("1.25")
+        capture("voice-prices")
+        ui.onNodeWithText("应用到设置").performScrollTo().performClick()
+        Assert.assertEquals(1.25, reader.draft.speechCharge(10000).high, 0.0)
+        Assert.assertEquals(PriceBook.defaults, reader.options.prices)
+        ui.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("从音色库选择"))
+        ui.onNodeWithText("从音色库选择").performScrollTo().performClick()
+        waitFor("冰糖")
+        capture("voice-library")
+        ui.onNodeWithText("冰糖").performClick()
+        waitFor("音色库 · 冰糖")
+        val v = checkNotNull(reader.draft.shelfNarrator(VoiceShelf(reader.app)))
+        Assert.assertTrue(v.sourceId.startsWith("shelf:"))
+        Assert.assertTrue(reader.options.samples.narrators.isEmpty())
+        ui.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("角色样音来源"))
+        ui.onNodeWithText("角色样音来源").performScrollTo().performClick()
+        ui.onNodeWithText("首选来源").performScrollTo().performClick()
+        ui.onNodeWithText("MOSS 声音设计").assertExists()
+        capture("voice-designers")
+        ui.onNodeWithText("BreezeTTS 2").performScrollTo().performClick()
+        Assert.assertEquals(SampleSource.BREEZE, reader.draft.samples.primary)
+        Assert.assertEquals(MiMoSpeech, reader.draft.provider)
+    }
+
+    @Test
     fun editRatesWithoutSubmittingNetworkRequests() {
         waitFor("导入第一本书")
         val reader = vm
         ui.runOnIdle { reader.go(Screen.Settings) }
-        waitFor("本地费率")
+        waitFor("语言模型")
+        ui.onNodeWithText("本地费率").assertDoesNotExist()
+        ui.onNodeWithText("语言模型").performClick()
         ui.onNodeWithText("本地费率").performClick()
         waitFor("DeepSeek Flash · 元 / 百万 Token")
+        ui.onNode(hasText("MOSS") and hasAnyAncestor(isDialog())).assertDoesNotExist()
+        ui.onNode(hasText("V4 Pro") and hasAnyAncestor(isDialog())).assertDoesNotExist()
         capture("pricing")
         ui.onNodeWithContentDescription("空闲命中").performTextReplacement("-1")
         ui.onNodeWithText("应用到设置").assertIsNotEnabled()
         ui.onNodeWithText("恢复本页默认").performClick()
         ui.onNodeWithContentDescription("高峰输出").performTextReplacement("8.5")
-        ui.onNode(hasText("MOSS") and hasAnyAncestor(isDialog())).performClick()
+        ui.onNodeWithText("应用到设置").performClick()
+        ui.onNodeWithText("V4 Pro").performScrollTo().performClick()
+        ui.onNodeWithText("本地费率").performScrollTo().performClick()
+        waitFor("DeepSeek V4 Pro · 元 / 百万 Token")
+        ui.onNodeWithText("应用到设置").performClick()
+        ui.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("语音合成"))
+        ui.onNodeWithText("语音合成").performScrollTo().performClick()
+        ui.onNodeWithText("本地费率").performScrollTo().performClick()
         waitFor("MOSS · 元 / 万字符")
+        ui.onNodeWithContentDescription("空闲命中").assertDoesNotExist()
         ui.onNodeWithContentDescription("语音合成").performTextReplacement("0.36")
         capture("pricing-moss")
         ui.onNodeWithText("应用到设置").performClick()

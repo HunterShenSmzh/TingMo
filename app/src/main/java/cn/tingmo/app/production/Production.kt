@@ -14,11 +14,11 @@ internal fun Options.productionRoute(): String {
     val speech = when {
         usesHub -> listOf(hub.address, hub.modelId, hub.instance, hub.reference, hub.speaker)
         usesCustom -> listOf(tts.scope, tts.template, tts.voice)
-        usesFish -> listOf("fish", fish.model.id, fish.voice, fish.design.toString())
+        usesFish -> listOf("fish", fish.model.id, narratorRef.ifBlank { fish.voice }, fish.design.toString())
         else -> listOf("moss", template)
     }
     val text = if (textApi == TextApi.DEEPSEEK) model else chat.access.url + "|" + chat.model
-    val source = if (autoHubReference || usesCustom && tts.requiresAudio) samples.sourceKey(this) else ""
+    val source = if (importsSamples || autoHubReference || usesCustom && tts.requiresAudio) samples.sourceKey(this) else ""
     return (speech + listOf(textApi.name, text, source)).joinToString("\u0000").digest()
 }
 

@@ -8,8 +8,14 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
-enum class SampleSource(val label: String) {
-    HUB("同一 Hub"),
+enum class SampleSource(val label: String, val designer: String = "") {
+    HUB("AudiocppHub自动匹配"),
+    MOSS("MOSS 声音设计"),
+    BREEZE("BreezeTTS 2", BREEZE_MODEL),
+    QWEN("Qwen3 VoiceDesign", "qwen3_tts_voicedesign"),
+    OMNI("OmniVoice", "omnivoice"),
+    QWEN_PRESET("Qwen3 预置音色", "qwen3_tts_customvoice"),
+    IRODORI("Irodori TTS · 日语", "irodori_tts"),
     FISH("Fish 免费"),
     CUSTOM("自定义免费"),
     MIMO("MiMo 设计"),
@@ -24,28 +30,39 @@ data class SampleSettings(
     val primary: SampleSource = SampleSource.HUB,
     val fallback: SampleSource? = null,
     val hubModel: String = "",
+    val designerAddress: String = "",
+    val narrators: Map<String, String> = emptyMap(),
     val fishModel: FishModel = FishModel.S3_FREE,
     val fishIds: String = "",
     val custom: CustomTts = CustomTts(template = SAMPLE_TEMPLATE, price = "0"),
+    val choices: Map<String, String> = emptyMap(),
 ) {
-    // Only Hub readers can use the final local fallback. External readers filter it out.
-    val sources get() = listOfNotNull(primary, fallback, SampleSource.HUB).distinct()
+    val sources get() = listOfNotNull(primary, fallback).distinct()
+
+    internal fun address(cfg: Options) = designerAddress.ifBlank { cfg.hub.address }
 
     internal fun validate(cfg: Options) {
+        require(narrators.size <= 64 && narrators.all { (scope, ref) ->
+            customScopePattern.matches(scope) && ref.matches(Regex("[a-f0-9]{64}"))
+        }) { "旁白样音设置异常" }
         require(hubModel.isEmpty() || hubModel in helperModels) { "请选择支持制样的 Hub 模型" }
         require(fishModel.free) { "Fish 制样请选择免费模型" }
         if (fallback != null) {
-            require(primary != SampleSource.HUB && fallback != SampleSource.HUB) {
-                "同一 Hub 会自动尝试其他制样方式，无需设置备用来源"
-            }
             require(fallback != primary) { "备用样音来源不能与首选相同" }
         }
         require(fishIds.length <= 8000 && fishIds.voiceIds().all { fishId.matches(it) }) {
             "Fish 样音 ID 应为 32 位十六进制字符，每行一个"
         }
-        if (SampleSource.FISH in sources)
+        require(choices.size <= 64 && choices.all { (k, v) ->
+            k.matches(Regex("[a-zA-Z0-9_:-]{1,100}")) &&
+                v.split(':').let { ids -> ids.size in 1..2 && ids.all { id -> SampleSource.entries.any { it.name == id } } }
+        }) { "请重新选择样音来源" }
+        if (SampleSource.FISH in sources && !cfg.usesFish)
             require(cfg.fish.key.isNotBlank()) { "请先填写 Fish Audio 密钥" }
         if (SampleSource.MIMO in sources) cfg.mimo.validate(true)
+        if (SampleSource.MOSS in sources && cfg.provider !== MossSpeech) require(cfg.moss.isNotBlank()) { "请填写 MOSS 密钥" }
+        if (designerAddress.isNotBlank() || !cfg.usesNativeHub && sources.any { it.designer.isNotEmpty() } ||
+            SampleSource.HUB in sources && !cfg.usesHub && cfg.explicitSamples) hubEndpoint(address(cfg))
         if (SampleSource.CUSTOM in sources) {
             custom.validate()
             require(!custom.requiresAudio && rateValue(custom.price) == 0.0) {
@@ -59,11 +76,16 @@ data class SampleSettings(
 
     internal fun encode() = JSONObject()
         .put("primary", primary.name).put("fallback", fallback?.name.orEmpty())
+        .apply { if (designerAddress.isNotEmpty()) put("designerAddress", designerAddress) }
+        .apply { if (choices.isNotEmpty()) put("choices", JSONObject(choices)) }
+        .apply { if (narrators.isNotEmpty()) put("narrators", JSONObject(narrators)) }
         .put("hubModel", hubModel).put("fishModel", fishModel.id).put("fishIds", fishIds)
 
     internal fun sourceKey(cfg: Options): String {
-        val key = encode()
-        if (SampleSource.FISH in sources) key.put("fishAccount", cfg.fish.key.digest())
+        val key = encode().apply { remove("choices") }
+        if (SampleSource.MOSS in sources) key.put("mossAccount", cfg.moss.digest())
+        if (sources.any { it.designer.isNotEmpty() || it == SampleSource.HUB && cfg.explicitSamples }) key.put("hub", address(cfg))
+        if (SampleSource.FISH in sources && !cfg.usesFish) key.put("fishAccount", cfg.fish.key.digest())
         if (SampleSource.MIMO in sources) key.put("mimoAccount", cfg.mimo.key.digest())
         if (SampleSource.CUSTOM in sources)
             key.put("http", custom.encode()).put("account", custom.access.key.digest())
@@ -75,6 +97,13 @@ data class SampleSettings(
             primary = SampleSource.valueOf(o.getString("primary")),
             fallback = o.optString("fallback").takeIf { it.isNotEmpty() }?.let(SampleSource::valueOf),
             hubModel = o.optString("hubModel"),
+            designerAddress = o.optString("designerAddress"),
+            choices = o.optJSONObject("choices")?.let { saved ->
+                saved.keys().asSequence().associateWith { saved.getString(it) }
+            }.orEmpty(),
+            narrators = o.optJSONObject("narrators")?.let { refs ->
+                refs.keys().asSequence().associateWith { refs.getString(it) }
+            }.orEmpty(),
             fishModel = FishModel.entries.single { it.free && it.id == o.getString("fishModel") },
             fishIds = o.optString("fishIds"),
             custom = custom ?: SampleSettings().custom,
@@ -85,7 +114,7 @@ data class SampleSettings(
 internal fun String.voiceIds() = split('\n', ',', '，').map { it.trim() }.filter { it.isNotEmpty() }.distinct()
 
 internal fun Options.validateSampleSecrets() {
-    val fields = listOf(custom.voicePool, samples.fishIds, samples.custom.encode().toString()) +
+    val fields = listOf(custom.voicePool, samples.designerAddress, samples.fishIds, samples.custom.encode().toString()) +
         with(samples.custom) {
             listOf(access.url, access.header, access.headers, model, voice, prompt, voicePool, template, response)
         }
@@ -105,7 +134,7 @@ internal fun voiceTone(actor: Actor, offset: Int): String {
     return timbres[number % timbres.size] + "，" + registers[number / timbres.size % registers.size]
 }
 
-private fun sampleProfile(actor: Actor, language: String, offset: Int): String {
+internal fun sampleProfile(actor: Actor, language: String, offset: Int): String {
     val tone = voiceTone(actor, offset)
     val role = if (actor.name == NARRATOR) "有声书旁白" else "自然对白"
     return "${language.zh()}，$role，${actor.age.zh()}，${actor.gender.zh()}声，$tone，语速适中，吐字清楚。"
@@ -118,13 +147,29 @@ internal suspend fun Cloud.externalSample(
     actor: Actor,
     language: String,
     used: Set<String>,
+    context: android.content.Context? = null,
 ): GeneratedSample {
     val s = cfg.samples
-    check(source in s.sources && source != SampleSource.HUB) { "未启用该样音来源" }
+    check(source in s.sources) { "未启用该样音来源" }
     cfg.validateApiSecrets()
     val lang = language.takeIf { it in languages } ?: "Chinese"
     val sentence = stockVoiceSample(lang, actor.name == NARRATOR)
+    if (source == SampleSource.HUB)
+        return autoHubSample(checkNotNull(context), cfg, actor, lang, used)
+    if (source.designer.isNotEmpty()) {
+        val sampleLanguage = if (source == SampleSource.IRODORI) "Japanese" else lang
+        return hubSample(checkNotNull(context), cfg.copy(hub = HubSettings(address = s.address(cfg))),
+            source.designer, actor, sampleLanguage, used)
+    }
     val (pcm, id) = when (source) {
+        SampleSource.MOSS -> {
+            require(cfg.moss.isNotBlank()) { "请先配置 MOSS 服务" }
+            val profile = (0 until voiceVariations).map { sampleProfile(actor, lang, it) }
+                .first { "moss:" + it.digest() !in used }
+            val cost = MossSpeech.charge(sentence.characters(), design = true, prices = cfg.prices)
+            val result = cfg.meterSample(cost) { design(cfg.moss, profile, sentence, false) }
+            samplePcm(sampleAudio(result.sample)) to ("moss:" + profile.digest())
+        }
         SampleSource.FISH -> {
             require(s.fishModel.free && cfg.fish.key.isNotBlank()) { "仅允许使用 Fish 免费朗读模型制样" }
             val taken = used.filter { it.startsWith("fish:") }.map { it.removePrefix("fish:") }.toSet()
@@ -137,7 +182,9 @@ internal suspend fun Cloud.externalSample(
             val free = FishSettings(key = cfg.fish.key, model = s.fishModel, voice = selected, design = false, auto = false)
             val body = JSONObject().put("text", sentence).put("reference_id", selected)
                 .put("format", "pcm").put("sample_rate", 24000)
-            Pcm(24000, fish.synthesize(free, body), -1) to ("fish:" + selected.lowercase())
+            Pcm(24000, cfg.meterSample(cfg.fish.copy(model = s.fishModel).charge(sentence.toByteArray().size)) {
+                fish.synthesize(free, body)
+            }, -1) to ("fish:" + selected.lowercase())
         }
         SampleSource.CUSTOM, SampleSource.MIMO -> {
             val options = if (source == SampleSource.MIMO) {
@@ -167,10 +214,12 @@ internal suspend fun Cloud.externalSample(
                 if (key in used) null else v to key
             } ?: error("样音接口没有更多可用音色，请补充音色或配置备用来源")
             val request = options.provider.render(line, selected.first.encode(), options)
-            val bytes = options.provider.synthesize(this, request, options)
+            val bytes = cfg.meterSample(options.copy(prices = cfg.prices).speechCharge(request.characters)) {
+                options.provider.synthesize(this, request, options)
+            }
             withContext(Dispatchers.Default) { samplePcm(bytes) } to selected.second
         }
-        SampleSource.HUB -> error("请使用本地样音")
+        else -> error("请使用本地样音")
     }
     pcm.checkSample()
     return GeneratedSample(pcm, sentence, id)

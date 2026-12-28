@@ -9,7 +9,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 
 /** Generated references are private to a single destination. Only opaque IDs go into role rows. */
-class CustomReferences internal constructor(context: Context) {
+class CustomReferences internal constructor(internal val context: Context) {
     private val folder = File(context.noBackupFilesDir, "custom-references")
     private val solo = context.getSharedPreferences("custom-reference-solo", 0)
     private fun file(scope: String, ref: String): File {
@@ -19,8 +19,9 @@ class CustomReferences internal constructor(context: Context) {
         return File(File(folder, scope.substringAfter(':')), "$ref.wav")
     }
 
+    internal val shelf = VoiceShelf(context)
     internal fun available(scope: String, ref: String) =
-        ref.isNotEmpty() && runCatching { read(scope, ref) }.isSuccess
+        ref.isNotEmpty() && (shelf.selected(scope, ref) || runCatching { read(scope, ref) }.isSuccess)
 
     private fun id(bytes: ByteArray) =
         MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
@@ -47,6 +48,7 @@ class CustomReferences internal constructor(context: Context) {
             dest.failWrite(out)
             throw e
         }
+        shelf.remember(ShelfVoice("本机角色", ref, "角色样音 · " + ref.take(6), sample.text, scope))
         return voice.copy(ref = ref, transcript = sample.text, sourceId = sample.sourceId)
     }
 
@@ -64,14 +66,14 @@ internal suspend fun CustomReferences.make(
 ): CustomVoice {
     val used = others.mapTo(hashSetOf()) { it.sourceId }
     val refs = others.mapTo(hashSetOf()) { it.ref }
-    val sources = cfg.samples.sources.filterNot { it == SampleSource.HUB }
-    check(sources.isNotEmpty()) { "朗读模型需要参考音，请在「角色样音来源」中选择免费接口" }
+    val sources = cfg.referenceSources
+    check(sources.isNotEmpty()) { "朗读模型需要参考音，请指定角色样音来源" }
     var last: Exception? = null
     for (source in sources) {
         currentCoroutineContext().ensureActive()
         report("${source.label} 制作样音 · ${actor.name}")
         try {
-            val sample = api.externalSample(cfg, source, actor, language, used)
+            val sample = api.externalSample(cfg, source, actor, language, used, context)
             currentCoroutineContext().ensureActive()
             val result = save(cfg.voiceScope, voice, sample)
             check(result.ref !in refs) { "返回了重复样音" }
@@ -83,7 +85,7 @@ internal suspend fun CustomReferences.make(
             last = e
         }
     }
-    throw IllegalStateException("「${actor.name}」没有可用的独立样音，请核对免费接口、音色 ID 和备用来源", last)
+    throw IllegalStateException("「${actor.name}」没有可用的独立样音，请核对样音模型、音色 ID 和备用来源", last)
 }
 
 private fun Library.customSoloKey(book: Long, cfg: Options) =
@@ -92,6 +94,7 @@ private fun Library.customSoloKey(book: Long, cfg: Options) =
 
 internal fun Library.savedCustomSolo(book: Long, cfg: Options): CustomVoice? {
     val store = cfg.sampleStore ?: CustomReferences(sampleContext)
+    cfg.shelfNarrator(store.shelf)?.let { return it }
     return store.narrator(customSoloKey(book, cfg))?.takeIf { store.available(cfg.voiceScope, it.ref) }
 }
 
@@ -100,7 +103,8 @@ internal suspend fun Library.customSoloSample(
 ): String {
     val store = cfg.sampleStore ?: CustomReferences(sampleContext)
     savedCustomSolo(ch.book, cfg)?.let { return it.encode() }
-    val made = store.make(api, cfg, Actor(NARRATOR), language, cfg.tts.solo(), emptyList(), report)
+    val made = if (cfg.autoFishSolo) store.shelf.fishSample(this, api, cfg, ch.book, Actor(NARRATOR), language, report)
+        else store.make(api, cfg, Actor(NARRATOR), language, cfg.tts.solo(), emptyList(), report)
     store.remember(customSoloKey(ch.book, cfg), made)
     return made.encode()
 }

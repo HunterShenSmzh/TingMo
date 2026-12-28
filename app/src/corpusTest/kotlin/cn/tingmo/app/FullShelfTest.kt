@@ -545,6 +545,18 @@ class FullShelfTest {
             db.cast(first).any { it.name == NARRATOR && it.voice == publicVoice.id }
         }
         ui.runOnIdle { vm.options = vm.options.copy(moss = key) }
+        val options = vm.options.copy(hub = HubSettings(address = "127.0.0.1:9001"))
+        fun narratorState(volume: Long) = PageData(origins = db.roleOrigins(volume))
+            .bindingState(db.cast(volume).single { it.name == NARRATOR }, options)
+        Assert.assertEquals(BindingState.MANUAL, narratorState(first))
+        Assert.assertEquals(BindingState.MANUAL, narratorState(second))
+        db.setRoleReader(first, NARRATOR, RoleReader("hub:$BREEZE_MODEL"), options)
+        Assert.assertEquals(BREEZE_MODEL, db.roleRouting(first, options)[NARRATOR].voiceScope)
+        Assert.assertSame(MossSpeech, db.roleRouting(first, options)[role.name].provider)
+        Assert.assertTrue(series.books.drop(1).all { db.roleReaders(it).isEmpty() })
+        db.setRoleReader(first, NARRATOR, null, options)
+        Assert.assertEquals(BindingState.MANUAL, narratorState(first))
+        Assert.assertEquals(publicVoice.id, db.cast(first).single { it.name == NARRATOR }.voice)
         ui.onNodeWithText("系列角色档案").performScrollTo().performClick()
         waitFor("全系列选声")
         capture("profiles")

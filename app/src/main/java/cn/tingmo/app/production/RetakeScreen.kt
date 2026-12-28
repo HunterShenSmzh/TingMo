@@ -132,6 +132,7 @@ internal fun ColumnScope.RetakeScreen(vm: Reader, book: Book, version: Int, runn
             FeeBudget(vm.production.cap, plan.estimate.price)
             Hint("逐句成功后替换，可对比上版。未完成的句子保留原录音。", tint = colors.onSurface)
             Hint(cfg.speechDestination())
+            if (plan.estimate.readerSummary.isNotEmpty()) Hint(plan.estimate.readerSummary, tint = colors.primary)
             Hint("仅处理有权使用的内容")
             var expanded by remember { mutableStateOf(false) }
             if (picked.size > 1)

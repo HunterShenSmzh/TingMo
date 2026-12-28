@@ -9,7 +9,6 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 
 data class DesignResult(val sample: String, val voice: Voice?)
@@ -89,7 +88,6 @@ fun VoiceLab(
     }
     var name by remember { mutableStateOf(actor?.name.orEmpty().take(50)) }
     var registrationName by remember { mutableStateOf("") }
-    var consent by remember { mutableStateOf(false) }
     var sample by remember { mutableStateOf<VoiceSample?>(null) }
     var selected by remember { mutableStateOf<Uri?>(null) }
     var state by remember { mutableStateOf("") }
@@ -116,7 +114,6 @@ fun VoiceLab(
     val pick =
         rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
             if (uri != null) {
-                consent = false
                 selected = null
                 sample = null
                 job("读取本机音频") {
@@ -127,47 +124,24 @@ fun VoiceLab(
             }
         }
     if (confirm != 0) {
-        val mode = confirm
-        val file = sample
-        val title =
-            when (mode) {
-                1 -> "仅设计试听"
-                2 -> "生成并保存到 MOSS"
-                else -> "上传并注册到 MOSS"
-            }
+        val save = confirm == 2
+        val title = if (save) "生成并保存到 MOSS" else "仅设计试听"
         val cost =
-            if (mode == 3) "上传选中的音频和名称，创建云端私有音色。请确认你有权使用这段录音和声音。"
-            else
-                "将把声音描述和试听文本交给 MOSS。本次预计 ${vm.options.prices.design.amount(line.trim().characters().toLong()).yuan()}，最终以平台扣费为准。" +
-                    if (mode == 2) "本次生成的声音将直接保存为私有音色，与此前试听可能不同。" else "本次只返回试听链接，之后再保存需重新生成并计费。"
+            "将把声音描述和试听文本交给 MOSS。本次预计 ${vm.options.prices.design.amount(line.trim().characters().toLong()).yuan()}，最终以平台扣费为准。" +
+                if (save) "本次生成的声音将直接保存为私有音色，与此前试听可能不同。" else "本次只返回试听链接，之后再保存需重新生成并计费。"
         Confirm(title, cost, "确认", { confirm = 0 }) {
             confirm = 0
             val desc = instruction
             val words = line
-            val label = (if (mode == 3) registrationName else name).trim()
+            val label = name.trim()
             job(title) {
-                if (mode == 3 && file != null) {
-                    check(consent)
-                    val v = vm.io {
-                        vm.app.api.register(key, label, file).also {
-                            vm.db.rememberVoices(key, listOf(it), label = label)
-                        }
-                    }
-                    sample = null
-                    selected = null
-                    consent = false
-                    page = 0
-                    "已注册 ${v.name}，请刷新列表获取云端试听链接"
-                } else {
-                    val output = vm.io {
-                        val d = vm.app.api.design(key, desc, words, mode == 2)
-                        val saved = d.voice?.let { it.copy(name = label.ifBlank { it.name }) }
-                        if (saved != null) vm.db.rememberVoices(key, listOf(saved), label = label)
-                        d.copy(voice = saved)
-                    }
-                    result = output
-                    if (mode == 2) "已保存到私有音色，角色选声中可直接绑定" else "试听已就绪，链接有时效"
+                result = vm.io {
+                    val d = vm.app.api.design(key, desc, words, save)
+                    val saved = d.voice?.let { it.copy(name = label.ifBlank { it.name }) }
+                    if (saved != null) vm.db.rememberVoices(key, listOf(saved), label = label)
+                    d.copy(voice = saved)
                 }
+                if (save) "已保存到私有音色，角色选声中可直接绑定" else "试听已就绪，链接有时效"
             }
         }
     }
@@ -284,12 +258,19 @@ fun VoiceLab(
                         label = { Text("音色名称 · 可选") },
                         singleLine = true,
                     )
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(consent, { consent = it })
-                        Text("我拥有上传、克隆和使用该声音的授权")
-                    }
-                    MainButton("上传并注册私有音色", Modifier.fillMaxWidth(), idle && consent) {
-                        confirm = 3
+                    MainButton("上传并注册私有音色", Modifier.fillMaxWidth(), idle) {
+                        val label = registrationName.trim()
+                        job("上传并注册到 MOSS") {
+                            val voice = vm.io {
+                                vm.app.api.register(key, label, f).also {
+                                    vm.db.rememberVoices(key, listOf(it), label = label)
+                                }
+                            }
+                            sample = null
+                            selected = null
+                            page = 0
+                            "已注册 ${voice.name}，请刷新列表获取云端试听链接"
+                        }
                     }
                 }
             }

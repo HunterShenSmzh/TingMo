@@ -49,7 +49,7 @@ internal fun VoiceOption(v: Voice, choice: String, preview: VoicePreview, select
 }
 
 @Composable
-fun ActorDialog(vm: Reader, actor: Actor, data: PageData = vm.data, close: () -> Unit) {
+fun ActorDialog(vm: Reader, actor: Actor, data: PageData = vm.data, cfg: Options = vm.options, close: () -> Unit) {
     val id = data.book!!.id
     var name by remember { mutableStateOf(actor.name) }
     var alias by remember { mutableStateOf(actor.aliases.joinToString("，")) }
@@ -103,7 +103,7 @@ fun ActorDialog(vm: Reader, actor: Actor, data: PageData = vm.data, close: () ->
                 }
             }
         }
-    val series = data.series
+    val series = data.series.takeUnless { actor.name in data.readers }
     val follows by
         produceState<Boolean?>(null, id, series?.id, actor.name) {
             if (series != null) value = vm.io { actor.name !in vm.db.localVoices(id) }
@@ -208,6 +208,10 @@ fun ActorDialog(vm: Reader, actor: Actor, data: PageData = vm.data, close: () ->
                             shape = small,
                         ) {
                             Text(if (actor.designPending) "核对私有音色" else "用文字设计音色")
+                        }
+                        if (cfg.moss.isNotBlank()) VoiceShelfPicker(vm, cfg, "") {
+                            choice = it.id
+                            showId = false
                         }
                         if (voice?.personal == true && !showId) {
                             Row(verticalAlignment = Alignment.CenterVertically) {

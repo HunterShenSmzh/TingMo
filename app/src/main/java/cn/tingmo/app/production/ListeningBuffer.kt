@@ -11,9 +11,9 @@ internal fun HubSettings.soloKey() =
 
 internal fun Production.forPlayback(options: Options): Production =
     when {
-        options.usesFish && solo -> copy(voice = "fish-" + options.fish.voice.digest())
+        options.usesFish && solo -> copy(voice = "fish-" + options.narratorRef.ifBlank { options.fish.voice }.digest())
         options.usesCustom && solo ->
-            copy(voice = "custom-" + (options.voiceScope + options.tts.solo().encode()).digest())
+            copy(voice = "custom-" + (options.voiceScope + options.tts.solo().encode() + options.narratorRef).digest())
         options.usesHub && solo -> copy(voice = options.hub.soloKey())
         else -> this
     }
@@ -119,7 +119,7 @@ internal class ListeningBuffer(private val app: TingMo, private val scope: Corou
                             val folder = db.file("0".repeat(64)).parentFile!!
                             folder.mkdirs()
                             check(folder.usableSpace > 48L * 1024 * 1024) { "存储空间不足，请清理缓存" }
-                            val options = app.vault.read()
+                            val options = app.vault.activeOptions()
                             val production = Production.read(app).forPlayback(options)
                             check(options.speechReady) { "请先配置语音服务" }
                             check(options.externalVoice || production.voice != "@hub") {

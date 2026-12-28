@@ -14,7 +14,7 @@ import org.json.JSONArray
 class Library(private val context: Context) :
     SQLiteOpenHelper(context, "tingmo.db", null, VERSION) {
     companion object {
-        const val VERSION = 22
+        const val VERSION = 23
     }
 
     internal fun hubSession(settings: HubSettings) = HubSession(context, settings)
@@ -103,6 +103,7 @@ class Library(private val context: Context) :
         createVoiceLabels(db)
         createShelfAutomation(db)
         createMp3Parts(db)
+        createRoleReaders(db)
     }
 
     private fun addHubModel(db: SQLiteDatabase) {
@@ -209,6 +210,7 @@ class Library(private val context: Context) :
             classifyExistingChapters(db)
         }
         if (oldVersion < 22) createMp3Parts(db)
+        if (oldVersion < 23) createRoleReaders(db)
     }
 
     internal fun <T> write(block: SQLiteDatabase.() -> T): T {
@@ -620,7 +622,11 @@ class Library(private val context: Context) :
     }
 
     fun actors(book: Long, cast: List<Actor>) = write {
-        cast.forEach { putActor(book, it) }
+        val previous = cast(book).associateBy { it.name }
+        cast.forEach {
+            recordBindings(book, previous[it.name], it, manual = false)
+            putActor(book, it)
+        }
         publishCast(book)
     }
 
@@ -631,7 +637,12 @@ class Library(private val context: Context) :
             cast(source).filter {
                 it.name !in reserved && it.name != NARRATOR && it.aliases.none(reserved::contains)
             }
-        fresh.forEach { putActor(book, it.copy(designPending = false)) }
+        fresh.forEach {
+            putActor(book, it.copy(designPending = false))
+            execSQL("""INSERT INTO role_origins(book,role,scope,stamp,manual)
+                SELECT ?,role,scope,stamp,manual FROM role_origins WHERE book=? AND role=?""",
+                arrayOf<Any>(book, source, it.name))
+        }
         publishCast(book)
         fresh.size
     }
@@ -694,7 +705,7 @@ class Library(private val context: Context) :
         )
     }
 
-    fun bindDesigned(book: Long, name: String, key: String, v: Voice, charge: Charge) = write {
+    fun bindDesigned(book: Long, name: String, key: String, v: Voice, charge: Charge?) = write {
         require(v.personal && v.id.isNotBlank() && key.isNotBlank())
         cachePrivateVoice(key.digest(), v, name)
         val n =
@@ -705,8 +716,9 @@ class Library(private val context: Context) :
                 arrayOf(book.toString(), name),
             )
         check(n == 1) { "「$name」绑定已变更，请同步私有音色核对" }
+        recordOrigin(book, name, "", v.id, manual = false)
         publishCast(book)
-        spend(book, charge)
+        if (charge != null) spend(book, charge)
     }
 
     fun personal(key: String): List<Voice> =
@@ -1000,14 +1012,15 @@ class Library(private val context: Context) :
         val chapter = chapter(ch) ?: return false
         if (!chapter.sameEngine(options)) return false
         val rules = filters(chapter.book)
-        val settings = forVolume(chapter.book, options)
+        val base = forVolume(chapter.book, options)
+        val settings = if (soloInfo(ch) == null) roleRouting(chapter.book, base)[old.role] else base
         // An automatic solo reference can live outside the role table. Comparing
         // two requests never requires an upload or a replacement sample.
         return try {
             val solo = soloInfo(ch)?.first
             val binding = if (solo != null) {
                 val language = rules.forSpeech(old).lang
-                if (settings.usesCustom && settings.tts.requiresAudio)
+                if (settings.usesCustom && settings.tts.requiresAudio || settings.autoFishSolo || settings.narratorRef.isNotBlank())
                     savedCustomSolo(chapter.book, settings.copy(singleVoice = solo))?.encode() ?: return false
                 else settings.savedHubSolo(sampleContext, language)?.encode()
                     ?: settings.copy(singleVoice = solo).soloBinding(language)
@@ -1057,45 +1070,17 @@ class Library(private val context: Context) :
     ): Unit = write {
         val previous = cast(book).firstOrNull { it.name == actor.name }
         if (mergeInto == null) {
-            if (previous != null)
-                for (model in
-                    setOf("") +
-                        hubBindings(previous.hubVoices).keys +
-                        hubBindings(actor.hubVoices).keys) {
+            if (previous != null) {
+                val pin = roleReaders(book)[actor.name]
+                val scopes = if (pin == null) setOf("") + hubBindings(previous.hubVoices).keys +
+                    hubBindings(actor.hubVoices).keys else setOf(pin.scope)
+                for (model in scopes) {
                     val old = previous.binding(model.isNotEmpty(), model)
                     val new = actor.binding(model.isNotEmpty(), model)
-                    if (old == new) continue
-                    execSQL(
-                        """UPDATE cue_history SET prior_voice=CASE
-                        WHEN prior_voice=? THEN '' WHEN prior_voice='' THEN ? ELSE prior_voice END
-                        WHERE role=? AND clip!=? AND solo='' AND model=? AND ch IN
-                        (SELECT id FROM chapters WHERE book=?)""",
-                        arrayOf<Any>(
-                            new.digest(),
-                            old.digest(),
-                            actor.name,
-                            SILENT_CLIP,
-                            model,
-                            book,
-                        ),
-                    )
-                    // Keep A on disk through A -> B -> C until a successful replacement.
-                    // Returning to A dismisses only the clips still voiced by A.
-                    execSQL(
-                        """UPDATE lines SET prior_voice=CASE
-                    WHEN prior_voice=? THEN '' WHEN prior_voice='' THEN ? ELSE prior_voice END
-                    WHERE role=? AND clip!='' AND clip!=? AND ch IN
-                    (SELECT id FROM chapters WHERE book=? AND hub_model=? AND id NOT IN (SELECT ch FROM production_solo))""",
-                        arrayOf<Any>(
-                            new.digest(),
-                            old.digest(),
-                            actor.name,
-                            SILENT_CLIP,
-                            book,
-                            model,
-                        ),
-                    )
+                    markRoleChange(book, actor.name, model.takeIf { pin == null }, old.digest(), new.digest())
                 }
+            }
+            recordBindings(book, previous, actor, manual = if (seriesSync) null else true)
             putActor(book, actor)
             if (!seriesSync) publishCast(book, actor.name)
             return@write
@@ -1110,6 +1095,8 @@ class Library(private val context: Context) :
             book,
             target.copy(aliases = (target.aliases + actor.name + actor.aliases).distinct()),
         )
+        delete("role_readers", "book=? AND role=?", arrayOf(book.toString(), actor.name))
+        delete("role_origins", "book=? AND role=?", arrayOf(book.toString(), actor.name))
         execSQL("DELETE FROM roles WHERE book=? AND name=?", arrayOf<Any>(book, actor.name))
         val ids =
             query(

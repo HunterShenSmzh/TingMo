@@ -29,6 +29,8 @@ internal val Day =
         primaryContainer = Color(0xFFFFE4D8),
         onPrimaryContainer = Color(0xFF772C1D),
         secondary = Color(0xFF416065),
+        tertiaryContainer = Color(0xFFCDECE6),
+        onTertiaryContainer = Color(0xFF20544E),
         secondaryContainer = Color(0xFFF8DFD4),
         onSecondaryContainer = Color(0xFF8F301E),
         background = Color(0xFFF8F6F2),
@@ -56,6 +58,8 @@ internal val Night =
         primaryContainer = Color(0xFF57342B),
         onPrimaryContainer = Color(0xFFFFDAC8),
         secondary = Color(0xFFA2CBD2),
+        tertiaryContainer = Color(0xFF1D403D),
+        onTertiaryContainer = Color(0xFFAFF0E3),
         secondaryContainer = Color(0xFF52332A),
         onSecondaryContainer = Color(0xFFFFBEA2),
         background = Color(0xFF171719),
@@ -112,8 +116,12 @@ fun Heading(title: String, modifier: Modifier = Modifier, size: Int = 18, limit:
 }
 
 @Composable
-fun Panel(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
-    Surface(modifier.fillMaxWidth(), shape = regular, color = colors.surface) {
+fun Panel(
+    modifier: Modifier = Modifier,
+    color: Color = colors.surface,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Surface(modifier.fillMaxWidth(), shape = regular, color = color) {
         Column(
             Modifier.padding(17.dp),
             verticalArrangement = Arrangement.spacedBy(9.dp),

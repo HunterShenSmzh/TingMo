@@ -40,7 +40,7 @@ internal object ArchiveRows {
             "source_books",
             "source_entries",
         ) + languageTables + seriesTables + listOf("proofs", "render_keys", "voice_labels") +
-            automationTables
+            automationTables + listOf("role_readers", "role_origins")
     private const val MAX_TEXT = 1536 * 1024
     private const val MAX_ROWS = 10_000_000
     private val hash = Regex("[a-f0-9]{64}")
@@ -112,7 +112,8 @@ internal object ArchiveRows {
         val input = DataInputStream(stream.buffered(64 * 1024))
         val audio = header.spec.audio
         val restoredTables = tables.filterNot {
-            header.schema < 20 && it == "voice_labels" || header.schema < 21 && it in automationTables
+            header.schema < 20 && it == "voice_labels" || header.schema < 21 && it in automationTables ||
+                header.schema < 23 && it in setOf("role_readers", "role_origins")
         }
         restoredTables.asReversed().forEach { db.delete(it, null, null) }
         var count = 0
@@ -198,7 +199,7 @@ internal object ArchiveRows {
                                             for ((model, voice) in hubBindings(value)) {
                                                 if (customScopePattern.matches(model)) {
                                                     val binding = CustomVoice.decode(voice)
-                                                    if (model == fishScope) require(fishId.matches(binding.id))
+                                                    if (model == fishScope) require(fishId.matches(binding.id) || binding.fishReference)
                                                     continue
                                                 }
                                                 require(HubModels.get(model).tts)
@@ -255,6 +256,17 @@ internal object ArchiveRows {
             "SELECT 1 FROM chapters WHERE breeze NOT IN (0,1) OR (hub_model='' OR hub_model LIKE 'custom:%')!=(breeze=0) LIMIT 1"
         )
         reject("PRAGMA foreign_key_check")
+        if (header.schema >= 23) {
+            for (table in listOf("role_readers", "role_origins"))
+                reject("SELECT 1 FROM $table t WHERE NOT EXISTS (SELECT 1 FROM roles r WHERE r.book=t.book AND r.name=t.role) LIMIT 1")
+            reject("SELECT 1 FROM role_origins WHERE length(stamp)!=64 OR manual NOT IN (0,1) LIMIT 1")
+            db.rawQuery("SELECT DISTINCT model, source, fallback FROM role_readers", null).use { rows ->
+                while (rows.moveToNext()) {
+                    fun source(i: Int) = rows.getString(i).takeIf(String::isNotBlank)?.let(SampleSource::valueOf)
+                    RoleReader(rows.getString(0), source(1), source(2))
+                }
+            }
+        }
         reject("SELECT 1 FROM series_books WHERE ord<0 LIMIT 1")
         reject("SELECT 1 FROM series WHERE length(title) NOT BETWEEN 1 AND 80 LIMIT 1")
         reject(

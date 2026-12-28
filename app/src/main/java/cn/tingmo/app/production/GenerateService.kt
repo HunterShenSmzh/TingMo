@@ -104,7 +104,7 @@ class GenerateService : Service() {
                     val studio = Studio(owner.db, owner.api)
                     val settings =
                         owner.vault
-                            .read()
+                            .activeOptions()
                             .copy(
                                 singleVoice = intent?.getStringExtra("voice").orEmpty(),
                                 textOnly = intent?.getIntExtra("mode", 2) == DIRECT_TEXT,

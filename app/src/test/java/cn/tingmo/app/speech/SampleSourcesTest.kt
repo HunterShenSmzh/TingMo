@@ -72,6 +72,217 @@ class SampleSourcesTest {
         server.enqueue(MockResponse().setHeader("Content-Type", mime).setBody(Buffer().write(audio)))
     }
 
+    @Test fun recommendedSourcesFollowReaderAndManualChoicesSurviveSwitchingAndRestart() {
+        val options = cfg.copy(moss = "fixture", mimo = MiMoSettings(key = "fixture-mimo", mode = MiMoMode.CLONE),
+            samples = SampleSettings(designerAddress = addr))
+        fun Options.reader(provider: SpeechProvider) = selectReader(copy(provider = provider))
+        val moss = options.reader(MossSpeech)
+        assertEquals(SampleSource.MOSS, moss.samples.primary)
+        assertFalse(moss.importsSamples)
+        assertFalse(Options().restoreSource().importsSamples)
+        val imported = moss.chooseSamples(SampleSource.HUB)
+        assertTrue(imported.importsSamples)
+        val fish = imported.reader(FishSpeech)
+        assertEquals(SampleSource.FISH, fish.samples.primary)
+        val mimo = fish.reader(MiMoSpeech)
+        assertEquals(SampleSource.MIMO, mimo.samples.primary)
+        val combo = mimo.chooseSamples(SampleSource.FISH, SampleSource.HUB)
+        val hub = combo.reader(HubSpeech)
+        assertEquals(SampleSource.BREEZE, hub.samples.primary)
+        assertTrue(hub.usesNativeHub)
+        val restored = hub.reader(MossSpeech)
+        assertEquals(SampleSource.HUB, restored.samples.primary)
+        assertTrue(restored.importsSamples)
+        val vault = Vault(app) { SecretKeySpec(ByteArray(16) { 7 }, "AES") }
+        vault.save(restored)
+        assertTrue(vault.read().importsSamples)
+        assertEquals(listOf(SampleSource.FISH, SampleSource.HUB), vault.read().reader(MiMoSpeech).samples.sources)
+        assertEquals(0, server.requestCount)
+    }
+
+    @Test fun hubAutoWithNoReadyModelDoesNotUseMossDesignOrRegistration() = runBlocking {
+        val options = Options(moss = "fixture", hub = HubSettings(address = addr))
+            .chooseSamples(SampleSource.HUB)
+        val vault = Vault(app) { SecretKeySpec(ByteArray(16) { 6 }, "AES") }
+        vault.save(options)
+        val services = ArchiveServices(vault, EngineStore(app))
+        val backup = checkNotNull(services.collect())
+        vault.save(Options())
+        for (edit in services.prepare(backup)) assertTrue(edit.commit())
+        val restored = vault.activeOptions()
+        assertEquals(addr, restored.samples.designerAddress)
+        assertTrue(restored.importsSamples)
+        val book = db.add(Importer.text("日出", "海面亮起来了。"))
+        val ch = db.chapters(book).single()
+        val lines = listOf(Cue(1, "海面亮起来了。", actor.name))
+        db.append(ch, Page(listOf(actor), lines), 1)
+        server.enqueue(MockResponse().setBody("[]"))
+        val error = runCatching { VoiceCasting(db, api, RequestGate(0)).resolve(ch, lines, restored) {} }.exceptionOrNull()
+        assertTrue(error is IllegalStateException)
+        assertEquals("/api/instances", request().path)
+        assertEquals(1, server.requestCount)
+        assertFalse(db.cast(book).single { it.name == actor.name }.designPending)
+    }
+
+    @Test fun hubAutoOnlyUsesTheSelectedHubThenRegistersForMossOnce() = runBlocking {
+        val options = Options(moss = "moss-test-token", hub = HubSettings(address = "127.0.0.1:9001"),
+            samples = SampleSettings(designerAddress = addr)).chooseSamples(SampleSource.HUB)
+        val book = db.add(Importer.text("日出", "海面亮起来了。"))
+        val ch = db.chapters(book).single()
+        val lines = listOf(Cue(1, "海面亮起来了。", actor.name))
+        db.append(ch, Page(listOf(actor), lines), 1)
+        val inventory = """[{"id":"designer","modelId":"$BREEZE_MODEL","status":"READY"}]"""
+        repeat(2) { server.enqueue(MockResponse().setBody(inventory)) }
+        server.enqueue(MockResponse().setBody("""{"id":"job1","instanceId":"designer","modelId":"$BREEZE_MODEL"}"""))
+        server.enqueue(MockResponse().setBody("""{"id":"job1","modelId":"$BREEZE_MODEL","status":"DONE"}"""))
+        enqueueAudio(pcm(2).wav())
+        server.enqueue(MockResponse().setBody("""{"id":"sample-id"}"""))
+        repeat(2) {
+            val cast = VoiceCasting(db, api, RequestGate(0)).resolve(ch, lines, options) {}
+            assertEquals("sample-id", cast.getValue(actor.name).voice)
+        }
+        assertEquals(6, server.requestCount)
+        assertEquals("/api/instances", request().path)
+        assertEquals("/api/instances", request().path)
+        val body = request().body.readUtf8()
+        assertTrue(body.contains("designer"))
+        assertFalse(body.contains(actor.name))
+        assertFalse(body.contains(lines.first().text))
+        assertEquals("/api/tasks/job1", request().path)
+        assertEquals("/api/history/$BREEZE_MODEL/job1/audio", request().path)
+        assertEquals("/audio/voices", request().path)
+    }
+
+    @Test fun externalFishSoloReusesSampleAcrossRetries() = runBlocking {
+        val options = cfg.copy(provider = FishSpeech, sampleStore = CustomReferences(app))
+            .chooseSamples(SampleSource.CUSTOM)
+        val book = db.add(Importer.text("日出", "海面亮起来了。"))
+        val ch = db.chapters(book).single()
+        enqueueAudio(pcm(1).wav())
+        repeat(2) {
+            val voice = CustomVoice.decode(db.customSoloSample(api, ch, options, "Chinese") {})
+            assertTrue(voice.fishReference)
+        }
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test fun fishUsesTheChosenDesignerWithoutNativeDesignCalls() = runBlocking {
+        val options = cfg.copy(provider = FishSpeech).chooseSamples(SampleSource.CUSTOM)
+        assertTrue(options.speechReady)
+        val book = db.add(Importer.text("日出", "海面亮起来了。"))
+        val ch = db.chapters(book).single()
+        val lines = listOf(Cue(1, "海面亮起来了。", actor.name))
+        db.append(ch, Page(listOf(actor), lines), 1)
+        enqueueAudio(pcm(1).wav())
+        repeat(2) {
+            val cast = fishCast(db, api, ch, lines, options) {}
+            assertTrue(CustomVoice.decode(cast.getValue(actor.name).voice).fishReference)
+        }
+        assertEquals("/free", request().path)
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test fun mossDesignUsesAnonymousWordsAndChargesOnceWithoutRegistering() = runBlocking {
+        val cost = mutableListOf<Charge>()
+        val options = cfg.copy(moss = "moss-test-token", allowance = Allowance(1.0),
+            sampleReceipt = { cost.add(it) }, samples = SampleSettings(primary = SampleSource.MOSS))
+        server.enqueue(MockResponse().setBody("""{"status":"SUCCESS","url":"https://cdn.example/preview.wav"}"""))
+        enqueueAudio(pcm(2).wav())
+        val sample = api.externalSample(options, SampleSource.MOSS, actor, "Chinese", emptySet(), app)
+        val sent = request()
+        assertEquals("/audio/voice/generations", sent.path)
+        val body = JSONObject(sent.body.readUtf8())
+        assertFalse(body.getBoolean("create_voice"))
+        assertFalse(body.toString().contains(actor.name))
+        assertFalse(body.toString().contains(actor.style))
+        assertNull(request().getHeader("Authorization"))
+        assertArrayEquals(pcm(2).bytes, sample.pcm.bytes)
+        assertTrue(cost.single().high > 0)
+        assertEquals(cost.single().high, options.allowance!!.total, .000001)
+    }
+
+    @Test fun shelfCoversBothHubEndpointsAndEveryBuiltInSpeakerWithoutRequests() {
+        val options = cfg.copy(hub = HubSettings(address = "127.0.0.1:9001"),
+            samples = SampleSettings(primary = SampleSource.IRODORI, designerAddress = addr))
+        options.samples.validate(options)
+        val entries = VoiceShelf(app).catalog(db, options).filter { it.origin.startsWith("Hub:") }
+        val presets = HubModels.speech.flatMap { m -> m.voices.map { m.id to it } }
+        assertTrue(presets.isNotEmpty())
+        for (address in options.shelfHubs) {
+            assertEquals(presets, entries.filter { it.owner == address.digest() }.map { it.origin.removePrefix("Hub:") to it.id })
+        }
+        assertEquals(presets.size * 2, entries.distinctBy { it.key }.size)
+        assertEquals(0, server.requestCount)
+    }
+
+    @Test fun breezeDesignFeedsAnIndependentReferenceReader() = runBlocking {
+        val options = cfg.copy(hub = HubSettings(address = "127.0.0.1:9001", modelId = "index_tts2"),
+            samples = SampleSettings(primary = SampleSource.BREEZE, designerAddress = addr), sampleStore = CustomReferences(app))
+        options.samples.validate(options)
+        server.enqueue(MockResponse().setBody("""[{"id":"designer","modelId":"$BREEZE_MODEL","status":"READY"}]"""))
+        server.enqueue(MockResponse().setBody("""{"id":"job1","instanceId":"designer","modelId":"$BREEZE_MODEL"}"""))
+        server.enqueue(MockResponse().setBody("""{"id":"job1","modelId":"$BREEZE_MODEL","status":"DONE"}"""))
+        enqueueAudio(pcm(1).wav())
+        val store = checkNotNull(options.sampleStore)
+        val v = store.make(api, options, actor, "Chinese", options.tts.solo(), emptyList()) {}
+        assertTrue(store.available(options.voiceScope, v.ref))
+        assertEquals("/api/instances", request().path)
+        val body = request().body.readUtf8()
+        assertTrue(body.contains("designer"))
+        assertFalse(body.contains(actor.name))
+        assertFalse(body.contains(actor.style))
+        assertEquals("/api/tasks/job1", request().path)
+        assertEquals("/api/history/$BREEZE_MODEL/job1/audio", request().path)
+        enqueueAudio(pcm(2).wav())
+        val spoken = CustomSpeech.render(Cue(1,"书中的一句话。"), v.encode(), options)
+        CustomSpeech.synthesize(api, spoken, options)
+        val sent = request()
+        assertEquals("/read", sent.path)
+        assertTrue(sent.body.readUtf8().contains(Base64.getEncoder().encodeToString(pcm(1).wav())))
+    }
+
+    @Test fun localNarratorNeedsNeitherAnAutomaticDesignerNorAPublicFishId() {
+        val shelf = VoiceShelf(app)
+        val v = shelf.importSample("试音", pcm(2), "固定样句")
+        val vault = Vault(app) { SecretKeySpec(ByteArray(16) { 7 }, "AES") }
+        for (reader in listOf(cfg, cfg.copy(provider = FishSpeech))) {
+            val scope = reader.voiceScope
+            val local = reader.copy(samples = SampleSettings(narrators = mapOf(scope to v.key)))
+            assertTrue(runCatching { vault.save(local) }.isFailure)
+            shelf.choose(v, local.referenceDestination)
+            vault.save(local)
+            val read = vault.read()
+            assertTrue(read.speechReady)
+            assertEquals(v.key, read.shelfNarrator(shelf)?.ref)
+            if (read.usesFish) {
+                val settings = read.copy(sampleStore = CustomReferences(app))
+                assertTrue(CustomVoice.decode(settings.soloBinding()).fishReference)
+                assertEquals("shelf:" + v.key,
+                    FishSpeech.render(Cue(1, "测试。"), "compare", settings).body.getString("reference_id"))
+            }
+        }
+        assertEquals(0, server.requestCount)
+    }
+
+    @Test fun fishAcceptsLocalAudioWithoutRegisteringOrLeakingAnOpaqueId() = runBlocking {
+        val shelf = VoiceShelf(app)
+        val v = shelf.importSample("试音", pcm(2), "固定样句")
+        val options = cfg.copy(provider = FishSpeech, sampleStore = CustomReferences(app))
+        shelf.choose(v, options.voiceScope)
+        val voice = CustomVoice("", v.name, ref = v.key, transcript = v.words, sourceId = "shelf:" + v.key)
+        val base = FishSpeech.render(Cue(1, "第一句话。"), voice.encode(), options)
+        enqueueAudio(pcm(1).bytes, "audio/pcm")
+        FishSpeech.synthesize(api, FishSpeech.streaming(base, listOf("第一句话。", "第二句话。")), options)
+        val sent = request()
+        assertEquals("/v1/tts", sent.path)
+        assertEquals("application/msgpack", sent.getHeader("Content-Type"))
+        val data = sent.body.readByteArray()
+        assertEquals(0x84, data[0].toInt() and 255)
+        assertFalse(data.decodeToString().contains(v.key))
+        assertArrayEquals(pcm(2).wav(), data.takeLast(pcm(2).wav().size).toByteArray())
+        assertEquals(1, server.requestCount)
+    }
+
     @Test fun independentProfilesAndCredentialsRoundTripAndRejectPaidOrRecursiveSamples() {
         val vault = Vault(app) { SecretKeySpec(ByteArray(16) { 7 }, "AES") }
         val archive = ArchiveServices(vault, EngineStore(app))

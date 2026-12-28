@@ -37,6 +37,8 @@ data class PageData(
     val loaded: Boolean = false,
     val series: Series? = null,
     val skipExtras: Boolean = true,
+    val readers: Map<String, RoleReader> = emptyMap(),
+    val origins: Map<String, List<VoiceOrigin>> = emptyMap(),
 )
 
 data class Route(
@@ -192,7 +194,7 @@ class Reader(application: Application) : AndroidViewModel(application) {
             try {
                 withContext(Dispatchers.IO) { app.startup.await() }
                 try {
-                    options = io { app.vault.read() }
+                    options = io { app.vault.activeOptions() }
                     draft = options
                 } catch (e: Exception) {
                     say(e.userMessage())
@@ -236,6 +238,8 @@ class Reader(application: Application) : AndroidViewModel(application) {
                                 true,
                                 if (book != null) db.seriesFor(book.id) else null,
                                 book == null || db.skipExtras(book.id),
+                                if (book != null) db.roleReaders(book.id) else emptyMap(),
+                                if (book != null && r.page == Screen.Cast) db.roleOrigins(book.id) else emptyMap(),
                             )
                         }
                         if (r == route) data = result
@@ -434,11 +438,11 @@ class Reader(application: Application) : AndroidViewModel(application) {
             val clean = initial.copy(moss = initial.moss.trim(), llm = initial.llm.trim(),
                 fish = initial.fish.copy(key = initial.fish.key.trim()))
             val selectNarrator = test == 0 && clean.usesFish && clean.fish.key.isNotBlank() &&
-                clean.fish.voice.isBlank()
+                clean.fish.voice.isBlank() && clean.narratorRef.isEmpty() && !clean.importsSamples
             val config = if (test == 5 || selectNarrator) {
                 require(clean.usesFish)
                 clean.validateApiSecrets()
-                clean.copy(fish = app.api.fish.connect(clean.fish))
+                clean.copy(fish = app.api.fish.connect(clean.fish, clean.importsSamples))
             } else clean
             val ready =
                 if (test == 3)
@@ -458,7 +462,8 @@ class Reader(application: Application) : AndroidViewModel(application) {
             if (draft == initial) draft = config
             when (test) {
                 4 -> say(io { ChatCompatibility.probe(config) })
-                5 -> say("Fish Audio 已连接 · 旁白 " + config.fish.narrator().fishLabel())
+                5 -> say(if (config.importsSamples) "Fish Audio 已连接"
+                    else "Fish Audio 已连接 · 旁白 " + (config.shelfNarrator(VoiceShelf(app)) ?: config.fish.narrator()).fishLabel())
                 1 -> say(io { app.api.balance(config.llm) })
                 2 -> {
                     val count = io {
@@ -534,7 +539,7 @@ class Reader(application: Application) : AndroidViewModel(application) {
         }
         if (mode != 1)
             try {
-                options.checkLanguage(language)
+                options.checkRoleLanguages(language, if (planned.solo || target.first().book != data.book?.id) emptyMap() else data.readers)
             } catch (e: Exception) {
                 say(e.userMessage())
                 return

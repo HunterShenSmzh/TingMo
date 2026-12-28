@@ -107,6 +107,7 @@
 ## 有声书导出
 
 - [整书导出](../app/src/main/java/cn/tingmo/app/backup/AudioEdition.kt)沿用逐句解码、48 kHz 单声道 PCM16、响度与停顿处理，按写入样本位置生成 SRT。[Android 平台编码器](https://developer.android.com/media/platform/supported-formats)提供 AAC-LC，逐章 ADTS 或按册连续编码为 M4B。M4B 使用 `chpl` 章节表，按[格式的 255 条标记上限](https://www.ffmpeg.org/doxygen/trunk/movenc_8c_source.html)和 12 小时估算分册，索引落盘。MP3 走兼容帧直接拼接，移除原 ID3 和 Xing/Info 头，按帧累计时间。WAV 使用 jump3r 进行本地 MP3 编码。
+- 数据库版本 23 增加 `role_readers` 和 `role_origins`，分别按书与角色保存独立朗读模型和分模型的选声方式。角色记录只引用服务配置，不保存密钥。多角色制作仍按原台词顺序提交，同一批请求只使用一个模型，预算由整个队列共享。
 - 数据库版本 22 增加 `mp3_parts`。每章的 WAV 分句独立编码为 48 kHz、96 kbps 单声道帧，依次写入同一文件。索引记录每句的偏移、长度、校验值和首尾静音。重新读取文件核对帧与校验值后，按章原子提交，保留原音时不切换播放引用。删除原音前检查其他台词和重配历史的引用。
 - [自动压缩](../app/src/main/java/cn/tingmo/app/books/AutoMp3.kt)默认关闭。启用后，最后一批录音与 `auto_mp3` 待办在同一事务中写入。制作完成后，后台按章处理待办。应用重启时只继续未完成的待办。重新配音会替换该章的任务编号。
 - 播放器加载或使用本章时，先生成 MP3 副本，保留 WAV。切章或退出后，重新校验副本再切换播放引用。校验失败会保留原音。复用缓存时，每条台词分别持有分片索引，删除其中一本书不影响其他书。

@@ -83,9 +83,13 @@ data class PriceBook(
     val pro: TokenPlan = TokenPlan(TokenRate(.15, 4.5, 13.5), TokenRate(.30, 9.0, 27.0)),
     val speech: UnitPrice = UnitPrice(.20, 10000),
     val design: UnitPrice = UnitPrice(.20, 10000),
+    val rates: Map<String, Double> = emptyMap(),
 ) {
     init {
         require(speech.per == 10000L && design.per == 10000L)
+        require(rates.size <= 256 && rates.all { (k,v) ->
+            k.matches(Regex("[a-zA-Z0-9._:-]{1,120}")) && v in 0.0..1_000_000.0
+        })
     }
 
     fun encode(): String {
@@ -97,6 +101,7 @@ data class PriceBook(
             .put("pro", pro.json())
             .put("speech", speech.price)
             .put("design", design.price)
+            .put("rates", JSONObject(rates))
             .toString()
     }
 
@@ -105,7 +110,7 @@ data class PriceBook(
 
         fun decode(raw: String): PriceBook {
             if (raw.isEmpty()) return defaults
-            require(raw.length <= 2048)
+            require(raw.length <= 32768)
             val root = JSONObject(raw)
             fun JSONObject.rate() =
                 TokenRate(getDouble("cached"), getDouble("input"), getDouble("output"))
@@ -116,6 +121,9 @@ data class PriceBook(
                 root.getJSONObject("pro").plan(),
                 UnitPrice(root.getDouble("speech"), 10000),
                 UnitPrice(root.getDouble("design"), 10000),
+                root.optJSONObject("rates")?.let { o ->
+                    o.keys().asSequence().associateWith { o.getDouble(it) }
+                }.orEmpty(),
             )
         }
     }

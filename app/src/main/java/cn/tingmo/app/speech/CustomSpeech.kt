@@ -229,7 +229,12 @@ internal suspend fun customCast(
     fun binding(a: Actor) = a.hubBinding(cfg.voiceScope).takeIf { it.isNotBlank() }?.let(CustomVoice::decode)
     val missing = cast.filter { a ->
         if (a.name !in needs) false
-        else binding(a)?.let { custom.requiresAudio && !store.available(cfg.voiceScope, it.ref) } ?: true
+        else binding(a)?.let {
+            if (it.sourceId.startsWith("shelf:")) check(store.shelf.selected(cfg.voiceScope, it.ref)) {
+                "请在音色库重新选择「${a.name}」的样音"
+            }
+            custom.requiresAudio && !store.available(cfg.voiceScope, it.ref)
+        } ?: true
     }.sortedWith(voiceOrder)
     if (missing.isEmpty()) return cast.associate { it.name to it.copy(voice = it.hubBinding(cfg.voiceScope)) }
     val sid = db.seriesId(ch.book)
@@ -276,7 +281,8 @@ internal suspend fun customCast(
         else CustomVoice.forActor(a, custom, briefs[a.name])
         val next = if (custom.requiresAudio) {
             val lang = lines.first { it.role == a.name }.lang
-            store.make(api, cfg, a, lang, base, known.values, report)
+            val narrator = if (a.name == NARRATOR && before.isBlank()) cfg.shelfNarrator(store.shelf) else null
+            narrator ?: store.make(api, cfg, a, lang, base, known.values, report)
         } else {
             val unused = if (cfg.usesMimo && cfg.mimo.mode == MiMoMode.PRESET)
                 cfg.mimo.pickVoice(a, lines.first { it.role == a.name }.lang, ids.filterNot { it in usedIds })
@@ -308,7 +314,7 @@ internal suspend fun customCast(
                 val owner = if (before.isNotEmpty() && sid != null && sid == db.seriesId(ch.book) &&
                     fresh.name !in db.localVoices(ch.book)) db.seriesPeople(sid).match(fresh)?.actor else null
                 if (owner != null && sid != null && owner.hubBinding(cfg.voiceScope) == before)
-                    db.bindSeriesVoice(sid, owner.name, cfg.voiceScope, next.encode(), includeIndependent = false)
+                    db.bindSeriesVoice(sid, owner.name, cfg.voiceScope, next.encode(), includeIndependent = false, manual = false)
                 else db.actors(ch.book, listOf(fresh.withHubBinding(cfg.voiceScope, next.encode())))
                 remember(a.name, next)
             } else {
@@ -323,7 +329,8 @@ internal suspend fun customCast(
 internal fun Options.speechCharge(chars: Int, model: String = ""): Charge {
     if (usesFish) return fish.charge(chars)
     if (usesMimo) return Charge(Meter(ServiceKind.TTS, "小米 MiMo", mimo.mode.id, "字符"),
-        chars.toLong(), 0.0, 0.0, origin = UsageOrigin.LOCAL)
+        chars.toLong(), (prices.rates[mimo.mode.id] ?: 0.0) * chars / 10000, origin = UsageOrigin.LOCAL)
+    if (usesHub) return HubSpeech.charge(chars, model.ifBlank { hub.modelId }, prices = prices)
     if (!usesCustom) return provider.charge(chars, model, prices = prices)
     val rate = rateValue(tts.price)
     return CustomSpeech.charge(chars, tts.label)
@@ -438,7 +445,9 @@ object CustomSpeech : SpeechProvider {
         if (options.usesMimo) options.mimo.validate(true)
         val payload = if (cfg.requiresAudio) {
             val samples = checkNotNull(options.sampleStore) { "请先在服务中配置角色样音来源" }
-            val wav = samples.read(cfg.scope, request.reference)
+            val wav = if (samples.shelf.selected(cfg.scope, request.reference))
+                samples.shelf.resolve(request.reference, options, api)
+            else samples.read(cfg.scope, request.reference)
             checkNotNull(request.withSample)(java.util.Base64.getEncoder().encodeToString(wav))
         } else request.body
         val access = if (options.usesMimo) cfg.access.copy(url = api.mimoEndpoint) else cfg.access

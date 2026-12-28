@@ -149,6 +149,7 @@ internal object ArchiveSettings {
                 key in
                     setOf(
                         "pacing",
+                        "minimumGap",
                         "expression",
                         "skipLongSilence",
                         "speed",
@@ -230,6 +231,7 @@ internal object ArchiveSettings {
                         "listen" ->
                             when (key) {
                                 "pacing" -> require(v is Int && v in Pacing.labels.indices)
+                                "minimumGap" -> require(v is Int && v in 0..Pacing.MAX_GAP)
                                 "playerTheme" -> require(v is Int && v in 0..2)
                                 "backSeconds",
                                 "forwardSeconds" -> require(v is Int && v in jumpChoices)

@@ -8,6 +8,26 @@ class PacingTest {
     private val b = Cue(2, "回家吧。", duration = 1600, start = 5)
 
     @Test
+    fun sliderMeasuresRealTimeAndLeavesContinuationsIntact() {
+        assertTrue(Pacing.canShorten(400, 2f, true))
+        assertTrue(Pacing.canShorten(1000, 1f, true))
+        assertFalse(Pacing.canShorten(550, 2f, false))
+        assertFalse(Pacing.canShorten(1000, 2f, true))
+        val pair = listOf(a, b)
+        val edges = listOf(Edges(15, 60), Edges(40, 10))
+        for (speed in listOf(.75f, 1f, 1.5f, 2f)) {
+            val start = Pacing.times(pair, edges, 2, 400, speed, true)[1]
+            assertEquals(400.0, (start - a.duration + 100) / speed.toDouble(), .01)
+        }
+        assertEquals(2000L, Pacing.times(pair, edges, 2, 0, 2f)[1])
+        assertEquals(2000L, Pacing.times(pair, edges, 3, 25, 2f)[1])
+        assertEquals(0L, Pacing.minimumPadding(a.copy(text = "没有说完的"), b, null, null, 800, 2f, true))
+        assertEquals(0L, Pacing.minimumPadding(a.copy(pause = 5), b, null, null, 800, 2f, true))
+        val extra = Pacing.minimumPadding(a.copy(mood = 3), b.copy(mood = 2), edges[0], edges[1], 400, 2f, true)
+        assertEquals(400.0, 60 / 1.88 + (extra + 40) / 2.1, .5)
+    }
+
+    @Test
     fun naturalJoinsRespectSource() {
         val silent = Edges(250, 300)
         val tight = Edges(10, 15)

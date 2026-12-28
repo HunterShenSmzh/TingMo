@@ -34,6 +34,36 @@ class VoiceCasting(private val db: Library, private val api: Cloud, private val 
             val count = if (manual.size > 4) "等 ${manual.size} 人" else ""
             "请到「角色与音色」为${names}${count}手动选声，再继续合成"
         }
+        if (cfg.provider === MossSpeech && cfg.importsSamples) {
+            require(cfg.moss.isNotBlank()) { "请先填写 MOSS 密钥" }
+            val shelf = VoiceShelf(db.sampleContext)
+            for (a in missing) {
+                val language = lines.first { it.role == a.name }.lang
+                val item = shelf.prepareRole(db, api, cfg, ch.book, a, language, report)
+                val key = shelf.choose(item, cfg.referenceDestination)
+                val wav = shelf.resolve(key, cfg, api)
+                gate.await()
+                currentCoroutineContext()[ProductionNetwork]?.awaitReady()
+                currentCoroutineContext().ensureActive()
+                db.write {
+                    checkSeriesPending(ch.book, listOf(a))
+                    db.reserveVoice(ch.book, a.name, a.brief)
+                }
+                try {
+                    val voice = api.register(cfg.moss, a.name, VoiceSample(wav, "wav", (wav.size - 44L) / 48))
+                    // Sample synthesis was already charged by its source.
+                    db.bindDesigned(ch.book, a.name, cfg.moss, voice, null)
+                } catch (e: Exception) {
+                    if (e.notSubmitted()) {
+                        db.releaseVoice(ch.book, a.name)
+                        throw e
+                    }
+                    if (e is CancellationException) throw e
+                    throw IllegalStateException(uncertain(a.name), e)
+                }
+            }
+            return db.cast(ch.book).associateBy { it.name }
+        }
         // Use the same plan for reviewed, direct and continuous production. The cap
         // limits paid designs, not the number of speakers in the story.
         val plan = ReviewedVoices().apply { include(missing, cfg, created + skippedDesigns) }

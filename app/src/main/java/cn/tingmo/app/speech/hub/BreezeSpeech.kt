@@ -258,7 +258,7 @@ internal object HubSpeech : SpeechProvider, StreamingSpeech {
         prices: PriceBook,
         origin: UsageOrigin,
     ) =
-        UnitPrice(0.0, 10000)
+        UnitPrice(prices.rates["hub." + model.ifBlank { BREEZE_MODEL }] ?: 0.0, 10000)
             .charge(
                 Meter(
                     ServiceKind.TTS,

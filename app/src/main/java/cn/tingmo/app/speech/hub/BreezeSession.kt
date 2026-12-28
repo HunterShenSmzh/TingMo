@@ -133,6 +133,13 @@ internal class HubReferences(context: Context) {
 
     fun saveDesigned(key: String, pcm: Pcm) = store(key, pcm.wav())
 
+    fun localItems(): List<ShelfVoice> = info.all.keys.filter { it.startsWith("pcm-") }.mapNotNull {
+        val key = it.removePrefix("pcm-")
+        if (!file(key).baseFile.isFile) return@mapNotNull null
+        val words = info.getString(key, "").orEmpty()
+        ShelfVoice("本机 Hub", key, words.take(18).ifBlank { "本机参考音" } + " · " + key.take(5), words)
+    }
+
     fun generated(id: String): String? = info.getString("generated-" + id, null)
         ?.takeIf { file(it).baseFile.isFile }
 
@@ -157,8 +164,12 @@ internal constructor(
     private val references = HubReferences(context)
     private val uploaded = mutableMapOf<String, Pair<String, String>>()
     private var instance: HubInstance? = null
+    private var options = Options(provider = HubSpeech, hub = settings)
+    private var cloud: Cloud? = null
     internal var onDesign: (Charge) -> Unit = {}
     internal fun configureSources(api: Cloud, cfg: Options) {
+        options = cfg
+        cloud = api
         auto.configure(api, cfg)
     }
     private fun designKey(body: JSONObject) = "auto-design|" + body.toString().digest()
@@ -170,9 +181,10 @@ internal constructor(
         val config = HubSettings(address = settings.address, instance = source.id, modelId = source.modelId)
         val designer = HubSession(context, config, hub)
         designer.instance = source
-        val sample = designer.request(body, designKey(body), report)
-        onDesign(HubSpeech.charge(body.getString("text").characters(), source.modelId, true))
-        sample
+        val cost = HubSpeech.charge(body.getString("text").characters(), source.modelId, true, prices = options.prices)
+        options.copy(sampleReceipt = onDesign).meterSample(cost) {
+            designer.request(body, designKey(body), report)
+        }
     }
 
     private fun token(key: String, model: String = settings.modelId, id: String = settings.instance) =
@@ -182,7 +194,7 @@ internal constructor(
     private suspend fun selected() =
         instance ?: auto.selected().also { instance = it }
 
-    private suspend fun request(body: JSONObject, key: String, report: (String) -> Unit): Pcm {
+    internal suspend fun request(body: JSONObject, key: String, report: (String) -> Unit): Pcm {
         val token = token(key)
         // Only a definitive failure can switch instances. A resumed request may not
         // have its reference path attached, so it only polls the saved task.
@@ -245,7 +257,13 @@ internal constructor(
         val model = settings.model
         val words: String
         val bytes: ByteArray
-        if (voice.ref.isNotBlank()) {
+        val shelf = VoiceShelf(context)
+        if (voice.ref.isNotBlank() && shelf.selected(options.referenceDestination, voice.ref)) {
+            words = checkNotNull(shelf.entry(voice.ref)).words
+            require(!model.needsTranscript || words.isNotBlank()) { "该模型需要逐字原文" }
+            report("正在准备本机音色")
+            bytes = shelf.resolve(voice.ref, options, checkNotNull(cloud))
+        } else if (voice.ref.isNotBlank()) {
             words = references.transcript(settings.address, voice.ref)
             require(!model.needsTranscript || words.isNotBlank()) { "请重新选取参考音，并填写逐字原文" }
             references.serverId(voice.ref)?.let { id ->
@@ -272,12 +290,13 @@ internal constructor(
                 references.read(key)?.takeIf { runCatching { hubPcm(it).checkSample() }.isSuccess }
                     ?: run {
                         report("生成专属样音")
-                        val sample = request(body, key) { report("设计音色 · " + it) }
+                        val cost = HubSpeech.charge(words.characters(), settings.modelId, design = true, prices = options.prices)
+                        val sample = options.copy(sampleReceipt = onDesign).meterSample(cost) {
+                            request(body, key) { report("设计音色 · " + it) }
+                        }
                         sample.checkSample()
                         references.saveDesigned(key, sample)
-                        onDesign(
-                            HubSpeech.charge(words.characters(), settings.modelId, design = true)
-                        )
+                        shelf.remember(ShelfVoice("本机 Hub", key, model.label + " · " + key.take(6), words))
                         sample.wav()
                     }
         }
@@ -392,7 +411,7 @@ internal suspend fun hubCast(
                     a.name !in db.localVoices(ch.book)) {
                     val owner = db.seriesPeople(sid).match(a)?.actor
                     if (owner != null && owner.hubBinding(model.id) == old) {
-                        db.bindSeriesVoice(sid, owner.name, model.id, encoded, includeIndependent = false)
+                        db.bindSeriesVoice(sid, owner.name, model.id, encoded, includeIndependent = false, manual = false)
                         return@mapNotNull null
                     }
                 }

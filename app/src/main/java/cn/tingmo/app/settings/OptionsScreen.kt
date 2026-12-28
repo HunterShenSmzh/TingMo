@@ -80,12 +80,6 @@ fun Settings(vm: Reader) {
     var lab by remember { mutableStateOf(false) }
     if (lab) VoiceLab(vm) { lab = false }
     var template by rememberSaveable { mutableStateOf(false) }
-    var prices by rememberSaveable { mutableStateOf(false) }
-    if (prices)
-        PricesDialog(cfg.prices, { prices = false }) {
-            vm.draft = cfg.copy(prices = it)
-            prices = false
-        }
     val url = LocalUriHandler.current
     Bar("设置", if (vm.fromBook) vm::back else null) {
         ThemeButton(vm)
@@ -121,7 +115,6 @@ fun Settings(vm: Reader) {
                         url,
                         opened = opened,
                         show = { opened = if (it == opened) null else it },
-                        openPrices = { prices = true },
                         openLab = { lab = true },
                         openTemplate = { template = true },
                     )

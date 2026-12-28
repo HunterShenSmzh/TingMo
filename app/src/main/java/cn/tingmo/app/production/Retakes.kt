@@ -47,9 +47,14 @@ internal class RetakeCast(val roles: Map<String, Actor>, val solo: Boolean = fal
 internal class RetakeSource(private val db: Library, book: Long, cfg: Options) {
     val settings = db.forVolume(book, cfg)
     val rules = db.filters(book)
+    val routing = db.roleRouting(book, settings.copy(singleVoice = ""))
+    fun reader(c: Cue, cast: RetakeCast) = if (cast.solo) settings else routing[c.role]
+    fun runs(lines: List<Cue>, cast: RetakeCast) =
+        if (cast.solo) listOf(settings to lines) else routing.runs(lines)
     private val cast = RetakeCast(
         db.cast(book).associate { a ->
-            a.name to a.copy(voice = a.binding(cfg.externalVoice, cfg.voiceScope))
+            val reader = routing[a.name]
+            a.name to a.copy(voice = a.binding(reader.externalVoice, reader.voiceScope))
         }
     )
     val chapters = db.chapters(book)
@@ -68,9 +73,9 @@ internal class RetakeSource(private val db: Library, book: Long, cfg: Options) {
         return RetakeCast(roles, solo = true)
     }
 
-    fun prepare(c: Cue): Cue? {
+    fun prepare(c: Cue, cast: RetakeCast): Cue? {
         val next = c.copy(clip = "", duration = 0, size = 0)
-        if (rules.silences(next, settings)) return null
+        if (rules.silences(next, reader(c, cast))) return null
         return rules.forSpeech(next)
     }
 
@@ -88,7 +93,7 @@ internal class RetakeSource(private val db: Library, book: Long, cfg: Options) {
         val current = checkNotNull(castFor(ch, original)) { "请重新核对配音引擎和语言" }
         check(original.size == ids.size && original.all { valid(ch, it, current) }) { "录音或译稿已变化，请重新检查" }
         if (current.solo) {
-            val prepared = original.mapNotNull { c -> prepare(c)?.copy(clip = sourceKey(c)) }
+            val prepared = original.mapNotNull { c -> prepare(c, current)?.copy(clip = sourceKey(c)) }
             val repairs = continuousRetakes(ch, prepared, current)
             check(repairs.flatMap { it.places }.map { it.line }.toSet() == ids) { "旧录音或参数已变化，请重新检查" }
         }
@@ -98,7 +103,7 @@ internal class RetakeSource(private val db: Library, book: Long, cfg: Options) {
 
 // A per-line render key does not encode the old pause between two rows. Reconstruct
 // the former three-row batches and only offer a repair for matching recordings.
-private fun RetakeSource.continuousRetakes(ch: Chapter, same: List<Cue>, cast: RetakeCast): List<RetakeRow> {
+private fun RetakeSource.continuousRetakes(ch: Chapter, same: List<Cue>, cast: RetakeCast, settings: Options = this.settings): List<RetakeRow> {
     if (
         !settings.merge ||
             settings.provider.pcm == null ||
@@ -172,9 +177,10 @@ internal suspend fun Library.retakeList(book: Long, cfg: Options): RetakeList {
                 skipped++
                 continue
             }
-            val line = source.prepare(c)
+            val line = source.prepare(c, cast)
+            val reader = source.reader(c, cast)
             val request = line?.let {
-                cfg.provider.render(it, cast.voices.getValue(c.role), source.settings)
+                reader.provider.render(it, cast.voices.getValue(c.role), reader)
             }
             val current = request?.cacheKey?.digest() ?: SILENT_CLIP
             val legacy = stamp.isBlank() && oldVoice.isEmpty() && c.clip != SILENT_CLIP
@@ -201,7 +207,7 @@ internal suspend fun Library.retakeList(book: Long, cfg: Options): RetakeList {
                         legacy,
                     )
         }
-        rows += source.continuousRetakes(ch, same, cast)
+        for ((reader, group) in source.runs(same, cast)) rows += source.continuousRetakes(ch, group, cast, reader)
     }
     return RetakeList(rows, unchanged, skipped)
 }
@@ -226,6 +232,7 @@ internal suspend fun Library.planRetakes(
     var silent = 0
     var price = 0.0
     var length = 0L
+    var fishBytes = 0L
     var unpriced = false
     val byChapter = chosen.groupBy { it.chapter }
     check(source.chapters.map { it.id }.containsAll(byChapter.keys)) { "章节已移除" }
@@ -237,30 +244,34 @@ internal suspend fun Library.planRetakes(
         val reads = old.mapNotNull {
             // A verified local format switch does not change the requested performance.
             include(it.copy(clip = source.sourceKey(it), duration = 0, size = 0).toString())
-            source.prepare(it).also { spoken ->
+            source.prepare(it, cast).also { spoken ->
                 if (spoken == null) {
                     silent++
                     include("silent")
                 }
             }
         }
-        source.settings.checkSpokenLanguages(reads.map { it.lang })
-        for (take in Takes.plan(reads, cast.voices, source.settings)) {
-            include(take.hashes.joinToString())
-            if (cache.hit(take)) {
-                reused += take.cues.size
-                continue
+        for ((reader, group) in source.runs(reads, cast)) {
+            reader.checkSpokenLanguages(group.map { it.lang })
+            include(reader.productionRoute())
+            for (take in Takes.plan(group, cast.voices, reader)) {
+                include(take.hashes.joinToString())
+                if (cache.hit(take)) {
+                    reused += take.cues.size
+                    continue
+                }
+                requests++
+                val req = take.request
+                val charge =
+                    reader.speechCharge(
+                        req.characters,
+                        req.hubModel.ifEmpty { req.body.optString("model") },
+                    )
+                length += req.characters
+                if (reader.usesFish) fishBytes += req.characters
+                price += charge.high
+                unpriced = unpriced || charge.incomplete
             }
-            requests++
-            val req = take.request
-            val charge =
-                cfg.speechCharge(
-                    req.characters,
-                    req.hubModel.ifEmpty { req.body.optString("model") },
-                )
-            length += req.characters
-            price += charge.high
-            unpriced = unpriced || charge.incomplete
         }
     }
     val estimate =
@@ -273,6 +284,8 @@ internal suspend fun Library.planRetakes(
             unpriced,
             false,
             false,
+            readerSummary = source.routing.pins.readerSummary(cfg),
+            fishBytes = fishBytes,
         )
     include(estimate.toString())
     return RetakePlan(

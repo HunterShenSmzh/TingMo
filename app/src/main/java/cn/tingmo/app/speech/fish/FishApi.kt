@@ -101,7 +101,7 @@ internal class FishApi(client: OkHttpClient) {
     }
 
     // Public search results alone cannot establish that the key can synthesize speech.
-    suspend fun connect(settings: FishSettings): FishSettings {
+    suspend fun connect(settings: FishSettings, externalSamples: Boolean = false): FishSettings {
         settings.validate()
         val info = JSONObject(
             send(Request.Builder().url("https://api.fish.audio/apikey/self"), settings.key)
@@ -113,6 +113,7 @@ internal class FishApi(client: OkHttpClient) {
                 "此 Fish Audio 密钥没有语音合成权限（tts:write）"
             }
         }
+        if (externalSamples) return settings
         if (settings.design && scopes != null) {
             val permissions = (0 until scopes.length()).map { scopes.optString(it) }
             require("*" in permissions || permissions.containsAll(listOf("voice_design:write", "models:write", "models:read"))) {
@@ -290,16 +291,22 @@ internal class FishApi(client: OkHttpClient) {
         error("Fish Audio 正在准备音色，稍后继续即可，无需再次设计")
     }
 
-    suspend fun synthesize(cfg: FishSettings, body: JSONObject): ByteArray {
+    suspend fun synthesize(
+        cfg: FishSettings, body: JSONObject, reference: ByteArray? = null, words: String = "",
+    ): ByteArray {
         cfg.validate()
-        require(fishId.matches(body.getString("reference_id"))) { "请先选择 Fish Audio 音色" }
+        if (reference == null) require(fishId.matches(body.getString("reference_id"))) { "请先选择 Fish Audio 音色" }
         val format = body.getString("format")
         require(format == "mp3" || format == "pcm" && body.getInt("sample_rate") == 24000)
+        val payload = if (reference == null)
+            body.toString().toRequestBody("application/json; charset=utf-8".toMediaType())
+        else fishReferenceBody(body.getString("text"), format, reference, words)
+            .toRequestBody("application/msgpack".toMediaType())
         val request = Request.Builder()
             .url("https://api.fish.audio/v1/tts")
             .header("model", cfg.model.id)
             .header("Accept", if (format == "mp3") "audio/mpeg" else "audio/pcm")
-            .post(SubmitOnce(body.toString().toRequestBody("application/json; charset=utf-8".toMediaType())))
+            .post(SubmitOnce(payload))
         return send(request, cfg.key, format)
     }
 }

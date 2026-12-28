@@ -12,11 +12,11 @@ import org.json.JSONObject
 internal val HubModel.autoReference get() = tts && acceptsRef && !allowsPrompt
 
 internal val Options.autoHubReference
-    get() = usesHub && (hub.model.autoReference ||
-        hub.model.acceptsRef && (samples.primary != SampleSource.HUB || samples.hubModel.isNotBlank()))
+    get() = usesHub && !usesNativeHub && (hub.model.autoReference ||
+        hub.model.acceptsRef && (samples.primary != SampleSource.HUB || samples.hubModel.isNotBlank() || explicitSamples))
 
 private fun Options.sampleScope() =
-    if (samples.primary == SampleSource.HUB && samples.hubModel.isBlank()) ""
+    if (samples.primary == SampleSource.HUB && samples.hubModel.isBlank() && !explicitSamples) ""
     else samples.sourceKey(this)
 
 private fun Options.narratorKey() =
@@ -32,7 +32,7 @@ internal fun Options.savedHubSolo(context: Context, language: String = "Chinese"
     return hub.solo().withSampleLanguage(hub.model, language).copy(ref = saved, sourceId = refs.source(saved))
 }
 
-/** One queue and one Hub. A separate source is used only if selected by the user. */
+/** Local matching belongs to the reader Hub. Explicit sample providers can run elsewhere. */
 internal class HubAutoVoices(
     private val context: Context,
     private val settings: HubSettings,
@@ -224,11 +224,11 @@ internal class HubAutoVoices(
             refs.rememberDesigner(key, null)
         }
         for (source in options.samples.sources) {
-            if (source == SampleSource.HUB) break
+            if (source == SampleSource.HUB && !options.explicitSamples) break
             selected() // Check the target before contacting an external service.
             report("准备角色样音 · $who")
             try {
-                val sample = checkNotNull(api).externalSample(options, source, actor, language, sources)
+                val sample = checkNotNull(api).externalSample(options, source, actor, language, sources, context)
                 return keep(sample)
             } catch (e: CancellationException) {
                 throw e
@@ -238,6 +238,8 @@ internal class HubAutoVoices(
                 report("样音来源不可用，尝试备用来源 · $who")
             }
         }
+        if (options.explicitSamples && SampleSource.HUB in options.samples.sources)
+            throw IllegalStateException("「$who」没有可用的制样模型，请检查所选来源", lastFailure)
         if (preferred.isNotBlank()) generate(preferredOnly = true)?.let { return it }
         // The reader can still design its own sample if a requested source fails.
         if (model.allowsPrompt)
@@ -267,6 +269,8 @@ internal class HubAutoVoices(
         if (settings.reference.isNotBlank() && settings.reference !in used)
             return base.copy(ref = settings.reference)
         if (solo && !model.needsRef) return base
+        if (options.samples.primary == SampleSource.HUB)
+            throw IllegalStateException("「$who」缺少独立参考音，请检查 Hub 音色库或就绪模型", lastFailure)
         report("用手机离线语音准备参考音 · $who")
         try {
             return keep(offlineSample(actor, language, sources, fingerprints))

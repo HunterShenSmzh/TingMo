@@ -15,6 +15,7 @@ internal fun Options.speechDestination(designing: Boolean = false) =
     when {
         usesHub ->
             "朗读稿、指令及所用参考音 → $engineName · ${hub.address}（可能保留历史）"
+        usesFish && importsSamples -> "朗读稿、样音与样音原文 → $engineName"
         usesFish -> {
             val extra = if (designing) "、描述、试听词和角色名" else ""
             "朗读稿、音色 ID$extra → $engineName"
@@ -59,9 +60,9 @@ internal fun RevoiceConfirm(
     job: RevoicePlan,
     label: String,
     dismiss: () -> Unit,
+    cfg: Options = vm.options,
     start: () -> Unit,
 ) {
-    val cfg = vm.options
     val unpriced = cfg.speechCharge(1).incomplete
     val unit = if (cfg.usesFish) "字节" else "字符"
     AlertDialog(

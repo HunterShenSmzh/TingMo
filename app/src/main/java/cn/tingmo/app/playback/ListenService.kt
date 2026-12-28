@@ -38,6 +38,7 @@ data class Listening(
     val pacing: Int = Pacing.NORMAL,
     val sampleEnd: Int = 0,
     val textOnly: Boolean = false,
+    val minimumGap: Int = -1,
 ) {
     // A direct read is scoped to the confirmed range. An older multi-role plan must not run here.
     internal val canPrefetch get() = sampleEnd == 0 && !textOnly
@@ -54,10 +55,10 @@ data class Listening(
         return i to (t - window(i))
     }
 
-    fun retime(mode: Int): Listening {
-        val times = Pacing.times(lines, edges, mode)
+    fun retime(mode: Int, minimum: Int = minimumGap, expression: Boolean = false): Listening {
+        val times = Pacing.times(lines, edges, mode, minimum, speed, expression)
         val offset = (time - starts[index]).coerceIn(0, lines[index].duration)
-        return copy(starts = times, pacing = mode, time = times[index] + offset)
+        return copy(starts = times, pacing = mode, minimumGap = minimum, time = times[index] + offset)
     }
 
     val total
@@ -270,7 +271,10 @@ class ListenService : MediaSessionService() {
         }
     }
 
+    private var endedAt = 0L
+
     private fun atEnd() {
+        endedAt = SystemClock.elapsedRealtime()
         tick(true)
         val now = app.listening.value ?: return
         if (now.canGrow) {
@@ -310,7 +314,7 @@ class ListenService : MediaSessionService() {
                     enableAudioTrackPlaybackParams: Boolean,
                 ): DefaultAudioSink {
                     val silence =
-                        SilenceSkippingAudioProcessor(1_100_000L, .15f, 1_200_000L, 10, 140)
+                        SilenceSkippingAudioProcessor(Pacing.LONG_SILENCE_MS * 1000, .15f, 1_200_000L, 10, 140)
                     val chain =
                         DefaultAudioSink.DefaultAudioProcessorChain(
                             emptyArray(),
@@ -333,8 +337,8 @@ class ListenService : MediaSessionService() {
                 .setHandleAudioBecomingNoisy(true)
                 .setWakeMode(C.WAKE_MODE_LOCAL)
                 .build()
-        player.skipSilenceEnabled = prefs.getBoolean("skipLongSilence", false)
         baseSpeed = prefs.getFloat("speed", 1f)
+        applyShortening()
         applySpeed()
         val open =
             PendingIntent.getActivity(
@@ -482,6 +486,11 @@ class ListenService : MediaSessionService() {
         return lines.map { app.db.recording(it.clip).edges(deadline) }
     }
 
+    private fun minimumGap() = prefs.getInt("minimumGap", -1).coerceIn(-1, Pacing.MAX_GAP)
+
+    private fun timeline(lines: List<Cue>, edges: List<Edges?>, mode: Int) =
+        Pacing.times(lines, edges, mode, minimumGap(), baseSpeed, prefs.getBoolean("expression", true))
+
     private fun pacing() = prefs.getInt("pacing", Pacing.NORMAL).coerceIn(Pacing.labels.indices)
 
     private fun media(s: Listening, index: Int): MediaSource {
@@ -553,7 +562,7 @@ class ListenService : MediaSessionService() {
                             ch = chapter,
                             lines = all,
                             edges = edges,
-                            starts = Pacing.times(all, edges, now.pacing),
+                            starts = timeline(all, edges, now.pacing),
                             waiting = wake && added.isEmpty() && chapter.makingAudio && !reachedEnd,
                         )
                     app.listening.value = next
@@ -564,7 +573,11 @@ class ListenService : MediaSessionService() {
                         // Appending to an ended ExoPlayer queue needs an explicit seek.
                         if (ended) {
                             // Real time spent waiting already separates these two utterances.
-                            player.seekTo(now.lines.size, next.lead(now.lines.size))
+                            val lead = next.lead(now.lines.size)
+                            val elapsed = (SystemClock.elapsedRealtime() - endedAt).coerceAtLeast(0)
+                            val rate = if (prefs.getBoolean("expression", true)) moodSpeed(added.first().mood) else 1f
+                            val skip = minOf(lead, (elapsed * (baseSpeed * rate).coerceIn(.5f, 2.2f)).toLong())
+                            player.seekTo(now.lines.size, skip)
                             if (wake) player.play()
                         }
                     } else if (wake && (reachedEnd || !chapter.makingAudio)) {
@@ -651,7 +664,7 @@ class ListenService : MediaSessionService() {
                                 seek >= play.last().duration - 100
                         val edges = measure(play)
                         val mode = pacing()
-                        val timeline = Pacing.times(play, edges, mode)
+                        val timeline = timeline(play, edges, mode)
                         val at = if (ended) 0 else index - first
                         val ms = if (ended) 0L else seek.coerceIn(0L, play[at].duration)
                         Listening(
@@ -663,6 +676,7 @@ class ListenService : MediaSessionService() {
                             timeline[at] + ms,
                             edges = edges,
                             pacing = mode,
+                            minimumGap = minimumGap(),
                             sampleEnd = sampleEnd,
                             textOnly = textOnly,
                         )
@@ -773,7 +787,7 @@ class ListenService : MediaSessionService() {
         val ended = player.playbackState == Player.STATE_ENDED
         val waiting = ended && old.canGrow
         val replay = ended && !waiting
-        val retimed = old.retime(mode)
+        val retimed = old.copy(speed = baseSpeed).retime(mode, minimumGap(), prefs.getBoolean("expression", true))
         val next =
             if (replay) retimed.copy(index = 0, time = 0, playing = false, waiting = false)
             else retimed
@@ -795,21 +809,36 @@ class ListenService : MediaSessionService() {
         tick(false)
     }
 
+    private fun applyShortening() {
+        player.skipSilenceEnabled = prefs.getBoolean("skipLongSilence", false) &&
+            Pacing.canShorten(minimumGap(), baseSpeed, prefs.getBoolean("expression", true))
+    }
+
     fun shorten(on: Boolean) {
         prefs.edit { putBoolean("skipLongSilence", on) }
-        player.skipSilenceEnabled = on
+        applyShortening()
+    }
+
+    fun minimumGap(ms: Int) {
+        require(ms in 0..Pacing.MAX_GAP)
+        if (minimumGap() == ms) return
+        prefs.edit { putInt("minimumGap", ms) }
+        applyShortening()
+        pacing(pacing(), true)
     }
 
     fun speed(rate: Float) {
         baseSpeed = rate
         applySpeed()
         prefs.edit { putFloat("speed", rate) }
-        tick(false)
+        applyShortening()
+        if (minimumGap() != 0) pacing(pacing(), true) else tick(false)
     }
 
     fun expression(on: Boolean) {
         prefs.edit { putBoolean("expression", on) }
-        applySpeed()
+        applyShortening()
+        if (minimumGap() != 0) pacing(pacing(), true) else applySpeed()
     }
 
     fun sleep(minutes: Int) {

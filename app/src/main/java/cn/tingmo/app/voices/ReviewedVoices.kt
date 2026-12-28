@@ -22,7 +22,7 @@ internal class ReviewedVoices {
         private set
 
     fun include(missing: List<Actor>, cfg: Options, created: Int = 0) {
-        if (cfg.singleVoice.isNotBlank()) return
+        if (cfg.singleVoice.isNotBlank() || cfg.importsSamples) return
         for (actor in missing.sortedWith(voiceOrder)) {
             if (!seen.add(actor.name)) continue
             if (cfg.usesFish) {

@@ -470,6 +470,7 @@ class ScreenTest {
         ui.onNodeWithText("随情绪微调语速").assertExists()
         ui.onNodeWithText("缩短长静音").assertExists()
         ui.onNodeWithText("句间停顿").assertExists()
-        ui.onNodeWithText("自然").assertIsSelected()
+        ui.onNodeWithContentDescription("句间停顿").performScrollTo().assertIsDisplayed()
+        ui.onNodeWithText("325 毫秒").assertIsDisplayed()
     }
 }

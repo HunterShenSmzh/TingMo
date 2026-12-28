@@ -147,7 +147,7 @@ fun ArchivePanel(vm: Reader) {
                     vm.preferences = ReadingSettings(vm.app)
                     vm.textRevision++
                     if (h.spec.settings) {
-                        vm.options = vm.io { vm.app.vault.read() }
+                        vm.options = vm.io { vm.app.vault.activeOptions() }
                         vm.draft = vm.options
                     }
                     vm.go(Screen.Home)

@@ -23,7 +23,7 @@ internal fun HubServiceFields(vm: Reader) {
     var tools by remember { mutableStateOf(false) }
     var catalog by remember(h.address) { mutableStateOf<HubCatalog?>(null) }
     fun update(value: HubSettings) {
-        vm.draft = vm.draft.copy(hub = value)
+        vm.draft = vm.draft.selectReader(vm.draft.copy(hub = value))
     }
     OutlinedTextField(
         h.address,
@@ -229,6 +229,10 @@ private fun HubReference(
     val model = h.model
     if (!model.acceptsRef) return
     var importing by remember(address, model.id) { mutableStateOf(false) }
+    if (!emotion && address.isNotBlank()) {
+        val opt = (if (h == vm.draft.hub) vm.draft else vm.options).copy(provider = HubSpeech, hub = h)
+        VoiceShelfPicker(vm, opt, ref) { save(it.key) }
+    }
     if (ref.isBlank()) {
         if (address.isBlank()) Hint("请先填写服务器地址")
         OutlinedButton({ importing = true }, enabled = address.isNotBlank()) {
@@ -236,7 +240,8 @@ private fun HubReference(
         }
     } else {
         val server = remember(ref) { HubReferences(vm.app).serverId(ref) != null }
-        Hint(if (server) "已选 Hub 音色库参考音" else "已选本机参考音，合成时上传到当前 Hub")
+        if (VoiceShelf(vm.app).entry(ref) == null)
+            Hint(if (server) "已选 Hub 音色库参考音" else "已选本机参考音，合成时上传到当前 Hub")
         Row {
             TextButton({ importing = true }) { Text("更换参考音") }
             TextButton({ save("") }) { Text("取消引用") }
@@ -344,7 +349,7 @@ private fun HubReference(
             )
         Hint("试听或制作时将向 $address 发送所用参考音或音色库编号及原文。")
         MainButton(
-            "同意并使用",
+            "使用参考音",
             Modifier.fillMaxWidth(),
             (data != null || selected != null) &&
                 (!model.needsTranscript || words.isNotBlank()) &&
@@ -491,7 +496,7 @@ private fun HubPresets(model: HubModel, selected: String, pick: (String) -> Unit
 internal fun HubVoiceSettings(vm: Reader) {
     val h = vm.draft.hub
     fun update(value: HubSettings) {
-        vm.draft = vm.draft.copy(hub = value)
+        vm.draft = vm.draft.selectReader(vm.draft.copy(hub = value))
     }
     Panel {
         val m = h.model
@@ -525,7 +530,6 @@ internal fun HubVoiceSettings(vm: Reader) {
                 else ->
                     Hint("新角色优先匹配 Hub 音色库，缺少时由同服模型制样。")
             }
-            if (m.autoReference) Hint("无参考音时可上传手机离线朗读的固定样句。")
         }
         HubTry(vm, h, h.solo(), narrator = true)
         if (m.allowsPrompt) {
@@ -562,9 +566,9 @@ internal fun HubActorDialog(
     actor: Actor,
     pick: ((String) -> Unit)? = null,
     data: PageData = vm.data,
+    cfg: Options = vm.options,
     close: () -> Unit,
 ) {
-    val cfg = vm.options
     val model = cfg.hub.model
     val first = remember(actor, model.id) { HubVoice.forActor(actor, cfg.hub) }
     var name by remember { mutableStateOf(actor.name) }

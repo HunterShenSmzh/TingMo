@@ -57,19 +57,20 @@ internal fun Library.checkReviewed(
         "${prefix}与当前配音模式不一致，请先核对设置"
     }
     if (cfg.singleVoice.isNotBlank()) return emptyList()
+    val routing = roleRouting(c.book, cfg)
     val speakers =
-        lines.filterNot { hasClip(it) || rules.silences(it, cfg) }.mapTo(hashSetOf()) { it.role }
+        lines.filterNot { hasClip(it) || rules.silences(it, routing[it.role]) }.mapTo(hashSetOf()) { it.role }
     val missing =
         (people ?: cast(c.book)).filter {
-            it.name in speakers && it.binding(cfg.externalVoice, cfg.voiceScope).isBlank()
+            val reader = routing[it.name]
+            it.name in speakers && it.binding(reader.externalVoice, reader.voiceScope).isBlank()
         }
-    if (!cfg.externalVoice)
-        missing
-            .firstOrNull { it.designPending }
+    missing
+            .firstOrNull { !routing[it.name].externalVoice && it.designPending }
             ?.let {
                 error("$prefix · 「${it.name}」上次创建音色的结果不明，请先在声音工作室同步核对，避免重复创建。")
             }
-    return missing
+    return missing.filter { routing[it.name].readerId == cfg.readerId }
 }
 
 internal data class ScriptPlace(val chapter: Long, val line: Int)

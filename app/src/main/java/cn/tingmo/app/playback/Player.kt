@@ -18,6 +18,9 @@ import androidx.compose.ui.graphics.*
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.*
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.buildAnnotatedString
@@ -368,7 +371,7 @@ private fun ColumnScope.PlayerTranscript(
                         val longActive = layout != null && layout.lineCount >= 5
                         val text = buildAnnotatedString {
                             append(block.text)
-                            if (longActive && layout != null && length > 0) {
+                            if (longActive && length > 0) {
                                 val at = (fraction * length).toInt().coerceIn(0, length - 1)
                                 val line = layout.getLineForOffset(at)
                                 addStyle(
@@ -515,21 +518,36 @@ private fun PlaybackSettings(
             )
         }
         LevelSetting(vm)
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            itemVerticalAlignment = Alignment.CenterVertically,
-        ) {
-            Heading("句间停顿", size = 16)
-            Hint("原音保留录音本身的停顿")
+        var gap by remember(s.minimumGap, s.pacing) {
+            mutableIntStateOf(if (s.minimumGap < 0) Pacing.legacyGap(s.pacing) else s.minimumGap)
         }
-        Chips(Pacing.labels, s.pacing) { deck?.pacing(it) }
+        val gapLabel = if (gap == 0) "原音" else "$gap 毫秒"
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("句间停顿", Modifier.weight(1f))
+            Text(gapLabel, color = colors.primary)
+        }
+        Slider(
+            modifier = Modifier.semantics {
+                contentDescription = "句间停顿"
+                stateDescription = gapLabel
+            },
+            value = gap.toFloat(),
+            onValueChange = { gap = (it / 25 + .5f).toInt() * 25 },
+            valueRange = 0f..Pacing.MAX_GAP.toFloat(),
+            steps = Pacing.MAX_GAP / 25 - 1,
+            onValueChangeFinished = { deck?.minimumGap(gap) },
+        )
         var shorten by remember {
             mutableStateOf(
                 vm.app.getSharedPreferences("listen", 0).getBoolean("skipLongSilence", false)
             )
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("缩短长静音", Modifier.weight(1f))
+            Text(
+                if (shorten && !Pacing.canShorten(gap, s.speed, express)) "缩短长静音 · 暂停以保留句间停顿"
+                else "缩短长静音",
+                Modifier.weight(1f),
+            )
             Switch(
                 shorten,
                 {

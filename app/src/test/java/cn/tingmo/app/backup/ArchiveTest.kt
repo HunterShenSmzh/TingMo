@@ -488,6 +488,23 @@ class ArchiveTest {
     }
 
     @Test
+    fun roleReaderAndManualOriginTravelWithBookWithoutServiceKeys() {
+        Library(app).use { db ->
+            val book = db.add(Importer.text("夜航", "天空晴朗。"))
+            val cfg = Options(hub = HubSettings(address = "127.0.0.1:9001"))
+            val reader = RoleReader("hub:$BREEZE_MODEL")
+            db.changeActor(book, Actor(NARRATOR, voice = "manual-voice", locked = true))
+            db.setRoleReader(book, NARRATOR, reader, cfg)
+            val copy = db.backup(ArchiveSpec(false, true, false))
+            db.setRoleReader(book, NARRATOR, null, cfg)
+            assertTrue(db.roleReaders(book).isEmpty())
+            LocalArchive.restore(app, db, copy.inputStream())
+            assertEquals(reader, db.roleReaders(book)[NARRATOR])
+            assertTrue(db.roleOrigins(book).getValue(NARRATOR).single().manual)
+        }
+    }
+
+    @Test
     fun fullRoundTripWithCredentialsDisabled() {
         Library(app).use { db ->
             val ch = db.prepare()

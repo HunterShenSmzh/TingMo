@@ -46,10 +46,6 @@ internal fun MiMoTextFields(vm: Reader) {
     WrappedChips(modelLabels, ids.indexOf(m.textModel)) {
         vm.draft = vm.draft.copy(mimo = m.copy(textModel = ids[it]))
     }
-    val c = m.chat
-    SettingDetails("查看文字单价") {
-        Hint("每百万 Token 输入 ¥${c.input}，缓存命中 ¥${c.cached}，输出 ¥${c.output}。")
-    }
     OutlinedButton({ vm.save(4) }, enabled = m.key.isNotBlank() && !vm.working, shape = small) {
         Text("保存并测试")
     }
@@ -64,9 +60,7 @@ internal fun MiMoSpeechFields(vm: Reader) {
     MiMoKey(vm)
     WrappedChips(MiMoMode.entries.map { it.label }, m.mode.ordinal) {
         val mode = MiMoMode.entries[it]
-        val sources = if (mode == MiMoMode.CLONE && cfg.samples.primary == SampleSource.HUB)
-            cfg.samples.copy(primary = SampleSource.MIMO) else cfg.samples
-        vm.draft = cfg.copy(mimo = m.copy(mode = mode), samples = sources)
+        vm.draft = cfg.selectReader(cfg.copy(mimo = m.copy(mode = mode)))
     }
     when (m.mode) {
         MiMoMode.PRESET -> {
@@ -77,12 +71,14 @@ internal fun MiMoSpeechFields(vm: Reader) {
         }
         MiMoMode.DESIGN -> Hint("逐句设计。跨卷固定声线可用「参考音克隆」。")
         MiMoMode.CLONE ->
-            if (cfg.samples.primary == SampleSource.HUB)
-                Hint("请在「服务」选择外部样音来源。", tint = colors.error)
+            if (cfg.narratorRef.isNotEmpty()) Hint("旁白样音随正文发送给 MiMo。")
+            else if (cfg.referenceSources.isEmpty())
+                Hint("请在「服务」指定制样模型。", tint = colors.error)
             else Hint("样音来自${cfg.samples.primary.label}，随每句正文发给 MiMo，请确认授权。")
     }
     Field(if (m.mode == MiMoMode.DESIGN) "旁白音色描述" else "朗读风格 · 可留空", m.direction, 2) {
         vm.draft = cfg.copy(mimo = m.copy(direction = it.take(1200)))
     }
-    CustomTry(vm, cfg, cfg.tts.solo(), NARRATOR)
+    val voice = if (m.mode == MiMoMode.CLONE) NarratorShelf(vm) else null
+    CustomTry(vm, cfg, voice ?: cfg.tts.solo(), NARRATOR)
 }

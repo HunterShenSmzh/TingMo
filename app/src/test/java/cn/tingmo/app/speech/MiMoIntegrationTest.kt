@@ -6,6 +6,7 @@ import java.util.Base64
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.TimeUnit
 import javax.crypto.spec.SecretKeySpec
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
@@ -77,6 +78,37 @@ class MiMoIntegrationTest {
         val data = Base64.getEncoder().encodeToString(wave(index))
         replies.add(MockResponse().setHeader("Content-Type", "application/json")
             .setBody("""{"choices":[{"index":0,"finish_reason":"$finish","message":{"role":"assistant","audio":{"data":"$data"}}}]}"""))
+    }
+
+    @Test fun libraryDefersFirstUseAndSharesOnlyWithChosenModels() = runBlocking {
+        val shelf = VoiceShelf(app)
+        val cfg = options(MiMoMode.CLONE).copy(sampleStore = CustomReferences(app))
+        val pick = shelf.catalog(db, cfg).first { it.origin == "MiMo" && it.id == "冰糖" }
+        assertEquals(0, server.requestCount)
+        shelf.choose(pick, cfg.referenceDestination)
+        assertEquals(0, server.requestCount)
+        answer(3)
+        val bytes = kotlinx.coroutines.coroutineScope {
+            List(4) { async { shelf.resolve(pick.key, cfg, api) } }.map { it.await() }
+        }
+        for (audio in bytes) assertArrayEquals(wave(3), audio)
+        assertEquals(1, server.requestCount)
+        val original = JSONObject(server.takeRequest().body.readUtf8())
+        assertEquals(MiMoMode.PRESET.id, original.getString("model"))
+        assertEquals("冰糖", original.getJSONObject("audio").getString("voice"))
+        val other = cfg.copy(provider = HubSpeech, hub = HubSettings(address = "127.0.0.1:8011"))
+        assertTrue(runCatching { shelf.resolve(pick.key, other, api) }.isFailure)
+        shelf.choose(pick, other.referenceDestination)
+        assertArrayEquals(wave(3), VoiceShelf(app).resolve(pick.key, other, api))
+        assertEquals(1, server.requestCount)
+        val voice = CustomVoice("", "", ref = pick.key, transcript = pick.words, sourceId = "shelf:" + pick.key)
+        val request = MiMoSpeech.render(Cue(1, "这句话不能用来制样。"), voice.encode(), cfg)
+        answer(4)
+        MiMoSpeech.synthesize(api, request, cfg)
+        val spoken = JSONObject(server.takeRequest().body.readUtf8())
+        assertEquals(MiMoMode.CLONE.id, spoken.getString("model"))
+        assertTrue(spoken.getJSONObject("audio").getString("voice").endsWith(Base64.getEncoder().encodeToString(wave(3))))
+        assertEquals(2, server.requestCount)
     }
 
     private fun answerScript(script: String) {

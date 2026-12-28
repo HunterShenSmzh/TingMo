@@ -12,7 +12,6 @@ import kotlinx.coroutines.sync.withLock
 
 internal const val FISH_DESIGN_MODEL = "voice-design-1"
 internal const val FISH_CLONE_BYTES = 32 * 1024 * 1024
-private const val DESIGN_USD = 0.01
 private const val DESIGN_PENDING = "fish-design-pending-v1"
 internal val fishRanks = listOf("主角", "主角和配角", "全部具名角色")
 internal fun fishLanguage(lang: String) =
@@ -26,14 +25,14 @@ internal fun FishSettings.designCharge(): Charge {
     val rate = rateValue(exchange)
     return Charge(
         Meter(ServiceKind.TTS, "Fish Audio", FISH_DESIGN_MODEL, "次"), 1,
-        DESIGN_USD * (rate ?: 0.0),
-        origin = if (rate == null) UsageOrigin.UNPRICED else UsageOrigin.LOCAL,
+        designUsd * (rate ?: 0.0),
+        origin = if (designUsd != 0.0 && rate == null) UsageOrigin.UNPRICED else UsageOrigin.LOCAL,
     )
 }
 
 internal fun FishSettings.designCost(n: Int): String =
-    java.math.BigDecimal.valueOf(DESIGN_USD).multiply(n.toBigDecimal()).stripTrailingZeros().toPlainString() + " 美元" +
-        (rateValue(exchange)?.let { "（约 " + (n * it * DESIGN_USD).yuan() + "）" } ?: "")
+    java.math.BigDecimal.valueOf(designUsd).multiply(n.toBigDecimal()).stripTrailingZeros().toPlainString() + " 美元" +
+        (rateValue(exchange)?.let { "（约 " + (n * it * designUsd).yuan() + "）" } ?: "")
 
 private fun Options.checkFishDesignBudget() {
     check((allowance?.cap ?: 0.0) == 0.0 || !fish.designCharge().incomplete) {

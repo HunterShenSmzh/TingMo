@@ -31,6 +31,7 @@ class Vault internal constructor(context: Context, private val secret: () -> Sec
     constructor(context: Context) : this(context, { deviceKey("tingmo-api-v1") })
 
     private val prefs = context.getSharedPreferences("options", Context.MODE_PRIVATE)
+    private val shelf = VoiceShelf(context)
 
     private fun encrypt(value: String, scope: String = ""): String {
         if (value.isBlank()) return ""
@@ -132,6 +133,8 @@ class Vault internal constructor(context: Context, private val secret: () -> Sec
                 ),
         )
 
+    internal fun activeOptions() = read().restoreSource()
+
     private fun voiceMode(key: String) =
         VoiceMode.entries.firstOrNull { it.name == value(key) } ?: VoiceMode.CUSTOM
 
@@ -183,8 +186,10 @@ class Vault internal constructor(context: Context, private val secret: () -> Sec
         o.fish.validate()
         o.mimo.validate(o.usesMimo || o.textApi == TextApi.MIMO)
         o.samples.validate(o)
-        if (o.usesCustom && o.tts.requiresAudio)
-            require(o.samples.primary != SampleSource.HUB) { "克隆或参考音模板需要选择 MiMo、Fish 或自定义免费样音来源" }
+        if (o.narratorRef.isNotEmpty()) {
+            require(o.shelfNarrator(shelf) != null) { "请重新选择旁白样音" }
+        } else if (o.usesCustom && o.tts.requiresAudio)
+            require(o.referenceSources.isNotEmpty()) { "克隆或参考音模板需要指定样音来源" }
         if (o.usesCustom) o.tts.validate()
         if (o.textApi != TextApi.DEEPSEEK) o.chat.validate(o.textApi)
         o.validateApiSecrets()

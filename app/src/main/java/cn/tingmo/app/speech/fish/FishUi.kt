@@ -49,20 +49,16 @@ internal fun FishServiceFields(vm: Reader) {
             }
         }
     }
-    Hint(fish.model.price + "。API 余额独立于网页积分。")
-    if (fish.design) Hint("自动设计已开，每个新音色 0.01 美元。")
-    if (!fish.model.free || fish.design) {
-        Field("1 美元折合人民币（预算用）", fish.exchange, number = true) {
-            update(fish.copy(exchange = it.trim().take(15)))
-        }
-        if (fish.exchange.isBlank()) Hint("未填汇率时，人民币预算任务暂停。")
-    }
-    Hint("默认旁白 · " + if (fish.voice.isBlank()) "保存时自动选声" else fish.narrator().fishLabel())
+    if (fish.design && !cfg.importsSamples) Hint("自动设计已开，每个新音色 ${fish.designUsd.decimal()} 美元。")
+    val narrator = cfg.shelfNarrator(remember { VoiceShelf(vm.app) }) ?: fish.narrator()
+    Hint("默认旁白 · " + if (cfg.autoFishSolo) cfg.samples.primary.label
+        else if (narrator.id.isBlank() && !narrator.fishReference) "保存时自动选声" else narrator.fishLabel())
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         OutlinedButton({ vm.save(5) }, Modifier.weight(1f), shape = small,
             enabled = fish.key.isNotBlank() && vm.busy.isEmpty()) { Text("保存并连接") }
         FishPickerButton(vm, cfg, fish.narrator(), Modifier.weight(1f), "选旁白") {
-            update(fish.copy(voice = it.id, title = it.prompt))
+            vm.draft = cfg.copy(fish = fish.copy(voice = it.id, title = it.prompt),
+                samples = cfg.samples.copy(narrators = cfg.samples.narrators - fishScope))
         }
     }
 }
@@ -72,10 +68,16 @@ internal fun FishVoiceSettings(vm: Reader) {
     val cfg = vm.draft
     val fish = cfg.fish
     Heading("Fish Audio · 旁白")
-    FishVoiceChoice(vm, cfg, fish.narrator()) { v ->
-        vm.draft = cfg.copy(fish = fish.copy(voice = v.id, title = v.prompt))
+    val selected = NarratorShelf(vm)
+    FishVoiceChoice(vm, cfg, selected ?: fish.narrator()) { v ->
+        vm.draft = cfg.copy(fish = fish.copy(voice = v.id, title = v.prompt),
+            samples = cfg.samples.copy(narrators = cfg.samples.narrators - fishScope))
     }
     HorizontalDivider()
+    if (cfg.importsSamples) {
+        Hint("新角色 · " + cfg.samples.primary.label)
+        return
+    }
     Toggle("自动设计专属音色", fish.design) {
         vm.draft = cfg.copy(fish = fish.copy(design = it))
     }
@@ -90,9 +92,9 @@ internal fun FishVoiceSettings(vm: Reader) {
         WrappedChips(limits.map { "$it 个" }, limits.indexOf(fish.designLimit)) {
             vm.draft = cfg.copy(fish = fish.copy(designLimit = limits[it]))
         }
-        Hint("设计成功每个 0.01 美元，上限 ${fish.designCost(fish.designLimit)}。拟写与朗读另计。", tint = colors.primary)
-        if (fish.exchange.isEmpty()) Hint("人民币预算需在「服务」填写汇率。")
-    } else Hint("设计每个 0.01 美元，免费朗读也收设计费。")
+        Hint("设计成功每个 ${fish.designUsd.decimal()} 美元，上限 ${fish.designCost(fish.designLimit)}。拟写与朗读另计。", tint = colors.primary)
+        if (fish.exchange.isEmpty()) Hint("人民币预算需在「本地费率」填写汇率。")
+    } else Hint("设计每个 ${fish.designUsd.decimal()} 美元，免费朗读也收设计费。")
     Toggle(if (fish.design) "其余角色自动匹配公用音色" else "为新角色自动匹配公用音色", fish.auto) {
         vm.draft = cfg.copy(fish = fish.copy(auto = it))
     }
@@ -112,7 +114,8 @@ internal fun FishVoiceChoice(
     var designing by remember { mutableStateOf(false) }
     var cloning by remember { mutableStateOf(false) }
     val label = when {
-        voice.id.isNotBlank() -> voice.fishLabel()
+        voice.id.isNotBlank() || voice.fishReference -> voice.fishLabel()
+        cfg.importsSamples -> cfg.samples.primary.label
         actor.name == NARRATOR && book == 0L -> "留空保存时自动选旁白"
         actor.name == NARRATOR || !cfg.fish.design && !cfg.fish.auto -> "制作时沿用默认旁白"
         else -> "制作时自动选声"
@@ -136,7 +139,7 @@ internal fun FishVoiceChoice(
         set(it)
         cloning = false
     }
-    if (!designing && !cloning && fishId.matches(voice.id)) CustomTry(vm, cfg, voice, actor.name)
+    if (!designing && !cloning && (fishId.matches(voice.id) || voice.fishReference)) CustomTry(vm, cfg, voice, actor.name)
 }
 
 @Composable

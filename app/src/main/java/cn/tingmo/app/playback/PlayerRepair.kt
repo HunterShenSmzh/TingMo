@@ -21,6 +21,7 @@ internal fun PlayerRepair(vm: Reader, point: RepairPoint, dismiss: () -> Unit) {
                 ch = vm.db.chapter(chapter.id),
                 lines = vm.db.lines(chapter.id),
                 people = vm.db.cast(book.id),
+                readers = vm.db.roleReaders(book.id),
                 series = vm.db.seriesFor(book.id),
                 voices = (vm.db.personal(vm.options.moss) + vm.db.voices()).distinctBy { it.id },
             )
@@ -44,12 +45,7 @@ internal fun PlayerRepair(vm: Reader, point: RepairPoint, dismiss: () -> Unit) {
     when {
         panel == 1 -> CueEditor(vm, ch, line, page.people) { panel = 0 }
         panel == 2 && actor != null -> {
-            when {
-                vm.options.usesHub -> HubActorDialog(vm, actor, data = page) { panel = 0 }
-                vm.options.usesCustom || vm.options.usesFish ->
-                    CustomActorDialog(vm, actor, data = page) { panel = 0 }
-                else -> ActorDialog(vm, actor, page) { panel = 0 }
-            }
+            EditRoleVoice(vm, actor, page) { panel = 0 }
         }
         else -> Modal("第 ${line.id} 句 · ${line.role}", { if (!busy) close() }) {
             var expand by remember { mutableStateOf(false) }

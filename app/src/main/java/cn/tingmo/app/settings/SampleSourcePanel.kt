@@ -13,16 +13,19 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 
 @Composable
-private fun SourceChoice(
+internal fun SourceChoice(
     title: String,
     selected: SampleSource?,
     choices: List<SampleSource?>,
+    nativeFish: Boolean = false,
+    preferred: SampleSource? = null,
     select: (SampleSource?) -> Unit,
 ) {
+    fun name(source: SampleSource?) = if (nativeFish && source == SampleSource.FISH) "Fish Audio" else source?.label ?: "不启用"
     var open by remember { mutableStateOf(false) }
     OutlinedButton({ open = true }, Modifier.fillMaxWidth(), shape = small) {
         Text(title, Modifier.weight(1f), color = colors.onSurface)
-        Text(selected?.label ?: "不启用")
+        Text(name(selected))
         Icon(Icons.Rounded.ExpandMore, null)
     }
     if (open) Modal(title, { open = false }) {
@@ -40,7 +43,8 @@ private fun SourceChoice(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     RadioButton(selected == source, onClick = null)
-                    Text(source?.label ?: "不启用", Modifier.padding(start = 12.dp))
+                    Text(name(source), Modifier.padding(start = 12.dp).weight(1f))
+                    if (preferred != null && source == preferred) Hint("推荐", tint = colors.primary)
                 }
             }
         }
@@ -52,31 +56,54 @@ internal fun SampleSourcePanel(vm: Reader, cfg: Options) {
     val s = cfg.samples
     fun update(next: SampleSettings) { vm.draft = vm.draft.copy(samples = next) }
     fun custom(next: CustomTts) { update(s.copy(custom = next)) }
-    SourceChoice("首选来源", s.primary, SampleSource.entries) { source ->
-        if (source != null) update(s.copy(primary = source, fallback = null))
-    }
-    if (s.primary != SampleSource.HUB) {
-        val available = SampleSource.entries.filter { it != SampleSource.HUB && it != s.primary }
-        SourceChoice("失败时改用", s.fallback, listOf(null) + available) {
-            update(s.copy(fallback = it))
-        }
-        Hint("向所选接口发送固定样句、音色 ID 或匿名特征。样音交给正文模型，请确认授权和免费额度。")
+    val choices = SampleSource.entries.sortedBy { it != cfg.recommendedSource }
+    SourceChoice("首选来源", s.primary, choices, nativeFish = cfg.usesFish, preferred = cfg.recommendedSource.takeUnless { cfg.provider === CustomSpeech }) { source ->
+        if (source != null) vm.draft = cfg.chooseSamples(source)
     }
     when {
-        cfg.usesCustom && cfg.tts.requiresAudio && s.primary == SampleSource.HUB ->
-            Hint("正文需要参考音，请选择外部来源。", tint = colors.error)
-        cfg.usesMimo && !cfg.tts.requiresAudio -> Hint("MiMo 仅在「参考音克隆」时使用样音。")
-        cfg.provider == CustomSpeech && !cfg.custom.requiresAudio ->
-            Hint("正文模板加入 {{reference_audio}} 即可使用样音，样句用 {{reference_text}}。")
-        cfg.provider == CustomSpeech -> Hint("正文接口将接收 Base64 WAV。")
-        !cfg.usesMimo && !(cfg.usesHub && cfg.hub.model.acceptsRef) -> Hint("当前朗读无需样音。")
+        cfg.provider === MossSpeech && !cfg.importsSamples -> {
+            Toggle("自动设计专属音色", cfg.casting.enabled) {
+                vm.draft = cfg.copy(casting = cfg.casting.copy(enabled = it))
+            }
+            return
+        }
+        cfg.usesFish && !cfg.importsSamples -> {
+            Toggle("自动设计专属音色 · 付费", cfg.fish.design) {
+                vm.draft = cfg.copy(fish = cfg.fish.copy(design = it))
+            }
+            return
+        }
+        cfg.usesHub && !cfg.hub.model.acceptsRef -> {
+            if (s.primary != cfg.recommendedSource) Hint("该朗读模型不接收参考音", tint = colors.error)
+            return
+        }
+        cfg.provider === CustomSpeech && !cfg.custom.requiresAudio ->
+            Hint("正文模板需要 {{reference_audio}}")
+        cfg.usesMimo && !cfg.tts.requiresAudio -> return
+    }
+    SourceChoice("失败时改用", s.fallback, listOf(null) + choices.filter { it != s.primary }) {
+        vm.draft = cfg.chooseSamples(s.primary, it)
+    }
+    @Composable
+    fun hubAddress() {
+        Field("制样 Hub 地址", s.designerAddress) {
+            val next = s.copy(designerAddress = it.trim())
+            vm.draft = cfg.copy(samples = next).chooseSamples(s.primary, s.fallback)
+        }
+        if (s.designerAddress.isBlank() && cfg.hub.address.isNotBlank()) Hint("默认 ${cfg.hub.address}")
     }
     @Composable
     fun fields(source: SampleSource) {
         when (source) {
+            SampleSource.MOSS -> {
+                ApiKeyField(cfg.moss, "MOSS 共用") { vm.draft = vm.draft.copy(moss = it.trim()) }
+            }
+            SampleSource.BREEZE, SampleSource.OMNI, SampleSource.QWEN, SampleSource.QWEN_PRESET,
+            SampleSource.IRODORI -> {
+                hubAddress()
+            }
             SampleSource.MIMO -> {
                 MiMoKey(vm)
-                Hint("MiMo V2.5 TTS 限时免费，以小米账单为准。")
             }
             SampleSource.FISH -> {
                 ApiKeyField(cfg.fish.key, "Fish 共用") {
@@ -104,19 +131,31 @@ internal fun SampleSourcePanel(vm: Reader, cfg: Options) {
                 Hint("需同步返回 2 至 20 秒的 WAV 或 MP3。第三方计费请自行核实。")
             }
             SampleSource.HUB -> {
-                WrappedChips(listOf("自动选择") + helperModels.map { HubModels.get(it).label },
-                    helperModels.indexOf(s.hubModel) + 1) {
-                    update(s.copy(hubModel = helperModels.getOrNull(it - 1).orEmpty()))
+                if (!cfg.usesHub || s.primary == SampleSource.HUB) hubAddress()
+                @Composable
+                fun priority() {
+                    WrappedChips(listOf("自动选择") + helperModels.map { HubModels.get(it).label },
+                        helperModels.indexOf(s.hubModel) + 1) {
+                        update(s.copy(hubModel = helperModels.getOrNull(it - 1).orEmpty()))
+                    }
                 }
-                Hint("优先使用所选模型，失败后尝试同一 Hub 其他就绪实例。")
+                if (source in s.sources) {
+                    val label = s.hubModel.takeIf { it.isNotBlank() }?.let { HubModels.get(it).label } ?: "自动"
+                    SettingDetails("优先模型 · $label") { priority() }
+                } else priority()
             }
         }
     }
     key(s.primary) { fields(s.primary) }
     s.fallback?.let { source ->
-        key(source) { SettingDetails("配置备用来源") { fields(source) } }
+        key(source) {
+            SettingDetails("配置备用来源") {
+                cfg.sampleRates(source)?.let { RateButton(vm, it) }
+                fields(source)
+            }
+        }
     }
-    if (cfg.usesHub && s.primary != SampleSource.HUB) {
+    if (cfg.usesHub && SampleSource.HUB !in s.sources && !cfg.usesNativeHub) {
         SettingDetails("Hub 最后备用模型") { fields(SampleSource.HUB) }
     }
 }

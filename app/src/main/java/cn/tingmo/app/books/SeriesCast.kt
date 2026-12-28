@@ -111,7 +111,8 @@ private fun Actor.fillMissing(other: Actor): Actor {
 
 internal fun Library.localVoices(book: Long): Set<String> =
     readableDatabase
-        .rawQuery("SELECT name FROM series_local WHERE book=?", arrayOf(book.toString()))
+        .rawQuery("SELECT name FROM series_local WHERE book=? UNION SELECT role FROM role_readers WHERE book=?",
+            arrayOf(book.toString(), book.toString()))
         .use { c ->
             buildSet { while (c.moveToNext()) add(c.getString(0)) }
         }
@@ -233,6 +234,7 @@ internal fun Library.chooseMossVoice(book: Long, actor: Actor, sid: Long, share:
         require(actor.voice.isNotBlank())
         delete("series_local", "book=? AND name=?", arrayOf(book.toString(), actor.name))
         changeActor(book, actor, seriesSync = true)
+        recordOrigin(book, actor.name, "", actor.voice, manual = true)
         val previous = seriesPeople(sid).match(actor)
         if (previous != null) {
             val updated = previous.actor.copy(voice = actor.voice, locked = actor.locked)
@@ -270,6 +272,7 @@ internal fun Library.bindSeriesVoice(
     scope: String,
     value: String,
     includeIndependent: Boolean,
+    manual: Boolean = true,
 ) {
     require(value.isNotBlank()) { "请先选定音色" }
     fun Actor.bound() =
@@ -284,6 +287,7 @@ internal fun Library.bindSeriesVoice(
                 delete("series_local", "book=? AND name=?", arrayOf(book.toString(), role.name))
             val next = role.bound()
             if (next != role) changeActor(book, next, seriesSync = true)
+            recordOrigin(book, role.name, scope, value, manual)
         }
     }
     changed()

@@ -157,6 +157,7 @@ data class Options(
     val fish: FishSettings = FishSettings(),
     val samples: SampleSettings = SampleSettings(),
     val sampleStore: CustomReferences? = null,
+    val sampleReceipt: ((Charge) -> Unit)? = null,
     val mimo: MiMoSettings = MiMoSettings(),
     val textOnly: Boolean = false,
     val autoMp3: Boolean = false,
@@ -198,7 +199,7 @@ data class Options(
 
     val speechReady
         get() =
-            if (usesFish) fish.ready
+            if (usesFish) fish.ready || (fish.key.isNotBlank() && (narratorRef.isNotEmpty() || importsSamples))
             else if (usesMimo) runCatching { mimo.validate(true) }.isSuccess
             else if (usesCustom) runCatching { custom.validate() }.isSuccess
             else if (usesHub) hub.address.isNotBlank() else moss.isNotBlank()

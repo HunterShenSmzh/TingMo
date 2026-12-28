@@ -245,7 +245,12 @@ data class ChatEndpoint(
 internal val Options.chat
     get() =
         when (textApi) {
-            TextApi.MIMO -> mimo.chat
+            TextApi.MIMO -> mimo.chat.let { base ->
+                fun rate(name: String, default: String) =
+                    prices.rates["${mimo.textModel}.$name"]?.decimal() ?: default
+                base.copy(input = rate("input", base.input), cached = rate("cached", base.cached),
+                    output = rate("output", base.output))
+            }
             TextApi.OPENAI -> openAi
             TextApi.ANTHROPIC -> anthropic
             else -> error("DeepSeek 使用独立设置")

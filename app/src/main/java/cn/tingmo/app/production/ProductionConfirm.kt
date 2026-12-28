@@ -10,15 +10,21 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 
 internal fun Options.sampleNotice(): String {
+    if (importsSamples) return samples.sources.joinToString(" → ") { it.label } +
+        if (usesFish) " · 样音随正文发送到 Fish" else " · 新角色自动注册至 MOSS 私有音色库"
+    if (narratorRef.isNotEmpty() && (usesFish || referenceSources.isEmpty()))
+        return "旁白使用音色库样音，首次使用在线音色可能产生制样费。"
     if (!autoHubReference && !(usesCustom && tts.requiresAudio)) return ""
-    val sources = samples.sources.filterNot { usesCustom && it == SampleSource.HUB }
-    if (sources.isEmpty()) return "自定义朗读接口需要参考音，请在角色样音来源中选择免费接口。"
+    val sources = if (usesCustom) referenceSources else samples.sources
+    if (sources.isEmpty()) return "自定义朗读接口需要参考音，请在角色样音来源中选择制样模型。"
     val labels = sources.joinToString(" → ") {
         when (it) {
             SampleSource.FISH -> "Fish · ${samples.fishModel.label}"
             SampleSource.MIMO -> "小米 MiMo · 声音设计"
             SampleSource.CUSTOM -> "自定义 · ${samples.custom.access.url}"
-            SampleSource.HUB -> "Hub · ${samples.hubModel.ifBlank { "自动选模" }}"
+            SampleSource.HUB -> listOf(it.label, samples.hubModel, samples.address(this))
+                .filter(String::isNotBlank).joinToString(" · ")
+            else -> if (it.designer.isNotEmpty()) "${it.label} · ${samples.address(this)}" else it.label
         }
     }
     val external = sources.any { it != SampleSource.HUB }
@@ -133,9 +139,9 @@ internal fun ProductionConfirm(vm: Reader, start: () -> Unit) {
     val translate = !reviewed && mode.enabled && estimate?.translating != false
     val voices = estimate?.voices
     val fishDesigns =
-        if (cfg.usesFish) voices?.designs?.size ?: estimate?.fishDesigns ?: 0 else 0
+        if (cfg.usesFish && !cfg.importsSamples) voices?.designs?.size ?: estimate?.fishDesigns ?: 0 else 0
     val mossDesigns =
-        if (audio && !production.solo && !cfg.externalVoice && cfg.casting.enabled)
+        if (audio && !production.solo && !cfg.externalVoice && !cfg.importsSamples && cfg.casting.enabled)
             voices?.designs?.size ?: cfg.casting.limit
         else 0
     val describe =
@@ -214,7 +220,9 @@ internal fun ProductionConfirm(vm: Reader, start: () -> Unit) {
                 if (inputs.isNotEmpty()) Hint(inputs.joinToString("、") + " → " + cfg.llmTarget)
                 if (audio) {
                     Hint(cfg.speechDestination(mossDesigns > 0 || fishDesigns > 0))
-                    cfg.sampleNotice().takeIf { it.isNotBlank() }?.let { Hint(it) }
+                    estimate?.readerSummary?.takeIf { it.isNotEmpty() }?.let { Hint(it, tint = colors.primary) }
+                    if (!production.solo || !cfg.importsSamples || cfg.autoFishSolo)
+                        cfg.sampleNotice().takeIf { it.isNotBlank() }?.let { Hint(it) }
                 }
                 val impact =
                     when {
@@ -240,7 +248,7 @@ internal fun ProductionConfirm(vm: Reader, start: () -> Unit) {
                     if (production.textOnly) Hint("按段落和标点在本地分句，不分析角色或翻译。")
                     if (fishDesigns > 0) {
                         val fallback = if (cfg.fish.auto) "匹配公用音色" else "沿用旁白"
-                        Hint("按角色名保存，每次设计成功收取 0.01 美元。复用已绑定及系列共享音色，超出上限时$fallback。")
+                        Hint("按角色名保存，每次设计成功收取 ${cfg.fish.designUsd.decimal()} 美元。复用已绑定及系列共享音色，超出上限时$fallback。")
                     }
                     if (mossDesigns > 0)
                         Hint("设计费按每个最多 ${VoiceDirector.SAMPLE_LIMIT} 字估算。")
@@ -250,7 +258,7 @@ internal fun ProductionConfirm(vm: Reader, start: () -> Unit) {
                             Hint("为「${prompts.first()}」拟写声音描述")
                         else Hint("拟写 ${prompts.size} 个声音描述")
                     }
-                    if (audio && !cfg.externalVoice && !production.solo) {
+                    if (audio && !cfg.externalVoice && !cfg.importsSamples && !production.solo) {
                         if (voices != null) ReviewedVoiceDetails(voices)
                         else Hint(cfg.casting.summary() + " · 沿用已有绑定")
                     }

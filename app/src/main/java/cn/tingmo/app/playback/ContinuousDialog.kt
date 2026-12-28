@@ -60,6 +60,7 @@ private data class ListenSetup(
     val series: String?,
     val skip: Boolean,
     val chapters: List<Chapter>,
+    val readers: Map<String, RoleReader>,
 )
 
 /** Stop speculative requests before changing the chapter set, even from another volume. */
@@ -94,10 +95,10 @@ internal fun ContinuousDialog(
     val initial by produceState<ListenSetup?>(null, book) {
         value = vm.io {
             ListenSetup(vm.app.plans.read(book), vm.db.seriesFor(book)?.title,
-                vm.db.skipExtras(book), vm.db.chapters(book))
+                vm.db.skipExtras(book), vm.db.chapters(book), vm.db.roleReaders(book))
         }
     }
-    val (saved, series, originalSkip, chapters) = initial ?: return
+    val (saved, series, originalSkip, chapters, readers) = initial ?: return
     var skip by remember(book) { mutableStateOf(originalSkip) }
     var plan by remember(book) { mutableStateOf(saved) }
     var editing by remember(book) { mutableStateOf(false) }
@@ -209,10 +210,12 @@ internal fun ContinuousDialog(
             val needsTextModel = !solo || updated.across || chapters.any { it.listeningLanguage.enabled }
             val target = if (needsTextModel) "${cfg.llmName}、${cfg.engineName}" else cfg.engineName
             Hint("正文按需发给$target。按用量计费，不逐章确认。")
+            if (!solo && readers.isNotEmpty()) Hint(readers.readerSummary(cfg), tint = colors.primary)
             if (!plan.advance) Hint("同时开启自动播放下一章。")
-            cfg.sampleNotice().takeIf { it.isNotBlank() }?.let { Hint(it) }
-            if (cfg.usesFish && cfg.fish.design && !solo) {
-                Hint("Fish 新增私有音色另计 0.01 美元 / 个。", tint = colors.primary)
+            if (!solo || !cfg.importsSamples || cfg.autoFishSolo)
+                cfg.sampleNotice().takeIf { it.isNotBlank() }?.let { Hint(it) }
+            if (cfg.usesFish && !cfg.importsSamples && cfg.fish.design && !solo) {
+                Hint("Fish 新增私有音色另计 ${cfg.fish.designUsd.decimal()} 美元 / 个。", tint = colors.primary)
                 if (cap != null && cap > 0 && cfg.fish.designCharge().incomplete)
                     Hint("请在「设置 → 服务」填美元汇率，否则预算无法折算时会暂停。", tint = colors.error)
             }

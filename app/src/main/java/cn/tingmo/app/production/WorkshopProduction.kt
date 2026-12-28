@@ -24,6 +24,8 @@ internal data class WorkshopPlan(
 
 internal fun Options.narratorLabel(selected: String, voices: List<Voice>): String =
     when {
+        narratorRef.isNotEmpty() -> "音色库旁白"
+        autoFishSolo -> samples.primary.label
         usesFish -> fish.narrator().fishLabel()
         usesMimo -> if (mimo.mode == MiMoMode.PRESET) mimo.voice else mimo.mode.label
         usesCustom && tts.requiresAudio -> "参考音"

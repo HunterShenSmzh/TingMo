@@ -24,7 +24,8 @@ internal fun Library.boundVoice(
 
 private const val affected =
     """ FROM lines l JOIN chapters c ON c.id=l.ch
-    WHERE c.book=? AND c.hub_model=? AND l.clip!='' AND l.prior_voice!=''
+    WHERE c.book=? AND (c.hub_model=? OR EXISTS
+        (SELECT 1 FROM role_readers rr WHERE rr.book=c.book AND rr.role=l.role)) AND l.clip!='' AND l.prior_voice!=''
     AND NOT EXISTS (SELECT 1 FROM production_solo s WHERE s.ch=c.id)"""
 
 /**
@@ -37,7 +38,11 @@ internal fun Library.revoiceCounts(
     actors: List<Actor>,
     modelId: String = BREEZE_MODEL,
 ): Map<String, Int> {
-    val current = actors.associate { it.name to it.binding(hub, modelId).digest() }
+    val pins = roleReaders(book)
+    val current = actors.associate {
+        val scope = pins[it.name]?.scope ?: if (hub) modelId else ""
+        it.name to it.binding(scope.isNotEmpty(), scope).digest()
+    }
     val counts = mutableMapOf<String, Int>()
     readableDatabase
         .rawQuery(
@@ -102,11 +107,13 @@ internal fun Library.revoiceLines(
 
 /** Only carry IDs and totals across the confirmation, never retain a whole book of requests. */
 internal suspend fun Library.revoicePlan(book: Long, role: String, cfg: Options): RevoicePlan {
-    val effective = forVolume(book, cfg)
-    val voice = boundVoice(book, role, cfg.externalVoice, cfg.voiceScope)
-    check(voice.isNotBlank()) { "请先为$role 选定音色" }
-    check(cfg.speechReady) { "请先在设置中配置 ${cfg.engineName}" }
-    if (cfg.usesHub) cfg.hub.validate()
+    val routing = roleRouting(book, forVolume(book, cfg.copy(singleVoice = "")))
+    val effective = routing[role]
+    val voice = boundVoice(book, role, effective.externalVoice, effective.voiceScope)
+    check(voice.isNotBlank() || role in routing.pins) { "请先为$role 选定音色" }
+    if (role in routing.pins) effective.validateRoleReader(role)
+    check(effective.speechReady) { "请先在设置中配置 ${effective.engineName}" }
+    if (effective.usesHub) effective.hub.validate()
     val tag = voice.digest()
     val ids =
         readableDatabase
@@ -130,7 +137,8 @@ internal suspend fun Library.revoicePlan(book: Long, role: String, cfg: Options)
     }
     include(book.toString())
     include(role)
-    include(cfg.engineName)
+    include(effective.engineName)
+    include(effective.productionRoute())
     include(tag)
     for (id in ids) {
         currentCoroutineContext().ensureActive()
@@ -139,13 +147,23 @@ internal suspend fun Library.revoicePlan(book: Long, role: String, cfg: Options)
         include(id.toString())
         include(lines.joinToString(",") { it.id.toString() })
         include(silent.joinToString(",") { it.id.toString() })
+        if (voice.isBlank()) {
+            for (line in lines) {
+                val input = effective.provider.input(line, effective)
+                include(input)
+                val size = if (effective.usesFish) input.toByteArray().size else input.characters()
+                characters += size
+                estimate += effective.speechCharge(size).high
+            }
+            continue
+        }
         for (take in Takes.plan(lines, mapOf(role to voice), effective)) {
             val req = take.request
             include(req.cacheKey)
             if (cache.hit(take)) continue
             characters += req.characters
             estimate +=
-                cfg.speechCharge(
+                effective.speechCharge(
                         req.characters,
                         req.hubModel.ifEmpty { req.body.optString("model") },
                     )
@@ -154,5 +172,5 @@ internal suspend fun Library.revoicePlan(book: Long, role: String, cfg: Options)
     }
     include(estimate.toString())
     val signature = fingerprint.digest().joinToString("") { "%02x".format(it) }
-    return RevoicePlan(book, role, cfg.engineName, tag, ids, count, characters, estimate, signature)
+    return RevoicePlan(book, role, effective.engineName, tag, ids, count, characters, estimate, signature)
 }

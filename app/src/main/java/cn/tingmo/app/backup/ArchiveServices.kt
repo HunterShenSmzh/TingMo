@@ -21,9 +21,17 @@ internal class ArchiveServices(val vault: Vault, val engine: EngineStore) {
         profile("openAi", o.openAi.encode(), o.openAi.access)
         profile("anthropic", o.anthropic.encode(), o.anthropic.access)
         profile("custom", o.custom.encode(), o.custom.access)
-        if (o.samples != SampleSettings()) {
-            val c = o.samples.custom
-            data.put("samples", o.samples.encode().put("http", c.encode().apply {
+        // Preserve an explicitly saved native source too. The reader Hub address isn't
+        // part of a credentials backup, so resolve it for any dependent sample profile.
+        val samples = o.samples
+        val nativeOnly = samples == SampleSettings(primary = o.recommendedSource)
+        val configured = o.usesMimo && data.has("mimo") || o.usesFish && data.has("fish") ||
+            o.provider === MossSpeech && data.has("moss")
+        if (samples != SampleSettings() && (!nativeOnly || configured)) {
+            val c = samples.custom
+            val needsHub = samples.sources.any { it.designer.isNotEmpty() || it == SampleSource.HUB }
+            val portable = if (needsHub) samples.copy(designerAddress = samples.address(o)) else samples
+            data.put("samples", portable.encode().put("http", c.encode().apply {
                 if (c.access.key.isNotBlank()) put("key", c.access.key)
             }))
         }

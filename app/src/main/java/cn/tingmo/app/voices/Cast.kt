@@ -14,6 +14,8 @@ import androidx.compose.ui.*
 import androidx.compose.ui.geometry.*
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.platform.*
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.*
 import androidx.compose.ui.text.style.*
 import androidx.compose.ui.unit.*
@@ -35,20 +37,22 @@ fun CastScreen(vm: Reader) {
     var filter by rememberSaveable { mutableStateOf("") }
     val voices = data.voices.associateBy { it.id }
     val policy = vm.options.casting
+    var configuring by remember(book.id) { mutableStateOf<Actor?>(null) }
+    configuring?.let { a ->
+        RoleReaderDialog(vm, book.id, a, data.readers[a.name]) { configuring = null }
+    }
+    fun reader(a: Actor) = data.readers[a.name]?.resolve(vm.options) ?: vm.options
     fun needsChoice(a: Actor) =
-        !vm.options.externalVoice &&
+        !reader(a).externalVoice &&
             a.voice.isBlank() &&
             !a.designPending &&
             policy.mode(a) == VoiceMode.MANUAL
     val hub = vm.options.externalVoice
-    val custom = vm.options.usesCustom
-    val fish = vm.options.usesFish
     val scope = vm.options.voiceScope
-    val model = vm.options.hub.model
     val public =
         data.people
             .filter {
-                !hub &&
+                !reader(it).externalVoice && !reader(it).importsSamples &&
                     it.voice.isBlank() &&
                     !it.designPending &&
                     policy.mode(it) == VoiceMode.PUBLIC
@@ -65,6 +69,7 @@ fun CastScreen(vm: Reader) {
             scope,
             revision,
             data.people,
+            data.readers,
             active == null,
         ) {
             if (active == null)
@@ -73,11 +78,12 @@ fun CastScreen(vm: Reader) {
     var plan by remember(book.id, hub, scope) { mutableStateOf<RevoicePlan?>(null) }
     plan?.let { job ->
         val actor = data.people.firstOrNull { it.name == job.role }
+        val target = data.readers[job.role]?.resolve(vm.options) ?: vm.options
         val label =
-            if (fish) actor?.fishVoice()?.fishLabel().orEmpty()
-            else if (hub) ""
+            if (target.usesFish) actor?.fishVoice()?.fishLabel().orEmpty()
+            else if (target.externalVoice) ""
             else voices[actor?.voice]?.name ?: actor?.voice.orEmpty().take(24)
-        RevoiceConfirm(vm, job, label, { plan = null }) {
+        RevoiceConfirm(vm, job, label, { plan = null }, cfg = target) {
             plan = null
             vm.startRevoice(job)
         }
@@ -116,7 +122,7 @@ fun CastScreen(vm: Reader) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Heading("全书 ${data.people.size} 人", Modifier.weight(1f), size = 17)
                     Hint(
-                        "已绑定 ${data.people.count { it.binding(hub,scope).isNotBlank() }} 人",
+                        "已绑定 ${data.people.count { data.bindingState(it, reader(it)) != BindingState.EMPTY }} 人",
                         tint = colors.primary,
                     )
                 }
@@ -171,47 +177,59 @@ fun CastScreen(vm: Reader) {
             people.sortedWith(compareByDescending<Actor>(::needsChoice).thenBy { it.rank }),
             key = { it.name },
         ) { a ->
-            Panel {
+            val cfg = reader(a)
+            val hub = cfg.externalVoice
+            val fish = cfg.usesFish
+            val custom = cfg.usesCustom
+            val scope = cfg.voiceScope
+            val model = cfg.hub.model
+            val state = data.bindingState(a, cfg)
+            val tint = when (state) {
+                BindingState.MANUAL -> colors.onPrimaryContainer
+                BindingState.AUTO -> colors.onTertiaryContainer
+                BindingState.EMPTY -> colors.onSurfaceVariant
+                BindingState.LEGACY -> colors.onSurface
+            }
+            val background = when (state) {
+                BindingState.MANUAL -> colors.primaryContainer
+                BindingState.AUTO -> colors.tertiaryContainer
+                BindingState.EMPTY -> colors.surfaceContainerHighest
+                BindingState.LEGACY -> colors.surface
+            }
+            val detail = lerp(colors.onSurfaceVariant, colors.onSurface, .28f)
+            Panel(color = background) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(
                         Modifier.size(46.dp)
                             .background(
-                                if (a.name == NARRATOR) colors.surfaceContainer
-                                else colors.primaryContainer,
+                                tint.copy(alpha = .15f),
                                 CircleShape,
                             ),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Heading(a.name.take(1), size = 19)
+                        Text(a.name.take(1), fontSize = 19.sp, color = tint, fontWeight = FontWeight.Bold)
                     }
                     Column(Modifier.weight(1f).padding(start = 12.dp)) {
                         Heading(a.name)
-                        val attributes = listOf(a.gender.zh(), a.age.zh(), a.style)
-                            .filter { it.isNotBlank() }.joinToString(" · ")
-                        if (attributes.isNotEmpty()) Hint(attributes, limit = 2)
-                    }
-                    if (a.locked)
-                        Icon(
-                            Icons.Rounded.Lock,
-                            null,
-                            tint = colors.primary,
-                            modifier = Modifier.size(16.dp),
+                        val attributes = listOfNotNull(
+                            rankNames[a.rank].takeIf { a.name != NARRATOR },
+                            a.gender.zh().takeUnless { a.gender == "neutral" },
+                            a.age.zh().takeUnless { a.age == "unknown" },
+                            a.style, "${a.appearances} 句".takeIf { a.appearances > 0 },
                         )
+                            .filter { it.isNotBlank() }.joinToString(" · ")
+                        if (attributes.isNotEmpty()) Hint(attributes, tint = detail, limit = 2)
+                    }
+                    Text(state.label, color = tint, fontSize = 13.sp, fontWeight = FontWeight.Medium)
                     Act(Icons.Rounded.Edit, "编辑${a.name}") {
                         if (editable) edit = a else vm.say("请先暂停制作再修改")
                     }
                 }
-                if (a.name != NARRATOR)
-                    Hint(
-                        (if (a.priority == 0) "自动 · " else "") +
-                            rankNames[a.rank] +
-                            if (a.appearances > 0) " · ${a.appearances} 句" else ""
-                    )
                 val binding = a.hubBinding(scope)
                 if (hub && binding.isNotBlank() && !fish) {
                     val prompt = when {
                         custom -> CustomVoice.decode(binding).prompt
-                        model.allowsPrompt -> HubVoice.forActor(a, vm.options.hub).prompt
+                        model.allowsPrompt -> HubVoice.forActor(a, cfg.hub).prompt
                         else -> ""
                     }
                     if (prompt.isNotBlank()) Hint(prompt, limit = 2)
@@ -221,7 +239,6 @@ fun CastScreen(vm: Reader) {
                 if (!hub && a.voice.isNotEmpty() && data.people.count { it.voice == a.voice } > 1)
                     Hint("与其他角色共用音色", tint = colors.secondary)
                 if (a.aliases.isNotEmpty()) Hint("别名   ${a.aliases.joinToString("、")}")
-                HorizontalDivider()
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     val label =
                         if (!hub) when {
@@ -251,27 +268,31 @@ fun CastScreen(vm: Reader) {
                     Text(
                         label,
                         Modifier.weight(1f),
-                        color = if (needsChoice(a)) colors.error else colors.onSurfaceVariant,
+                        color = if (needsChoice(a)) colors.error else detail,
                         fontSize = 14.sp,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    val pinned = a.name in data.readers
+                    TextButton({ configuring = a }, enabled = editable,
+                        modifier = Modifier.weight(1f).semantics { contentDescription = "朗读模型 · " + a.name }) {
+                        Icon(if (pinned) Icons.Rounded.Lock else Icons.Rounded.Tune, null, Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (pinned) cfg.readerLabel else "朗读模型", maxLines = 2,
+                            overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                    }
                     if (a.name != NARRATOR && data.people.size > 2)
-                        TextButton({
-                            merge = a
-                            name = ""
-                        }) {
-                            Text("合并")
-                        }
+                        TextButton({ merge = a; name = "" }, enabled = editable) { Text("合并") }
                     TextButton({ edit = a }, enabled = editable) { Text("选音色") }
                 }
                 val count = pending[a.name] ?: 0
-                if (count > 0 && a.binding(hub, scope).isNotBlank()) {
+                if (count > 0 && (a.name in data.readers || a.binding(hub, scope).isNotBlank())) {
                     FilledTonalButton(
                         {
-                            val cfg = vm.options
                             vm.run("计算重配用量") {
-                                plan = vm.io { vm.db.revoicePlan(book.id, a.name, cfg) }
+                                plan = vm.io { vm.db.revoicePlan(book.id, a.name, vm.options) }
                             }
                         },
                         Modifier.fillMaxWidth().heightIn(min = 48.dp),
@@ -287,9 +308,7 @@ fun CastScreen(vm: Reader) {
         }
     }
     edit?.let { actor ->
-        if (custom || fish) CustomActorDialog(vm, actor) { edit = null }
-        else if (hub) HubActorDialog(vm, actor) { edit = null }
-        else ActorDialog(vm, actor) { edit = null }
+        EditRoleVoice(vm, actor, data) { edit = null }
     }
     merge?.let { actor ->
         Modal("合并「${actor.name}」", { merge = null }) {

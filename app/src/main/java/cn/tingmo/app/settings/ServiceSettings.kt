@@ -49,6 +49,7 @@ private fun ServiceCard(
     note: String,
     expanded: Boolean,
     show: (ServicePart) -> Unit,
+    rate: @Composable () -> Unit,
     fields: @Composable () -> Unit,
 ) {
     Panel {
@@ -63,7 +64,7 @@ private fun ServiceCard(
                 Heading(part.label, size = 17)
                 if (!expanded && note.isNotBlank()) Hint(note, limit = 2)
             }
-            if (!expanded)
+            if (expanded) rate() else
                 Text(value, Modifier.widthIn(max = 145.dp), fontSize = 14.sp, color = colors.primary,
                     maxLines = 2, overflow = TextOverflow.Ellipsis)
             Icon(if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
@@ -79,7 +80,6 @@ internal fun LazyListScope.serviceSettings(
     url: UriHandler,
     opened: ServicePart?,
     show: (ServicePart) -> Unit,
-    openPrices: () -> Unit,
     openLab: () -> Unit,
     openTemplate: () -> Unit,
 ) {
@@ -105,7 +105,7 @@ internal fun LazyListScope.serviceSettings(
                     }
                     .orEmpty()
             if (missing.isEmpty()) Hint(
-                if (cfg.usesFish && cfg.fish.key.isNotBlank() && cfg.fish.voice.isBlank())
+                if (cfg.usesFish && cfg.fish.key.isNotBlank() && !cfg.speechReady)
                     "保存时连接 Fish 自动选旁白。"
                 else "密钥本机加密，可随设置备份。",
                 Modifier.weight(1f),
@@ -118,9 +118,6 @@ internal fun LazyListScope.serviceSettings(
                     Modifier.weight(1f),
                     colors.onSurface,
                 )
-            }
-            TextButton(openPrices) {
-                Text(if (cfg.prices == PriceBook.defaults) "本地费率" else "本地费率 · 自定义")
             }
         }
     }
@@ -137,7 +134,7 @@ internal fun LazyListScope.serviceSettings(
             else -> "待配置"
         }
         ServiceCard(ServicePart.TEXT, cfg.llmName, listOf(model, status).filter(String::isNotBlank).joinToString(" · "),
-            opened == ServicePart.TEXT, show) { LanguageModelPanel(vm, cfg, url) }
+            opened == ServicePart.TEXT, show, { RateButton(vm, cfg.textRates()) }) { LanguageModelPanel(vm, cfg, url) }
     }
     item {
         val service = when {
@@ -161,20 +158,31 @@ internal fun LazyListScope.serviceSettings(
             else -> "未填密钥"
         }
         ServiceCard(ServicePart.SPEECH, service, listOf(model, status).filter(String::isNotBlank).joinToString(" · "),
-            opened == ServicePart.SPEECH, show) {
+            opened == ServicePart.SPEECH, show, { RateButton(vm, cfg.speechRates()) }) {
             SpeechServicePanel(vm, cfg, url, openLab, openTemplate)
         }
     }
     item {
         val s = cfg.samples
         val note = when {
-            cfg.usesCustom && cfg.tts.requiresAudio && s.primary == SampleSource.HUB -> "请选择外部来源"
+            cfg.importsSamples && cfg.provider === MossSpeech -> "自动注册至 MOSS"
+            cfg.importsSamples -> "为新角色制样"
+            cfg.provider === MossSpeech || cfg.usesFish -> ""
+            cfg.narratorRef.isNotEmpty() && cfg.referenceSources.isEmpty() -> "旁白已选样音"
+            cfg.usesCustom && cfg.tts.requiresAudio && cfg.referenceSources.isEmpty() -> "请选择制样模型"
             runCatching { s.validate(cfg) }.isFailure -> "待配置"
             s.fallback != null -> "备用 · ${s.fallback.label}"
             cfg.usesCustom && cfg.tts.requiresAudio || cfg.autoHubReference -> "为新角色制样"
-            else -> "当前朗读无需样音"
+            else -> ""
         }
-        ServiceCard(ServicePart.SAMPLE, s.primary.label, note, opened == ServicePart.SAMPLE, show) {
+        val label = when {
+            cfg.usesFish && !cfg.importsSamples -> "Fish Audio"
+            cfg.usesMimo && cfg.mimo.mode == MiMoMode.PRESET -> "MiMo 预置音色"
+            cfg.provider === CustomSpeech && cfg.referenceSources.isEmpty() -> "未指定"
+            else -> s.primary.label
+        }
+        ServiceCard(ServicePart.SAMPLE, label, note, opened == ServicePart.SAMPLE, show,
+            { cfg.activeSampleRates()?.let { RateButton(vm, it) } }) {
             SampleSourcePanel(vm, cfg)
         }
     }
@@ -232,17 +240,14 @@ private fun SpeechServicePanel(
             else -> 0
         },
     ) {
-        vm.draft =
-            cfg.copy(
-                provider =
-                    when (it) {
-                        1 -> FishSpeech
-                        2 -> HubSpeech
-                        3 -> CustomSpeech
-                        4 -> MiMoSpeech
-                        else -> MossSpeech
-                    }
-            )
+        val reader = when (it) {
+            1 -> FishSpeech
+            2 -> HubSpeech
+            3 -> CustomSpeech
+            4 -> MiMoSpeech
+            else -> MossSpeech
+        }
+        vm.draft = cfg.selectReader(cfg.copy(provider = reader))
     }
     if (cfg.usesFish) FishServiceFields(vm)
     else if (cfg.usesMimo) MiMoSpeechFields(vm)
