@@ -1,6 +1,6 @@
 # 听墨 PC：有声书制作工作台（开发路线）
 
-状态：规划阶段，尚未有可运行的桌面端。本分支从 Android main 的 `5978f8fcc7e395942c3c935b7123f9ff94470520` 出发，独立推进，不要求 Android 主线为桌面端改变架构。
+状态：桌面基础工程、TXT 书库与阅读位置的首个可验证实现已完成；原生窗口交互和 Windows 打包待验证。本分支从 Android main 的 `5978f8fcc7e395942c3c935b7123f9ff94470520` 出发，独立推进，不要求 Android 主线为桌面端改变架构。
 
 ## 产品定位
 
@@ -28,3 +28,11 @@
 每次只做一个有明确完成条件的小阶段。在 Linux 上实测可运行入口、纯 JVM 测试及可用的 UI 验证；Windows 安装包需要 Windows 构建环境或经核实允许的官方 GitHub Actions runner，不能把 Linux 构建当作 Windows 原生实测。在独立分支设定只读权限、针对该分支的 CI，实际 runner/工作流写权限需验证。按阶段给 Hunter 报告 commit、可重现测试、未验证能力和预览；不因完成一个小修就发安装包。需要复杂技术/产品裁决时，说明已验证的事实、阻塞、建议方案及替代选项，邀请 Hunter 决策。
 
 此文档是路线，不是功能完成声明；每阶段更新实际成果与后续计划。
+
+## 2026-12-28 · 第一批实现
+
+- 独立 `desktop` Gradle 工程，Kotlin/JVM 2.3.21、Compose Desktop 1.10.3、JDK 21；共用 Android 原 TXT 解析与分段源码，Android 模型声明原样拆出，根 Android 构建设置不变。
+- SQLite 本地书库：稳定 TXT 快照、事务式分章、正文内容去重、章节插入顺序和 UTF-16 阅读位置，保存后即使源文件移走也可恢复；可保存最近打开的书。UI 为实际 Compose 书库/目录/正文，可导入、浏览和保存光标位置。
+- Linux 使用校验过的 Gradle 9.3.0 wrapper 发行版及 Temurin 21，云环境网络限制下采用 Maven 公共依赖的临时本地镜像，`test` 共 5 个测试通过（4 个 SQLite/解析测试，1 个真实 Compose 离屏工作台导入、章节切换和保存阅读光标测试）；验证重复章节名、UTF-8/16LE/16BE/GB18030、非 BMP 偏移、源文件删除后重开、相同内容重导入、长行以及强制第二章插入失败后的事务回滚。Linux `createDistributable` 通过，内置运行时包含 `java.sql`。
+- 限制：本次离屏 Skia 实际渲染并通过 Compose Semantics 操作，不等同原生窗口、真实鼠标/文件选择器或 Windows 实测。云机无法创建本地 X 显示，未执行 Android 真机/完整构建和 Windows 原生打包；没有合成、音频或 Android 备份互通能力。不发布安装包。
+- 下一批先补桌面原生窗口 smoke、Windows 构建及 Android 针对性回归（仅本分支的标准 runner，权限允许才加）；然后逐步做共享台本与可编辑生产工作区，保留按句重配、旧音频失败保留等现有 Android 行为。
