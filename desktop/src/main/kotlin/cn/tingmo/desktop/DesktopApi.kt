@@ -21,6 +21,23 @@ internal class DesktopApi(directory: File) : AutoCloseable {
                     "settings" to JSONObject(library.settings()),
                 )
             "importTxt" -> obj("id" to library.importTxt(File(params.getString("path"))))
+            "importBook" -> obj("id" to library.importBook(File(params.getString("path"))))
+            "prepareImage" ->
+                obj(
+                    "image" to
+                        BookImages.encode(
+                            BookImages.prepare(
+                                File(params.getString("path")),
+                                params.getBoolean("banner"),
+                            )
+                        )
+                )
+            "image" ->
+                obj("image" to BookImages.encode(library.image(bookId(), params.getString("slot"))))
+            "saveImages" -> {
+                library.updateImages(bookId(), BookImages.changes(params))
+                library.books(bookId()).single().json()
+            }
             "open" -> open(bookId(), if (params.isNull("chapter")) null else chapter())
             "saveReading" -> {
                 val saved = library.saveReading(bookId(), chapter(), offset())
@@ -107,6 +124,9 @@ private fun Book.json() =
         "chapter" to chapter,
         "offset" to offset,
         "progress" to progress,
+        "original" to original,
+        "cover" to cover,
+        "banner" to banner,
     )
 
 private fun DesktopCue.json() =

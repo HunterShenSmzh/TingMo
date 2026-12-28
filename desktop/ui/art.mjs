@@ -544,9 +544,11 @@ function cover(canvas, i, scene, title) {
       if ((x < 64 && y < x * -1.55 + 106) || y > 236 + Math.cos(x / 25) * 17)
         dot(x, y, 1 + rnd() * 7, ['#ed6480', '#fff3cb', '#ff93a4', '#c53a56'][j % 4])
     }
-    Array.from(title.slice(0, 6)).forEach((v, j) =>
-      label(v, 173, 49 + j * (title.length > 5 ? 31 : 35), 32, 'bold', '#391928'),
-    )
+    Array.from(title)
+      .slice(0, 6)
+      .forEach((v, j) =>
+        label(v, 173, 49 + j * (title.length > 5 ? 31 : 35), 32, 'bold', '#391928'),
+      )
   } else {
     box(0, 0, 216, 300, fade(0, 0, 0, 300, '#034690', '#0194be', '#83d6cd'))
     dot(159, 124, 35, '#ffb872')
@@ -578,6 +580,8 @@ function cover(canvas, i, scene, title) {
   grain(21)
 }
 const icons = {
+  picture:
+    'M3 7a3 3 0 0 1 3-3h12a3 3 0 0 1 3 3v10a3 3 0 0 1-3 3H6a3 3 0 0 1-3-3zM4 16l5-5 4 4 2-2 5 5M17 8.5a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0',
   settings: 'M4 6h16M4 12h16M4 18h16M9 4v4m6 2v4m-6 2v4',
   audio: 'M3 4h18v16H3zM7 11v3m3-6v8m4-7v6m3-4v2',
   add: 'M12 4v16M4 12h16',
@@ -611,4 +615,10 @@ function icon(n, w = 17) {
   )
 }
 
+export function landscapeTools(canvas, idx) {
+  seed = 5189 + idx * 137
+  const c = canvas.getContext('2d')
+  c.setTransform(canvas.width / 1200, 0, 0, canvas.height / 450, 0, 0)
+  return { c, rnd, ...painter(c) }
+}
 export { drawSea, cover, icon, colors }

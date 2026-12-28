@@ -1,8 +1,10 @@
-# Dot 维护交接 · 听墨 PC 0.2.0
+# Dot 维护交接 · 听墨 PC 0.2.1
 
 开发分支为 `dot/desktop`。这次迭代从 `286e76d` 接续，目标是让用户在 Windows 上从 TXT 一路做到可编辑、可另存的本地章节音频。Android 源码、主线、发布标签和签名流程保持原样。使用说明和环境要求见 [desktop/README.md](../desktop/README.md)。
 
 ## 接手时先跑一遍
+
+0.2.1 在 `5d05135` 上增加封面联动。重点回归书架悬停、快速切换、右键自选图、固定主题、恢复原图和重新启动。运行 `npm run test:ui` 时自动串行执行基础窗口与封面两套测试。测试使用原创样书和程序绘制的封面，私人书库不能入库到 Git 或上传为测试附件。
 
 1. 从仓库根目录执行 `.\start-desktop.ps1 -Verify`。窗口测试创建独立目录，使用自写短文、程序生成的静音 WAV 和本机已安装音色，扬声器输出静音。没有系统语音时会显示 `SKIP no local narrator`，该次结果不能证明合成可用。
 2. 检查 `desktop/build/reports/tests/test/index.html` 以及 `desktop/build/ui-test/` 中本轮生成的截图。文件选择和另存对话框在测试中返回隔离路径。上线前仍需人工核对原生选择器、实际听感、设备切换和不同屏幕缩放。测试目录、录音、个人数据和生成物都不提交。
@@ -14,6 +16,8 @@
 | 位置 | 职责与约束 |
 | --- | --- |
 | [ui/app.mjs](../desktop/ui/app.mjs)、[ui/shelf.mjs](../desktop/ui/shelf.mjs)、[ui/art.mjs](../desktop/ui/art.mjs) | 路由、设置、台本、书架和原创封面。页面切换或关闭时应等待台本与位置写入。保留深浅主题、减少动效和窄窗适配。 |
+| [ui/visuals.mjs](../desktop/ui/visuals.mjs)、[ui/art-dialog.mjs](../desktop/ui/art-dialog.mjs)、[ui/landscapes.mjs](../desktop/ui/landscapes.mjs) | 预览和最近阅读分开管理。双画布叠化通过请求序号丢弃迟到图片，图片按需读取。固定主题只改变显示优先级。 |
+| [BookImages.kt](../desktop/src/main/kotlin/cn/tingmo/desktop/BookImages.kt) | 从 EPUB 压缩包或 TXT 同名图片读取有界位图。图片经重采样存进可选的 book_images 表，原封面与两种自选图分开。打包时需要 java.desktop 和 jsoup。 |
 | [ui/reader.mjs](../desktop/ui/reader.mjs) | 给 foliate-js 传单章纯文本。正文、书签和台词共用原文 UTF-16 偏移，调整字号、翻页或改配音文本不能重置位置。升级阅读引擎要同步检查主进程资源白名单、滚动和分页定位。 |
 | [shell/main.cjs](../desktop/shell/main.cjs)、[shell/preload.cjs](../desktop/shell/preload.cjs) | 主进程提供受限本地协议、原生文件对话框和 JVM 私有管道。渲染进程没有 Node 权限。保留来源检查、纯文本转义和另存不覆盖的约束。 |
 | [Kotlin 桌面模块](../desktop/src/main/kotlin/cn/tingmo/desktop) | `StudioBridge` 按行收发 JSON，`DesktopApi` 校验参数，`Library` 管理事务。首次打开章节才用 `DesktopCue` 生成台本。已保存的台词 ID 与原文起止位置必须稳定。 |
@@ -24,4 +28,4 @@
 
 - **数据与恢复**。首次打开 v1 桌面库会在事务内升级到 v2。旧程序无法读取新版，回退要用升级前关闭程序后备份的整目录。继续迭代时保留迁移测试，优先增加剪辑工程保存与恢复、缓存大小和清理入口。用户设置以明文存储，禁止把服务凭据加入偏好。
 - **生产能力**。下一阶段先抽出可替换的语音提供方接口，保留 Windows 离线实现。用模拟服务验证限流、超时、取消、重试、费用与断点续作，再接真实服务。当前按引号区分旁白和对白，具体角色由用户指派。
-- **发行**。在原生 Windows 上检查大书性能、不同缩放、离线安装与升级回退。打包需同时包含 Electron、阅读器资源、JVM 运行时和 `studioRuntime` 的依赖，复核[许可](../THIRD_PARTY_NOTICES.md)。现有 Compose 的 `createDistributable` 仅覆盖经典入口。EPUB、MP3/M4B 输出、Android 备份互通和跨平台语音仍待实现。
+- **发行**。在原生 Windows 上检查大书性能、不同缩放、离线安装与升级回退。打包需同时包含 Electron、阅读器资源、JVM 运行时和 `studioRuntime` 的依赖，复核[许可](../THIRD_PARTY_NOTICES.md)。现有 Compose 的 `createDistributable` 仅覆盖经典入口。EPUB 原版式与章内插图、MP3/M4B 输出、Android 备份互通和跨平台语音仍待实现。

@@ -1,7 +1,9 @@
 package cn.tingmo.desktop
 
 import cn.tingmo.app.MAX_BOOK_BYTES
+import cn.tingmo.app.asInput
 import cn.tingmo.app.openText
+import cn.tingmo.app.readEpub
 import java.io.File
 import java.nio.file.Files
 import java.security.MessageDigest
@@ -16,6 +18,9 @@ internal data class Book(
     val chapter: Int,
     val offset: Int,
     val progress: Double,
+    val original: Boolean,
+    val cover: Boolean,
+    val banner: Boolean,
 )
 
 internal data class Chapter(val number: Int, val title: String)
@@ -95,6 +100,13 @@ internal class Library(directory: File) : AutoCloseable {
                         )
                         it.execute("PRAGMA user_version=2")
                     }
+                // Optional extension table. Older schema-2 clients can still open the library.
+                it.execute(
+                    """CREATE TABLE IF NOT EXISTS book_images(
+                        book INTEGER NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+                        slot TEXT NOT NULL CHECK(slot IN ('original','cover','banner')),
+                        image BLOB NOT NULL, PRIMARY KEY(book,slot))"""
+                )
             }
         } catch (e: Throwable) {
             db.close()
@@ -142,11 +154,20 @@ internal class Library(directory: File) : AutoCloseable {
      * Snapshot the bounded source before the parser's scan and replay; never depend on its path
      * after import.
      */
-    @Synchronized
     fun importTxt(source: File, encoding: String = "自动"): Long {
-        require(source.isFile && source.extension.equals("txt", ignoreCase = true)) { "请选择 TXT 文件" }
+        require(source.extension.equals("txt", ignoreCase = true)) { "请选择 TXT 文件" }
+        return importBook(source, encoding)
+    }
+
+    @Synchronized
+    fun importBook(source: File, encoding: String = "自动"): Long {
+        val epub = source.extension.equals("epub", true)
+        require(source.isFile && (epub || source.extension.equals("txt", true))) {
+            "请选择 TXT 或 EPUB 文件"
+        }
         require(source.length() in 1..MAX_BOOK_BYTES) { "请选择 64 MB 以内的非空文件" }
-        val snapshot = Files.createTempFile(dir.toPath(), "txt-", ".tmp").toFile()
+        val snapshot =
+            Files.createTempFile(dir.toPath(), if (epub) "epub-" else "txt-", ".tmp").toFile()
         try {
             source.inputStream().use { input ->
                 snapshot.outputStream().use { out ->
@@ -161,8 +182,18 @@ internal class Library(directory: File) : AutoCloseable {
                     }
                 }
             }
+            val title = source.nameWithoutExtension.ifBlank { "无题" }
             val parsed =
-                openText(snapshot, source.nameWithoutExtension.ifBlank { "无题" }, encoding, null)
+                if (epub) {
+                    try {
+                        readEpub(snapshot, title).asInput()
+                    } catch (e: IllegalArgumentException) {
+                        throw e
+                    } catch (_: Exception) {
+                        throw IllegalArgumentException("无法打开 EPUB，请选择完整的无 DRM 文字版")
+                    }
+                } else openText(snapshot, title, encoding, null)
+            val original = BookImages.original(source, parsed.art)
             // Content identity matches the normalized chapter sequence, not filename or a displayed
             // heading.
             val digest = MessageDigest.getInstance("SHA-256")
@@ -180,7 +211,10 @@ internal class Library(directory: File) : AutoCloseable {
                         s.setString(1, hash)
                         s.executeQuery().use { if (it.next()) it.getLong(1) else null }
                     }
-                if (existing != null) return@transaction existing
+                if (existing != null) {
+                    if (original != null) putImage(existing, "original", original)
+                    return@transaction existing
+                }
                 db.prepareStatement("INSERT INTO books(title,format,fingerprint) VALUES(?,?,?)")
                     .use {
                         it.setString(1, parsed.title)
@@ -206,6 +240,7 @@ internal class Library(directory: File) : AutoCloseable {
                             s.executeUpdate()
                         }
                     }
+                if (original != null) putImage(id, "original", original)
                 id
             }
         } finally {
@@ -219,7 +254,10 @@ internal class Library(directory: File) : AutoCloseable {
         val sql =
             """
             SELECT b.id,b.title,b.format,(SELECT count(*) FROM chapters WHERE book=b.id),
-                   coalesce(r.chapter,1),coalesce(p.offset,0),coalesce(p.units,0)
+                   coalesce(r.chapter,1),coalesce(p.offset,0),coalesce(p.units,0),
+                   EXISTS(SELECT 1 FROM book_images WHERE book=b.id AND slot='original'),
+                   EXISTS(SELECT 1 FROM book_images WHERE book=b.id AND slot='cover'),
+                   EXISTS(SELECT 1 FROM book_images WHERE book=b.id AND slot='banner')
             FROM books b LEFT JOIN reading r ON r.book=b.id
             LEFT JOIN positions p ON p.book=b.id AND p.chapter=r.chapter
             $filter ORDER BY r.visited DESC,b.id DESC
@@ -244,11 +282,44 @@ internal class Library(directory: File) : AutoCloseable {
                                 chapter,
                                 offset,
                                 progress,
+                                r.getBoolean(8),
+                                r.getBoolean(9),
+                                r.getBoolean(10),
                             )
                         )
                     }
                 }
             }
+        }
+    }
+
+    @Synchronized
+    fun image(book: Long, slot: String): ByteArray? =
+        db.prepareStatement("SELECT image FROM book_images WHERE book=? AND slot=?").use { s ->
+            s.setLong(1, book)
+            s.setString(2, slot)
+            s.executeQuery().use { if (it.next()) it.getBytes(1) else null }
+        }
+
+    private fun putImage(book: Long, slot: String, image: ByteArray?) {
+        val sql =
+            if (image == null) "DELETE FROM book_images WHERE book=? AND slot=?"
+            else
+                """INSERT INTO book_images(book,slot,image) VALUES(?,?,?)
+                ON CONFLICT(book,slot) DO UPDATE SET image=excluded.image"""
+        db.prepareStatement(sql).use { s ->
+            s.setLong(1, book)
+            s.setString(2, slot)
+            if (image != null) s.setBytes(3, image)
+            s.executeUpdate()
+        }
+    }
+
+    @Synchronized
+    fun updateImages(book: Long, changes: Map<String, ByteArray?>) = transaction {
+        for ((slot, bytes) in changes) {
+            require(slot == "cover" || slot == "banner")
+            putImage(book, slot, bytes)
         }
     }
 

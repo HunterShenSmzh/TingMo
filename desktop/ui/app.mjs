@@ -1,5 +1,6 @@
 import { icon } from './art.mjs'
-import { artwork, miniature, shelf } from './shelf.mjs'
+import { shelf } from './shelf.mjs'
+import { artwork, miniature, clearArt } from './visuals.mjs'
 import { reader } from './reader.mjs'
 import { editor, stopEditor } from './editor.mjs'
 import { player } from './playback.mjs'
@@ -10,6 +11,7 @@ const q = (s) => root.querySelector(s),
 const call = window.tingmo.call
 const defaults = {
   theme: 'system',
+  backdrop: 'auto',
   layout: 'grid',
   reduced: false,
   resume: false,
@@ -116,6 +118,13 @@ const audioEditor = editor({ notify, ask, guard, prefs })
 const shelfPage = shelf({
   prefs,
   guard,
+  notify,
+  changed: (book) => {
+    if (data?.book.id === book.id) {
+      data.book = book
+      miniature(book)
+    }
+  },
   setPref,
   open: (entry, listen) => navigate('read', entry, undefined, listen),
 })
@@ -181,6 +190,7 @@ function restyle() {
 }
 function setPref(k, v) {
   prefs[k] = v
+  if (k === 'backdrop') shelfPage.retheme()
   if (['voice', 'rate', 'sampleRate'].includes(k)) {
     playback.stop()
     playback.invalidate()
@@ -221,6 +231,7 @@ q('.resetSettings').onclick = guard(async () => {
   )
     return
   Object.assign(prefs, structuredClone(defaults))
+  shelfPage.retheme()
   prefs.voice = voices[0] || ''
   playback.stop()
   playback.invalidate()
@@ -459,6 +470,7 @@ async function navigate(next, entry, chapter, listen = false) {
       data = opened
       loaded = true
     }
+    shelfPage.leave()
     pages.close()
     screen = next
     root.dataset.page = screen
@@ -475,7 +487,7 @@ async function navigate(next, entry, chapter, listen = false) {
       q('.home').scrollTop = 0
     }
     if (work) {
-      artwork(data.book)
+      artwork(data.book, prefs.backdrop)
       if (loaded) {
         miniature(data.book)
         q('.findChapter').value = ''
@@ -518,7 +530,10 @@ q('.import').onclick = guard(async () => {
   button.disabled = true
   try {
     const file = await call('chooseBook')
-    if (file) await navigate('read', file)
+    if (file) {
+      clearArt(file)
+      await navigate('read', file)
+    }
   } finally {
     button.disabled = false
   }
@@ -526,12 +541,13 @@ q('.import').onclick = guard(async () => {
 function shortcut(e) {
   if (
     e.defaultPrevented ||
-    q('dialog').open ||
+    q('dialog[open]') ||
     e.isComposing ||
     e.target.closest?.('input,select,textarea')
   )
     return
   if (e.key === 'Escape') {
+    if (screen === 'shelf') shelfPage.restore()
     q('.nav').hidden = true
     q('.type').hidden = true
     playback.stop()

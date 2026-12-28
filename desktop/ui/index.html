@@ -10,6 +10,7 @@
     <title>听墨</title>
     <link rel="stylesheet" href="./style.css" />
     <link rel="stylesheet" href="./desktop.css" />
+    <link rel="stylesheet" href="./visuals.css" />
   </head>
   <body>
     <div id="tm-afterglow" data-page="shelf">
@@ -69,14 +70,20 @@
           <div class="heroactions lineup">
             <button class="solid enter"><i data-img="book"></i>继续阅读</button>
             <button class="glass listen"><i data-img="phones"></i>听书</button>
+            <button class="glass editArt" aria-label="封面与背景" title="封面与背景">
+              <i data-img="picture"></i>
+            </button>
           </div>
+          <div class="featureCover" aria-hidden="true"></div>
         </div>
         <div class="shelves">
           <div class="shelfbar lineup">
             <h2>最近打开</h2>
             <div class="lineup switch">
               <button class="samples">示例书架</button>
-              <button class="import"><i data-img="add"></i>导入 TXT</button>
+              <button class="import" title="导入 TXT 或 EPUB">
+                <i data-img="add"></i>导入书籍
+              </button>
               <button aria-label="封面视图" class="tiles"><i data-img="tiles"></i></button>
               <button aria-label="列表视图" class="list"><i data-img="list"></i></button>
             </div>
@@ -287,6 +294,11 @@
                 <option value="list">列表</option>
               </select></label
             >
+            <label
+              >背景主题<select data-pref="backdrop">
+                <option value="auto">跟随书籍封面</option>
+              </select></label
+            >
             <label>减少动态效果<input type="checkbox" data-pref="reduced" /></label>
             <label>启动时继续阅读<input type="checkbox" data-pref="resume" /></label>
           </div>
@@ -346,11 +358,38 @@
               本机语音。情绪调整语速和响度，角色可单独绑定音色。原文和合成缓存保存在本机。
             </p>
             <p>在制作页生成整章后，可在音频页剪辑并另存为 16 位 WAV。独立剪辑保留源文件。</p>
-            <small class="muted">听墨 PC · 暮色　0.2.0</small>
+            <small class="muted">听墨 PC · 暮色　0.2.1</small>
           </div>
         </div>
       </section>
       <div class="toast" role="status" hidden></div>
+      <dialog class="artDialog" aria-labelledby="artTitle">
+        <header>
+          <div>
+            <h2 id="artTitle">封面与背景</h2>
+            <p class="artBook muted"></p>
+          </div>
+          <button class="artClose" aria-label="关闭">×</button>
+        </header>
+        <div class="artPreview">
+          <canvas width="1080" height="364" class="artWide"></canvas>
+          <canvas width="432" height="600" class="artPortrait"></canvas>
+        </div>
+        <div class="artRow">
+          <div><strong>书籍封面</strong><small class="coverInfo"></small></div>
+          <button data-clear="cover">恢复默认</button>
+          <button data-choose="cover">选择封面</button>
+        </div>
+        <div class="artRow">
+          <div><strong>独立横幅</strong><small class="bannerInfo"></small></div>
+          <button data-clear="banner">移除横幅</button>
+          <button data-choose="banner">选择横幅</button>
+        </div>
+        <p class="artNote" role="status"></p>
+        <footer>
+          <button class="artCancel">取消</button><button class="artSave">保存</button>
+        </footer>
+      </dialog>
       <dialog class="confirm">
         <h3></h3>
         <p></p>

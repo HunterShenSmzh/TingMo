@@ -7,9 +7,10 @@ plugins {
 kotlin {
     jvmToolchain(21)
     sourceSets.main {
-        // Same source files as Android. Only the platform-independent TXT core is included.
+        // Reuse the platform-independent text and EPUB parsers from Android.
         kotlin.srcDir("../app/src/main/java/cn/tingmo/app/importer")
-        kotlin.include("BookInput.kt", "ChapterWriter.kt", "TextInput.kt", "cn/tingmo/desktop/**")
+        kotlin.include("BookInput.kt", "ChapterWriter.kt", "TextInput.kt", "EpubReader.kt",
+            "cn/tingmo/app/EpubSupport.kt", "cn/tingmo/desktop/**")
     }
 }
 dependencies {
@@ -18,6 +19,7 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.10.2")
     implementation("org.xerial:sqlite-jdbc:3.50.3.0")
     implementation("org.json:json:20250107")
+    implementation("org.jsoup:jsoup:1.18.3")
     testImplementation("junit:junit:4.13.2")
 }
 compose.desktop {
@@ -46,7 +48,8 @@ tasks.register<Sync>("studioRuntime") {
     from(tasks.jar)
     from(configurations.runtimeClasspath.get().filter {
         it.name.startsWith("kotlin-stdlib-") || it.name.startsWith("json-") ||
-            it.name.startsWith("sqlite-jdbc-") || it.name.startsWith("slf4j-api-")
+            it.name.startsWith("sqlite-jdbc-") || it.name.startsWith("slf4j-api-") ||
+            it.name.startsWith("jsoup-")
     })
     into(layout.buildDirectory.dir("studio/lib"))
 }

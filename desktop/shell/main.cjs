@@ -95,6 +95,8 @@ const apiMethods = new Set([
   'updateCue',
   'bookmark',
   'saveSettings',
+  'image',
+  'saveImages',
 ])
 const samples = ['雾港来信', '夏日偏航', '深林回响', '环形星夜', '漫游京都', '海的另一面']
 const audioFormats = ['wav', 'mp3', 'ogg', 'flac', 'm4a']
@@ -116,15 +118,19 @@ async function command(method, p) {
       if (!cliFile) return null
       const path = resolve(cliFile)
       cliFile = null
-      return request('importTxt', { path })
+      return request('importBook', { path })
     }
     case 'sample': {
       if (!Number.isInteger(p.index) || !samples[p.index]) throw new Error('未找到样书')
       return request('importTxt', { path: join(project, 'samples', samples[p.index] + '.txt') })
     }
     case 'chooseBook': {
-      const path = await pick(['txt'])
-      return path ? request('importTxt', { path }) : null
+      const path = await pick(['txt', 'epub'])
+      return path ? request('importBook', { path }) : null
+    }
+    case 'chooseImage': {
+      const path = await pick(['jpg', 'jpeg', 'png'])
+      return path ? request('prepareImage', { path, banner: p.slot === 'banner' }) : null
     }
     case 'voices':
       return narrator.voices()

@@ -1,7 +1,7 @@
 {
   "name": "tingmo-studio",
   "productName": "听墨",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "private": true,
   "license": "SEE LICENSE IN ../LICENSE",
   "main": "shell/main.cjs",
@@ -12,7 +12,7 @@
     "start": "electron .",
     "check": "prettier --check ui shell tests",
     "test": "node --test --test-concurrency=1 tests/*.test.mjs",
-    "test:ui": "node tests/studio.e2e.mjs"
+    "test:ui": "node tests/studio.e2e.mjs && node tests/artwork.e2e.mjs"
   },
   "prettier": {
     "singleQuote": true,

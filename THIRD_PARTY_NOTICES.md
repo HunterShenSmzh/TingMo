@@ -25,6 +25,7 @@ OkHttp 包内的 `publicsuffixes.gz` 根据 [Public Suffix List](https://publics
 | --- | --- | --- |
 | [Compose Multiplatform](https://github.com/JetBrains/compose-multiplatform)、[kotlinx.coroutines](https://github.com/Kotlin/kotlinx.coroutines) | 经典窗口与测试 | Apache-2.0 |
 | [SQLite JDBC](https://github.com/xerial/sqlite-jdbc) | 桌面书库 | Apache-2.0，SQLite 核心为 public domain |
+| [jsoup 1.18.3](https://jsoup.org/) | 共享 EPUB 解析器 | [MIT](licenses/jsoup-MIT.txt)，Jonathan Hedley |
 | [JSON-java](https://github.com/stleary/JSON-java) | JVM 本地接口 | 20250107 版本 Maven 元数据声明 Public Domain |
 | [Electron](https://github.com/electron/electron) | 桌面窗口、Chromium 与 Web Audio | MIT，分发时一并保留运行时自带的 LICENSE 和 LICENSES.chromium.html |
 | [foliate-js](https://github.com/johnfactotum/foliate-js/tree/78914aef4466eb960965702401634c2cb348e9b1) | 阅读分页与定位 | [MIT](https://github.com/johnfactotum/foliate-js/blob/78914aef4466eb960965702401634c2cb348e9b1/LICENSE)，John Factotum |
