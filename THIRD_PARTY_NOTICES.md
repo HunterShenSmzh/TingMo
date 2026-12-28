@@ -17,6 +17,21 @@ OkHttp 包内的 `publicsuffixes.gz` 根据 [Public Suffix List](https://publics
 
 测试使用 AndroidX 测试组件、MockWebServer、[JUnit 4](https://github.com/junit-team/junit4)、[Robolectric](https://github.com/robolectric/robolectric) 和 [JSON-java](https://github.com/stleary/JSON-java)。构建时通过依赖仓库解析。分发二进制包前，应按实际构建的依赖版本一并核对传递依赖和声明。
 
+## 桌面工作台
+
+桌面版本由 [Gradle 配置](desktop/build.gradle.kts) 和 [npm 锁文件](desktop/package-lock.json) 固定。新增的本地依赖包括下列组件。
+
+| 组件 | 用途 | 许可或声明 |
+| --- | --- | --- |
+| [Compose Multiplatform](https://github.com/JetBrains/compose-multiplatform)、[kotlinx.coroutines](https://github.com/Kotlin/kotlinx.coroutines) | 经典窗口与测试 | Apache-2.0 |
+| [SQLite JDBC](https://github.com/xerial/sqlite-jdbc) | 桌面书库 | Apache-2.0，SQLite 核心为 public domain |
+| [JSON-java](https://github.com/stleary/JSON-java) | JVM 本地接口 | 20250107 版本 Maven 元数据声明 Public Domain |
+| [Electron](https://github.com/electron/electron) | 桌面窗口、Chromium 与 Web Audio | MIT，分发时一并保留运行时自带的 LICENSE 和 LICENSES.chromium.html |
+| [foliate-js](https://github.com/johnfactotum/foliate-js/tree/78914aef4466eb960965702401634c2cb348e9b1) | 阅读分页与定位 | [MIT](https://github.com/johnfactotum/foliate-js/blob/78914aef4466eb960965702401634c2cb348e9b1/LICENSE)，John Factotum |
+| [Playwright Core](https://github.com/microsoft/playwright)、[Prettier](https://github.com/prettier/prettier) | 窗口测试与格式检查 | 分别为 Apache-2.0、MIT |
+
+桌面样书与封面绘制代码为本项目原创。朗读调用 Windows 系统中已安装的音色，源码未捆绑音色或录音。发行前须按最终产物核对传递依赖、JVM、字体和系统语音的分发要求。
+
 ## 接口和设计参考
 
 - [工程说明](docs/engineering.md)列出了 SonicVale 的章节处理思路和开源阅读的本地导入、阅读交互参考。

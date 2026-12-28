@@ -1,0 +1,365 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; frame-src blob:; media-src blob:; base-uri 'none'; object-src 'none'"
+    />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>听墨</title>
+    <link rel="stylesheet" href="./style.css" />
+    <link rel="stylesheet" href="./desktop.css" />
+  </head>
+  <body>
+    <div id="tm-afterglow" data-page="shelf">
+      <div class="artwork"><canvas aria-hidden="true" width="1920" height="720"></canvas></div>
+      <div class="toolbar">
+        <button class="brand" aria-label="听墨书架">
+          <svg width="30" height="30" viewBox="0 0 32 32" fill="none" aria-hidden="true">
+            <defs>
+              <linearGradient id="tm-gradient" x1="0" x2="1" y1="0" y2="1">
+                <stop stop-color="#ffa588" />
+                <stop offset=".48" stop-color="#f66fb4" />
+                <stop offset="1" stop-color="#8a63ff" />
+              </linearGradient>
+            </defs>
+            <rect
+              x=".8"
+              y=".8"
+              width="30.4"
+              height="30.4"
+              rx="9"
+              fill="url(#tm-gradient)"
+              stroke="#ffffff70"
+            />
+            <path
+              d="M6.5 13v7m3.7-10v11m3.8-7v9m4-14v14m3.8-16v14m3.7-9v8"
+              stroke="white"
+              stroke-linecap="round"
+              stroke-width="2.1"
+            /></svg
+          ><span>听墨</span>
+        </button>
+        <div class="segments glass lineup" role="group" aria-label="工作区">
+          <button data-screen="shelf"><i data-img="shelf"></i>书架</button>
+          <button data-screen="read"><i data-img="book"></i>阅读</button>
+          <button data-screen="studio"><i data-img="eq"></i>制作</button>
+          <button data-screen="audio"><i data-img="audio"></i>音频</button>
+        </div>
+        <div class="endtools lineup">
+          <button class="round glass font" aria-label="阅读字号" aria-expanded="false" hidden>
+            Aa
+          </button>
+          <button class="round glass night" aria-label="切换明暗主题" title="切换明暗主题"></button>
+          <button class="round glass" data-screen="settings" aria-label="设置" title="设置">
+            <i data-img="settings"></i>
+          </button>
+        </div>
+        <div class="type lineup" hidden>
+          <button class="less" aria-label="缩小字号">A−</button><span></span
+          ><button class="more" aria-label="放大字号">A+</button>
+        </div>
+      </div>
+      <section class="home">
+        <div class="hero">
+          <div class="upper lineup"><i data-img="open"></i><span>本地书库</span></div>
+          <h1>听墨</h1>
+          <div class="chapterline" aria-live="polite">正在打开书库…</div>
+          <div class="heroactions lineup">
+            <button class="solid enter"><i data-img="book"></i>继续阅读</button>
+            <button class="glass listen"><i data-img="phones"></i>听书</button>
+          </div>
+        </div>
+        <div class="shelves">
+          <div class="shelfbar lineup">
+            <h2>最近打开</h2>
+            <div class="lineup switch">
+              <button class="samples">示例书架</button>
+              <button class="import"><i data-img="add"></i>导入 TXT</button>
+              <button aria-label="封面视图" class="tiles"><i data-img="tiles"></i></button>
+              <button aria-label="列表视图" class="list"><i data-img="list"></i></button>
+            </div>
+          </div>
+          <div class="covers"></div>
+        </div>
+      </section>
+      <div class="work" hidden>
+        <aside class="nav" hidden>
+          <div class="lineup">
+            <button class="toc">目录</button><button class="marks">书签</button
+            ><button class="hideNav" aria-label="关闭目录">×</button>
+          </div>
+          <input class="findChapter" placeholder="查找章节或书签" aria-label="查找章节或书签" />
+          <div class="entries"></div>
+        </aside>
+        <div class="workspace">
+          <div class="chapterbar lineup" hidden>
+            <button class="navToggle"><i data-img="list"></i>目录</button>
+            <button class="prevChapter" aria-label="上一节" title="上一节">
+              <i data-img="prev"></i>
+            </button>
+            <span class="chapterName"></span>
+            <button class="nextChapter" aria-label="下一节" title="下一节">
+              <i data-img="next"></i>
+            </button>
+            <button class="mark" title="添加或移除书签" aria-label="此处书签">
+              <i data-img="open"></i>
+            </button>
+          </div>
+          <section class="reader" hidden>
+            <div class="chapterhead">
+              <small></small>
+              <h2></h2>
+            </div>
+            <div class="words" aria-label="原文"></div>
+            <div class="pages lineup">
+              <button class="prevPage">上一页</button><span></span
+              ><button class="nextPage">下一页</button>
+            </div>
+          </section>
+          <section class="desk" hidden>
+            <div class="script">
+              <div class="scripttitle lineup">
+                <div>
+                  <div class="muted"></div>
+                  <h2></h2>
+                </div>
+                <div class="muted count"></div>
+              </div>
+              <div class="tools lineup">
+                <input
+                  class="findCue"
+                  type="search"
+                  placeholder="查找台词或角色"
+                  aria-label="查找台词或角色"
+                />
+                <button class="unchecked">待核对</button>
+                <button class="produce">制作本章</button>
+              </div>
+              <div class="generation lineup" hidden>
+                <progress></progress><span></span><button class="cancel">停止</button>
+              </div>
+              <div class="cliplist"></div>
+            </div>
+            <div class="details">
+              <h3 class="lineup">单句配音<span class="muted" aria-live="polite"></span></h3>
+              <div class="speaker">
+                <div class="orb"><i data-img="eq"></i></div>
+                <strong></strong>
+                <div class="muted"></div>
+              </div>
+              <label
+                >角色<input
+                  class="role"
+                  list="roles"
+                  maxlength="64"
+                  placeholder="选择或输入角色名" /><datalist id="roles"></datalist
+              ></label>
+              <label>角色音色<select class="voice"></select></label>
+              <label
+                >配音文本<textarea
+                  class="speech"
+                  maxlength="8500"
+                  rows="2"
+                  placeholder="留空沿用原文"
+                ></textarea>
+              </label>
+              <label
+                >情绪<select class="emotion">
+                  <option>自然</option>
+                  <option>低语</option>
+                  <option>疑问</option>
+                  <option>温柔</option>
+                  <option>紧张</option>
+                </select></label
+              >
+              <label
+                ><span class="lineup">句后停顿<output></output></span
+                ><input
+                  class="pause"
+                  type="range"
+                  min="0"
+                  max="10"
+                  step=".1"
+                  aria-label="句后停顿秒数"
+              /></label>
+              <div class="tools lineup">
+                <button class="preview">单句试听</button><button class="editCue">编辑音频</button>
+              </div>
+              <button class="ok"></button>
+            </div>
+          </section>
+          <div class="player" hidden>
+            <div class="now lineup">
+              <canvas width="96" height="135" aria-hidden="true"></canvas>
+              <div>
+                <strong></strong>
+                <div class="muted"></div>
+              </div>
+            </div>
+            <div class="transport lineup">
+              <button class="back" aria-label="上一句"><i data-img="prev"></i></button
+              ><button class="go" aria-label="播放"></button
+              ><button class="next" aria-label="下一句"><i data-img="next"></i></button>
+            </div>
+            <div class="wave">
+              <canvas></canvas><i class="needle"></i
+              ><input type="range" min="0" step="1" max="1" aria-label="按句跳转" />
+            </div>
+            <div class="times"><b>00:00</b><span></span></div>
+            <button class="rate" aria-label="切换倍速"></button>
+          </div>
+        </div>
+      </div>
+      <section class="audio-page inner" hidden>
+        <div class="headline lineup">
+          <div>
+            <small>听墨　/　音频</small>
+            <h2>音频编辑</h2>
+          </div>
+          <div class="lineup">
+            <button class="importAudio"><i data-img="add"></i>打开音频</button>
+            <button class="primary exportAudio">导出 WAV</button>
+          </div>
+        </div>
+        <div class="editor sheet">
+          <div class="trackinfo lineup">
+            <h3>打开本地音频，或从制作页送入台词</h3>
+            <span></span>
+          </div>
+          <div class="track">
+            <canvas aria-label="波形，拖动选择片段" role="img"></canvas>
+            <div class="cursor"></div>
+          </div>
+          <div class="timelineScale"></div>
+          <div class="editBar lineup">
+            <button class="playAudio primary"><i data-img="play"></i>播放</button
+            ><output class="at">00:00.000</output>
+            <label>起点 <input class="start" type="number" min="0" step="0.01" value="0" /></label>
+            <label>终点 <input class="end" type="number" min="0" step="0.01" value="0" /></label>
+            <button class="selectAll">全选</button>
+          </div>
+        </div>
+        <div class="editActions sheet">
+          <div class="lineup">
+            <h3>剪辑</h3>
+            <span class="muted selection">支持 WAV、MP3、FLAC、M4A、OGG</span>
+          </div>
+          <div class="lineup actionRow">
+            <button data-op="trim">保留选区</button><button data-op="cut">删除选区</button>
+            <button data-op="silent">静音</button><button data-op="in">淡入</button
+            ><button data-op="out">淡出</button>
+            <button data-op="normalize">标准化</button>
+            <button class="undo">撤销</button><button class="redo">重做</button>
+          </div>
+          <div class="lineup gainRow">
+            <label
+              >选区增益
+              <input class="gain" type="range" min="-24" max="12" value="3" step=".5" /></label
+            ><output>+3 dB</output>
+            <button data-op="gain">应用增益</button>
+            <button class="resetAudio">恢复源音频</button>
+          </div>
+        </div>
+      </section>
+      <section class="prefs inner" hidden>
+        <div class="headline lineup">
+          <div>
+            <small>听墨　/　偏好设置</small>
+            <h2>设置</h2>
+          </div>
+          <button class="resetSettings">恢复默认设置</button>
+        </div>
+        <div class="prefs-grid">
+          <div class="sheet">
+            <h3><i data-img="sun"></i>外观与动效</h3>
+            <label
+              >窗口主题<select data-pref="theme">
+                <option value="system">跟随系统</option>
+                <option value="dark">深色</option>
+                <option value="light">浅色</option>
+              </select></label
+            >
+            <label
+              >书架布局<select data-pref="layout">
+                <option value="grid">封面</option>
+                <option value="list">列表</option>
+              </select></label
+            >
+            <label>减少动态效果<input type="checkbox" data-pref="reduced" /></label>
+            <label>启动时继续阅读<input type="checkbox" data-pref="resume" /></label>
+          </div>
+          <div class="sheet">
+            <h3><i data-img="book"></i>阅读排版</h3>
+            <label
+              >正文字体<select data-pref="font">
+                <option value="serif">宋体</option>
+                <option value="sans">黑体</option>
+              </select></label
+            >
+            <label
+              >字号<span
+                ><input type="range" data-pref="size" min="14" max="34" /><output></output></span
+            ></label>
+            <label
+              >行距<span
+                ><input
+                  type="range"
+                  data-pref="leading"
+                  min="1.3"
+                  max="2.6"
+                  step=".05" /><output></output></span
+            ></label>
+            <label
+              >翻阅方式<select data-pref="flow">
+                <option value="scrolled">章节内滚动</option>
+                <option value="paginated">左右翻页</option>
+              </select></label
+            >
+          </div>
+          <div class="sheet">
+            <h3><i data-img="phones"></i>本机语音</h3>
+            <label>默认音色<select data-pref="voice"></select></label>
+            <label
+              >合成语速<span
+                ><input type="range" min="-5" max="5" data-pref="rate" /><output></output></span
+            ></label>
+            <label
+              >播放音量<span
+                ><input type="range" min="0" max="100" data-pref="volume" /><output></output></span
+            ></label>
+            <label>连续播放下一章<input type="checkbox" data-pref="continuous" /></label>
+            <button class="tryVoice">试听默认音色</button>
+          </div>
+          <div class="sheet">
+            <h3><i data-img="audio"></i>音频与存储</h3>
+            <label
+              >整章采样率<select data-pref="sampleRate">
+                <option value="24000">24 kHz</option>
+                <option value="44100">44.1 kHz</option>
+                <option value="48000">48 kHz</option>
+              </select></label
+            >
+            <p>
+              采用 Windows
+              本机语音。情绪调整语速和响度，角色可单独绑定音色。原文和合成缓存保存在本机。
+            </p>
+            <p>在制作页生成整章后，可在音频页剪辑并另存为 16 位 WAV。独立剪辑保留源文件。</p>
+            <small class="muted">听墨 PC · 暮色　0.2.0</small>
+          </div>
+        </div>
+      </section>
+      <div class="toast" role="status" hidden></div>
+      <dialog class="confirm">
+        <h3></h3>
+        <p></p>
+        <div class="lineup">
+          <button class="decline">取消</button><button class="agree primary">继续</button>
+        </div>
+      </dialog>
+    </div>
+
+    <script type="module" src="./app.mjs"></script>
+  </body>
+</html>

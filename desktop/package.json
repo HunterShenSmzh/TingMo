@@ -1,0 +1,30 @@
+{
+  "name": "tingmo-studio",
+  "productName": "听墨",
+  "version": "0.2.0",
+  "private": true,
+  "license": "SEE LICENSE IN ../LICENSE",
+  "main": "shell/main.cjs",
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "scripts": {
+    "start": "electron .",
+    "check": "prettier --check ui shell tests",
+    "test": "node --test --test-concurrency=1 tests/*.test.mjs",
+    "test:ui": "node tests/studio.e2e.mjs"
+  },
+  "prettier": {
+    "singleQuote": true,
+    "semi": false,
+    "printWidth": 100
+  },
+  "dependencies": {
+    "foliate-js": "git+https://github.com/johnfactotum/foliate-js.git#78914aef4466eb960965702401634c2cb348e9b1"
+  },
+  "devDependencies": {
+    "electron": "45.8.2",
+    "playwright-core": "1.66.1",
+    "prettier": "3.10.3"
+  }
+}
