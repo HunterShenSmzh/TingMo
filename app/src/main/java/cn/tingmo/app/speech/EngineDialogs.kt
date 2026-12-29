@@ -9,7 +9,6 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import kotlin.math.roundToInt
 import kotlinx.coroutines.*
@@ -268,17 +267,10 @@ fun EngineSettings(vm: Reader, onDismiss: () -> Unit) {
                 }
             }
             val saved = store.hasKey(cfg)
-            OutlinedTextField(
-                token,
-                {
-                    token = it.take(2048)
-                    remove = false
-                },
-                Modifier.fillMaxWidth(),
-                singleLine = true,
-                label = { Text(if (saved && !remove) "专用密钥 · 留空沿用" else "专用密钥 · 可选") },
-                visualTransformation = PasswordVisualTransformation(),
-            )
+            MaskedKeyField(token, if (saved && !remove) "专用密钥 · 留空沿用" else "专用密钥 · 可选") {
+                token = it.take(2048)
+                remove = false
+            }
             if (saved)
                 TextButton({
                     token = ""

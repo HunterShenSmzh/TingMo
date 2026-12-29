@@ -5,7 +5,6 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.shape.*
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
@@ -18,25 +17,9 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.*
-import androidx.compose.ui.text.input.*
 import androidx.compose.ui.text.style.*
 import androidx.compose.ui.unit.*
 import kotlinx.coroutines.*
-
-@Composable
-internal fun ApiKeyField(key: String, title: String, set: (String) -> Unit) {
-    OutlinedTextField(
-        key,
-        set,
-        Modifier.fillMaxWidth(),
-        label = { Text("$title API Key") },
-        shape = small,
-        singleLine = true,
-        visualTransformation = PasswordVisualTransformation(),
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-        trailingIcon = { if (key.isNotEmpty()) Act(Icons.Rounded.Close, "清空密钥") { set("") } },
-    )
-}
 
 internal enum class ServicePart(val label: String) {
     TEXT("语言模型"), SPEECH("语音合成"), SAMPLE("角色样音来源"),

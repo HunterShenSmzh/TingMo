@@ -1,5 +1,15 @@
 package cn.tingmo.app
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.text.InputType
+import android.view.inputmethod.EditorInfo
+import androidx.activity.compose.setContent
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.platform.InterceptPlatformTextInput
+import androidx.compose.ui.platform.PlatformTextInputInterceptor
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.lifecycle.ViewModelProvider
@@ -36,6 +46,103 @@ class CompatibleUiTest {
         }
         file.outputStream().use {
             bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)
+        }
+    }
+
+    @Test
+    fun pasteKeyWithoutOpeningKeyboardAndKeepChangesInDraft() {
+        ui.waitUntil(10000) { ui.onAllNodesWithText("导入第一本书").fetchSemanticsNodes().isNotEmpty() }
+        val reader = ViewModelProvider(ui.activity)[Reader::class.java]
+        val clipboard = ui.activity.getSystemService(ClipboardManager::class.java)!!
+        fun copy(text: String) = ui.runOnIdle {
+            clipboard.setPrimaryClip(ClipData.newPlainText("fixture", text))
+        }
+        fun paste() = ui.onNodeWithContentDescription("粘贴密钥").performScrollTo().performClick()
+        try {
+            ui.runOnIdle { reader.go(Screen.Settings) }
+            show("语言模型")
+            ui.onNodeWithText("语言模型").performClick()
+            show("DeepSeek API Key")
+            val field = ui.onNodeWithText("DeepSeek API Key")
+            field.assertIsNotFocused()
+            copy("two\nlines")
+            paste()
+            Assert.assertTrue(reader.draft.llm.isEmpty())
+            copy("  sample-ABC_xyz+/=\r\n")
+            paste()
+            field
+                .assertIsNotFocused()
+                .assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.Password))
+            Assert.assertEquals("sample-ABC_xyz+/=", reader.draft.llm)
+            Assert.assertTrue(reader.options.llm.isEmpty())
+            ui.onNodeWithContentDescription("清空密钥").performClick()
+            Assert.assertTrue(reader.draft.llm.isEmpty())
+            show("OpenAI")
+            ui.onNodeWithText("OpenAI").performClick()
+            paste()
+            Assert.assertEquals("sample-ABC_xyz+/=", reader.draft.openAi.access.key)
+            Assert.assertTrue(reader.draft.llm.isEmpty())
+            ui.onNodeWithText("基础地址或完整接口地址")
+                .performScrollTo()
+                .performTextReplacement("https://example.invalid/v1")
+            Assert.assertTrue(reader.draft.openAi.access.key.isEmpty())
+        } finally {
+            ui.activityRule.scenario.close()
+            reader.db.close()
+        }
+    }
+
+    @OptIn(ExperimentalComposeUiApi::class)
+    @Test
+    fun keyFieldRequestsTextKeyboardAndSupportsSystemPaste() {
+        ui.waitUntil(10000) { ui.onAllNodesWithText("导入第一本书").fetchSemanticsNodes().isNotEmpty() }
+        val reader = ViewModelProvider(ui.activity)[Reader::class.java]
+        try {
+            // Compose tests intercept the IME session before it reaches the activity's focused
+            // view.
+            val info = EditorInfo()
+            val inspect = PlatformTextInputInterceptor { request, next ->
+                request.createInputConnection(info)
+                next.startInputMethod(request)
+            }
+            ui.runOnIdle {
+                val activity = ui.activity
+                activity.setContent {
+                    InterceptPlatformTextInput(inspect) { PrivateScreen(activity, reader) }
+                }
+                reader.go(Screen.Settings)
+            }
+            show("语音合成")
+            ui.onNodeWithText("语音合成").performClick()
+            show("MOSS API Key")
+            val field = ui.onNodeWithText("MOSS API Key").performClick().assertIsFocused()
+            ui.runOnIdle {
+                ui.activity
+                    .getSystemService(ClipboardManager::class.java)!!
+                    .setPrimaryClip(ClipData.newPlainText("fixture", "sample-MOSS"))
+            }
+            Assert.assertEquals(
+                InputType.TYPE_CLASS_TEXT,
+                info.inputType and InputType.TYPE_MASK_CLASS,
+            )
+            Assert.assertEquals(
+                InputType.TYPE_TEXT_VARIATION_NORMAL,
+                info.inputType and InputType.TYPE_MASK_VARIATION,
+            )
+            Assert.assertEquals(0, info.inputType and InputType.TYPE_TEXT_FLAG_AUTO_CORRECT)
+            Assert.assertNotEquals(0, info.inputType and InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS)
+            Assert.assertNotEquals(
+                0,
+                info.imeOptions and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING,
+            )
+            field.performSemanticsAction(SemanticsActions.PasteText)
+            ui.runOnIdle {
+                Assert.assertEquals("sample-MOSS", reader.draft.moss)
+                Assert.assertTrue(reader.options.moss.isEmpty())
+            }
+        } finally {
+            ui.activityRule.scenario.close()
+            reader.db.close()
         }
     }
 

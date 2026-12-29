@@ -13,7 +13,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.sp
 import java.io.File
 import kotlinx.coroutines.*
@@ -55,16 +54,8 @@ internal fun SettingDetails(title: String, content: @Composable () -> Unit) {
 internal fun AccessFields(a: ApiAccess, label: String, update: (ApiAccess) -> Unit) {
     Field(label, a.url) { update(a.address(it.trim())) }
     if (a.url.startsWith("http:", true)) Hint("局域网 HTTP 为明文传输，请只连接可信设备。")
-    OutlinedTextField(
-        a.key,
-        { update(a.copy(key = it.trim())) },
-        Modifier.fillMaxWidth(),
-        singleLine = true,
-        shape = small,
-        label = { Text("密钥 · ${if(a.auth=="Bearer") "Bearer" else a.keyHeader} · 可留空") },
-        visualTransformation = PasswordVisualTransformation(),
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-    )
+    val auth = if (a.auth == "Bearer") "Bearer" else a.keyHeader
+    MaskedKeyField(a.key, "密钥 · $auth · 可留空") { update(a.copy(key = it.trim())) }
     SettingDetails("鉴权与请求头") {
         WrappedChips(apiAuth, apiAuth.indexOf(a.auth)) { update(a.method(apiAuth[it])) }
         if (a.auth == "自定请求头")
