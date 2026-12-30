@@ -1,0 +1,111 @@
+#tm-afterglow {
+  .details .reviewDesk {
+    width: 100%;
+    border-radius: 14px;
+    padding: 8px 12px;
+    background: var(--hover);
+    color: var(--tint);
+    font-size: 13px;
+  }
+  .tmPanel.scriptReview,
+  .tmPanel.resetScript {
+    width: min(91vw, 700px);
+    .lineup {
+      flex-wrap: wrap;
+      gap: 7px;
+    }
+    .reviewPages,
+    .reviewButtons {
+      justify-content: space-between;
+    }
+    .reviewFilters input,
+    .resetTools input {
+      min-width: 145px;
+      flex: 1;
+    }
+    button {
+      font-size: 13px;
+    }
+    .issueList,
+    .resetChapters {
+      overflow: auto;
+      overscroll-behavior: contain;
+      max-height: 42vh;
+      min-height: 80px;
+      font-size: 14px;
+      line-height: 1.55;
+      border-block: 1px solid var(--line);
+      overflow-wrap: anywhere;
+    }
+    .issueList article {
+      padding: 11px 3px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 9px;
+      & + article {
+        border-top: 1px solid var(--line);
+      }
+      > div:first-child {
+        min-width: min(100%, 280px);
+        display: grid;
+        flex: 1;
+        gap: 3px;
+      }
+      strong {
+        font-size: 12px;
+        color: var(--dim);
+      }
+      small {
+        font-size: 13px;
+        color: var(--tint);
+      }
+      button {
+        padding: 6px 9px;
+      }
+      .reviewCheck {
+        background: var(--strong);
+        color: white;
+      }
+    }
+    .reviewReset,
+    .roleCollisions,
+    .resetSummary {
+      color: light-dark(#9e3526, #ffb3a2);
+    }
+    .roleCollisions {
+      white-space: pre-line;
+      overflow: auto;
+      max-height: 11vh;
+    }
+    .resetChapters label {
+      padding: 10px 2px;
+      & + label {
+        border-top: 1px solid var(--line);
+      }
+      span {
+        flex: 1;
+      }
+      small {
+        color: var(--dim);
+      }
+    }
+  }
+  .tmPanel.resetScript .submit {
+    background: light-dark(#a53525, #942f29);
+  }
+  .tmPanel.actors .castList > div {
+    flex-wrap: wrap;
+    label {
+      min-width: min(100%, 215px);
+    }
+    .roleProblem {
+      display: block;
+      width: 100%;
+      font-size: 12px;
+      color: light-dark(#9e3526, #ffb3a2);
+      overflow-wrap: anywhere;
+    }
+  }
+}

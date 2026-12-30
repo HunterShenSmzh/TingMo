@@ -580,11 +580,20 @@ function cover(canvas, i, scene, title) {
   grain(21)
 }
 const icons = {
+  export: 'M12 3v12M7 10l5 5 5-5M4 15v5h16v-5',
+  info: 'M12 21a9 9 0 1 1 0-18 9 9 0 0 1 0 18ZM12 11v5M12 7.5v.2',
+  more: 'M6 11v2m6-2v2m6-2v2',
+  folder: 'M3 6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2ZM3 10h18',
+  search: 'M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0Zm-2 5 6 6',
+  flag: 'M5 21V4q4-2 7 0t7 0v10q-4 2-7 0t-7 0',
+  down: 'M6 9l6 6 6-6',
+  history: 'M3 11a9 9 0 1 1 2 7M3 5v6h6m3-4v5l4 2',
   picture:
     'M3 7a3 3 0 0 1 3-3h12a3 3 0 0 1 3 3v10a3 3 0 0 1-3 3H6a3 3 0 0 1-3-3zM4 16l5-5 4 4 2-2 5 5M17 8.5a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0',
   settings: 'M4 6h16M4 12h16M4 18h16M9 4v4m6 2v4m-6 2v4',
   audio: 'M3 4h18v16H3zM7 11v3m3-6v8m4-7v6m3-4v2',
   add: 'M12 4v16M4 12h16',
+  pencil: 'M4 16 16.5 3.5a2 2 0 0 1 3 0l1 1a2 2 0 0 1 0 3L8 20l-5 1zM14 6l4 4',
   shelf: 'M3 4h4v16H3zM10 4v16M14 5l4-1 4 15-4 1z',
   book: 'M12 6Q8 3 2 5v14q6-2 10 1 4-3 10-1V5q-6-2-10 1v14',
   eq: 'M2 10v4m5-9v14m5-17v20m5-15v10m5-7v4',

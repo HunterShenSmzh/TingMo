@@ -1,0 +1,97 @@
+#tm-afterglow .vaultOptions {
+  display: grid;
+  gap: 14px;
+  .vaultRows {
+    max-height: 30vh;
+    overflow-y: auto;
+    label {
+      display: flex;
+      gap: 10px;
+      align-items: center;
+      font-size: 13px;
+      overflow-wrap: anywhere;
+      padding-block: 7px;
+    }
+    input {
+      width: auto;
+      flex: none;
+    }
+    &:empty {
+      display: none;
+    }
+  }
+}
+#tm-afterglow .backup-panel {
+  .backupGuide {
+    color: var(--tint);
+    font-size: 13px;
+    margin-block: 8px;
+    summary {
+      cursor: pointer;
+    }
+  }
+  .backupActions.backupTargets {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    > div {
+      display: grid;
+      gap: 6px;
+      text-align: center;
+    }
+    small {
+      font-size: 12px;
+      color: var(--dim);
+    }
+    button {
+      padding-inline: 4px;
+    }
+  }
+  :is(.backupBooks, .backupSettings, .androidImport) label {
+    min-height: 43px;
+  }
+  .androidImport {
+    border-top: 1px solid var(--line);
+    margin-top: 20px;
+    padding-top: 16px;
+    h4 {
+      font-size: 14px;
+      margin: 0 0 8px;
+    }
+  }
+  .backupActions {
+    display: flex;
+    gap: 9px;
+    margin-top: 16px;
+    flex-wrap: wrap;
+    button {
+      padding: 8px 16px;
+      border-radius: 12px;
+      font-size: 13px;
+      font-weight: 550;
+      background: var(--field);
+      color: var(--tint);
+    }
+    .makeBackup {
+      background: var(--strong);
+      color: white;
+    }
+  }
+  .backupStatus {
+    font-size: 12px;
+    margin-bottom: 0;
+    overflow-wrap: anywhere;
+  }
+  .backupResult {
+    margin-top: 10px;
+    input {
+      width: 100%;
+      cursor: text;
+      font-size: 12px;
+    }
+  }
+  .recoverHelp {
+    p {
+      margin: 10px 0 6px;
+    }
+  }
+}

@@ -21,6 +21,12 @@ Thumbs.db
 # Credentials, cloud configuration and signing material
 key.json
 keys.json
+services.json
+services.json.*.tmp
+usage.json
+usage.json.*.tmp
+sources.json
+sources.json.*.tmp
 key*.txt
 *.env
 .env*
@@ -57,9 +63,11 @@ key.properties
 *.wav
 *.flac
 *.m4a
+*.m4b
 *.aac
 *.ogg
 *.mp3
 !app/src/test/resources/silence.mp3
 *.zip
 *.bak
+*.tmvault

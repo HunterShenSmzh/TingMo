@@ -1,0 +1,442 @@
+#tm-afterglow {
+  .soundSetup small {
+    font-size: 11px;
+    color: var(--dim);
+    font-weight: 400;
+  }
+  .player .mixOpen {
+    width: 32px;
+    height: 32px;
+    flex: none;
+    padding: 0;
+    background: var(--hover);
+    border-radius: 50%;
+    color: var(--dim);
+    &[aria-pressed='true'],
+    &:hover {
+      color: var(--tint);
+      background: var(--accent-wash);
+    }
+  }
+  .script .scoreOpen {
+    gap: 5px;
+  }
+  .mixOpen span {
+    display: none;
+  }
+  @media (min-width: 1050px) {
+    .player .mixOpen {
+      width: auto;
+      border-radius: 18px;
+      padding-inline: 10px;
+      gap: 6px;
+      font-size: 13px;
+    }
+    .mixOpen span {
+      display: inline;
+    }
+  }
+  .scoreEvents .soundTitle strong svg {
+    display: inline-block;
+    margin-left: 8px;
+    vertical-align: middle;
+    color: var(--dim);
+  }
+  .scoreEvents .soundRow > small {
+    width: 155px;
+  }
+  .scoreEvents .soundRow > span {
+    min-width: 52px;
+    font-variant-numeric: tabular-nums;
+  }
+  .scoreEvents > p {
+    padding: 7px 8px 0;
+    font-size: 14px;
+    color: var(--fg);
+  }
+  .trackHelp {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    justify-content: space-between;
+  }
+  #playerFocus {
+    .mixOpen {
+      background: #fff2;
+      color: white;
+    }
+    .mixOpen[aria-pressed='true'] {
+      color: #39294f;
+      background: var(--accent);
+    }
+    .focusSounds {
+      min-width: 0;
+      overflow: hidden;
+      white-space: nowrap;
+      text-overflow: ellipsis;
+      color: var(--accent);
+      font-size: 12px;
+      flex: 1;
+      text-align: center;
+      padding: 0 8px;
+    }
+    .focusCounter {
+      flex: none;
+    }
+    > header,
+    > .player,
+    .focusActions {
+      transition: opacity 0.35s ease;
+    }
+    &.quiet {
+      > header,
+      > .player,
+      .focusActions {
+        opacity: 0;
+        pointer-events: none;
+      }
+    }
+  }
+  .tmPanel.soundPanel {
+    width: min(548px, 92vw);
+    .panelBody {
+      display: flex;
+      flex-direction: column;
+      align-items: stretch;
+      gap: 13px;
+    }
+    p,
+    small {
+      font-size: 13px;
+      line-height: 1.65;
+      color: var(--dim);
+      margin: 0;
+      overflow-wrap: anywhere;
+    }
+    small {
+      font-size: 12px;
+    }
+    label {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+    }
+    button {
+      font-size: 13px;
+      white-space: nowrap;
+    }
+    label > select,
+    label > input[type='range'] {
+      flex: 1 1 0;
+      min-width: 0;
+    }
+    .soundDivider {
+      height: 1px;
+      background: var(--line);
+    }
+    .packHero {
+      display: flex;
+      gap: 16px;
+      align-items: center;
+      justify-content: space-between;
+      background:
+        radial-gradient(ellipse at 10% 20%, var(--accent-wash), transparent 80%), var(--field);
+      padding: 18px;
+      border-radius: 16px;
+      flex-wrap: wrap;
+      strong {
+        font-size: 17px;
+      }
+      p {
+        margin-top: 5px;
+        font-size: 12px;
+      }
+    }
+    .packProgress,
+    .soundActions,
+    .soundPager,
+    .scoreHeader,
+    .scoreTools {
+      display: flex;
+      gap: 9px;
+      align-items: center;
+      flex-wrap: wrap;
+    }
+    .packProgress,
+    .soundPager,
+    .scoreHeader,
+    .mixLevel {
+      justify-content: space-between;
+    }
+    .packProgress,
+    .scoreState,
+    .soundPager {
+      color: var(--dim);
+      font-size: 13px;
+    }
+    .packList,
+    .scoreEvents,
+    .gapRows,
+    .soundResults {
+      font-size: 14px;
+      color: var(--dim);
+      overflow: auto;
+      overscroll-behavior: contain;
+      max-height: 47vh;
+      min-height: 34px;
+      &:not(:has(.soundRow)) {
+        padding: 25px 10px;
+        text-align: center;
+        background: var(--field);
+        border-radius: 12px;
+      }
+    }
+    .scoreEvents {
+      max-height: 39vh;
+    }
+    .soundRow {
+      --marker: var(--tint);
+      &[data-kind='beds'] {
+        --marker: light-dark(#188977, #60daca);
+      }
+      &[data-kind='shots'] {
+        --marker: light-dark(#226ccd, #87baff);
+      }
+      &[data-kind='stings'] {
+        --marker: light-dark(#be498a, #fcacd1);
+      }
+      display: flex;
+      gap: 12px;
+      align-items: center;
+      padding: 8px 6px;
+      + .soundRow {
+        border-top: 1px solid var(--line);
+      }
+      > strong {
+        font-size: 14px;
+        color: var(--fg);
+        font-weight: 500;
+      }
+      > strong + small {
+        margin-left: auto;
+      }
+      > span,
+      > small {
+        flex: none;
+        font-size: 12px;
+      }
+      [data-kind] & {
+        color: var(--fg);
+      }
+      .soundTitle {
+        background: transparent;
+        min-width: 0;
+        flex: 1;
+        display: flex;
+        flex-direction: column;
+        align-items: flex-start;
+        padding: 4px 8px;
+        gap: 3px;
+        text-align: left;
+        border-radius: 10px;
+        color: var(--fg);
+        strong,
+        small {
+          white-space: nowrap;
+          display: block;
+          overflow: hidden;
+          text-overflow: ellipsis;
+          max-width: 100%;
+        }
+        strong {
+          font-size: 14px;
+          font-weight: 600;
+        }
+        strong::before {
+          content: '';
+          display: inline-block;
+          width: 7px;
+          height: 7px;
+          margin: 0 9px 1px 0;
+          border-radius: 50%;
+          background: var(--marker);
+        }
+        small:empty {
+          display: none;
+        }
+        &:hover {
+          background: var(--hover);
+        }
+      }
+      &.isSelected .soundTitle {
+        background: var(--accent-wash);
+      }
+      .soundPreview {
+        width: 34px;
+        height: 34px;
+        flex: none;
+        padding: 0;
+        background: var(--field);
+        color: var(--marker);
+        border-radius: 50%;
+        &:hover,
+        &[aria-pressed='true'] {
+          color: var(--panel);
+          background: var(--marker);
+        }
+      }
+    }
+    .soundKinds {
+      display: flex;
+      gap: 4px;
+      background: var(--field);
+      padding: 4px;
+      border-radius: 12px;
+      &:empty {
+        display: none;
+      }
+      button {
+        flex: 1;
+        min-width: 0;
+        padding: 5px 7px;
+        min-height: 28px;
+        background: transparent;
+        color: var(--dim);
+        border-radius: 9px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        &:hover {
+          color: var(--tint);
+        }
+        &[aria-pressed='true'] {
+          color: var(--tint);
+          background: var(--panel);
+          box-shadow: 0 1px 5px #160d3222;
+          font-weight: 600;
+        }
+      }
+    }
+    .scoreHeader select {
+      flex: 1;
+      min-width: 0;
+    }
+    .eventDepth {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 20px;
+    }
+    .eventDepth .soundKinds {
+      width: 70%;
+    }
+    .eventWords {
+      padding: 9px 13px;
+      border-radius: 12px;
+      background: var(--field);
+      color: var(--fg);
+      font-size: 15px;
+      max-height: 115px;
+      overflow: auto;
+      line-height: 1.9;
+    }
+    mark {
+      background: var(--tint);
+      padding: 1px 2px;
+      color: var(--panel);
+      border-radius: 4px;
+    }
+    .dropEvent {
+      margin-right: auto;
+      background: transparent;
+      color: light-dark(#ba243c, #ff99ab);
+    }
+    .eventPick > button {
+      width: 100%;
+    }
+    .eventTime input {
+      width: 86px;
+    }
+    output {
+      font-variant-numeric: tabular-nums;
+      color: var(--tint);
+      font-size: 13px;
+      min-width: 70px;
+      text-align: right;
+    }
+    &.scorePanel {
+      width: min(640px, 92vw);
+    }
+    &.soundMixer {
+      width: min(444px, 92vw);
+    }
+    .pureRow {
+      font-weight: 600;
+    }
+    .mixTracks {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      transition: opacity 0.2s;
+      &.pure {
+        opacity: 0.64;
+      }
+    }
+    .mixLive {
+      background: var(--accent-wash);
+      border-radius: 9px;
+      padding: 6px 10px;
+      color: var(--tint);
+    }
+    .mixTrack {
+      padding-top: 12px;
+      border-top: 1px solid var(--line);
+      strong {
+        display: flex;
+        align-items: center;
+        gap: 9px;
+        font-size: 14px;
+      }
+      svg {
+        color: var(--tint);
+      }
+      &[data-track='effects'] svg {
+        color: light-dark(#c64d84, #ff98c8);
+      }
+      &[data-track='scene'] svg {
+        color: light-dark(#188977, #6ee8d6);
+      }
+      &.off .mixLevel {
+        opacity: 0.58;
+      }
+    }
+    .mixLevel {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      margin: 6px 0;
+    }
+    .mixLevel input {
+      flex: 1;
+      min-width: 0;
+    }
+    .mixLevel output {
+      min-width: 46px;
+    }
+  }
+}
+@container script (max-width:730px) {
+  #tm-afterglow .script .scoreOpen svg {
+    display: none;
+  }
+}
+@media (max-width: 920px) {
+  #tm-afterglow .player {
+    gap: 7px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  #tm-afterglow #playerFocus :is(header, .player, .focusActions) {
+    transition: none;
+  }
+}

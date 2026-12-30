@@ -44,7 +44,7 @@ Windows 可选用 PowerShell 7 的 `./build-local.ps1`。默认只编译，`-Tes
 - 变更解析规则或接口时，附最小的自写文本或模拟响应。新增服务请同时验证请求、错误处理和[费用记录](docs/计费.md)。
 - 不上传密钥、真实书籍、私人录音、设备信息、账号截图、数据库、签名文件或完整请求日志。请检查暂存区，尤其是新文件。
 - 界面改动可以用虚构书名和角色展示。安全问题按[安全反馈指引](SECURITY.md)处理。
-- 提交的原创贡献按项目的 [No Claude Copyleft 1.0](LICENSE) 许可。引入第三方材料时说明来源和许可，并更新[第三方说明](THIRD_PARTY_NOTICES.md)。
+- 提交的原创贡献按项目的 [No Claude Copyleft 1.1](LICENSE) 许可。引入第三方材料时说明来源和许可，并更新[第三方说明](THIRD_PARTY_NOTICES.md)。
 
 ## 签名
 

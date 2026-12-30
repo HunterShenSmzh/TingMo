@@ -45,7 +45,7 @@ class Narrator {
     this.queue = Promise.resolve()
   }
 
-  request(params) {
+  request(params, timeout = 45000) {
     const call = () =>
       new Promise((resolve, reject) => {
         if (!this.child) {
@@ -80,8 +80,9 @@ class Narrator {
         const timer = setTimeout(() => {
           this.child?.kill()
           this.child = null
-          this.waiting?.(null)
-        }, 45000)
+          this.waiting = null
+          reject(new Error('系统朗读超时，请调长请求超时或缩短分段。'))
+        }, timeout)
         this.waiting = (message) => {
           clearTimeout(timer)
           this.waiting = null
@@ -97,14 +98,15 @@ class Narrator {
     return (this.queue = this.queue.then(call, call))
   }
 
-  async voices() {
+  async voices(timeout) {
     if (process.platform !== 'win32') return []
-    if (!this.names) this.names = (await this.request({ list: true })).voices
+    if (!this.names) this.names = (await this.request({ list: true }, timeout)).voices
     return this.names
   }
 
-  async render({ voice, text, rate, volume }, force = false) {
-    if (!(await this.voices()).includes(voice)) throw new Error('请在设置中选择本机可用的语音。')
+  async render({ voice, text, rate, volume, skipCache }, force = false, timeout) {
+    if (!(await this.voices(timeout)).includes(voice))
+      throw new Error('请在设置中选择本机可用的语音。')
     if (
       typeof text !== 'string' ||
       !text.trim() ||
@@ -130,9 +132,10 @@ class Narrator {
         if (e.code !== 'ENOENT') throw e
       }
     }
-    const result = await this.request(params)
+    const result = await this.request(params, timeout)
     const bytes = Buffer.from(result.data, 'base64')
     waveInfo(bytes)
+    if (skipCache) return bytes
     await mkdir(this.directory, { recursive: true })
     const tmp = file + '.' + randomUUID() + '.tmp'
     await writeFile(tmp, bytes, { flag: 'wx' })

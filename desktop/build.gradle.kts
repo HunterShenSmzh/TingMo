@@ -7,10 +7,15 @@ plugins {
 kotlin {
     jvmToolchain(21)
     sourceSets.main {
-        // Reuse the platform-independent text and EPUB parsers from Android.
+        // The JVM can now use the full document dispatcher in Import.kt. Its real definitions
+        // replace the original EpubSupport.kt desktop shims. Keep Android UI and storage out.
         kotlin.srcDir("../app/src/main/java/cn/tingmo/app/importer")
-        kotlin.include("BookInput.kt", "ChapterWriter.kt", "TextInput.kt", "EpubReader.kt",
-            "cn/tingmo/app/EpubSupport.kt", "cn/tingmo/desktop/**")
+        kotlin.srcDir("../app/src/main/java/cn/tingmo/app/sources")
+        kotlin.include(
+            "BookInput.kt", "ChapterWriter.kt", "TextInput.kt", "EpubReader.kt", "Import.kt",
+            "ExtraDocuments.kt", "ExtraFormats.kt", "ExtraPalm.kt", "ExtraUmd.kt", "WordBody.kt",
+            "SourceClient.kt", "SourceRules.kt", "cn/tingmo/desktop/**"
+        )
     }
 }
 dependencies {
@@ -20,6 +25,9 @@ dependencies {
     implementation("org.xerial:sqlite-jdbc:3.50.3.0")
     implementation("org.json:json:20250107")
     implementation("org.jsoup:jsoup:1.18.3")
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    implementation("com.google.re2j:re2j:1.8")
+    implementation("com.ibm.icu:icu4j:76.1")
     testImplementation("junit:junit:4.13.2")
 }
 compose.desktop {
@@ -27,7 +35,7 @@ compose.desktop {
         mainClass = "cn.tingmo.desktop.MainKt"
         nativeDistributions {
             packageName = "TingMo"
-            packageVersion = "0.1.0"
+            packageVersion = "0.4.0"
             modules("java.sql")
         }
     }
@@ -49,7 +57,9 @@ tasks.register<Sync>("studioRuntime") {
     from(configurations.runtimeClasspath.get().filter {
         it.name.startsWith("kotlin-stdlib-") || it.name.startsWith("json-") ||
             it.name.startsWith("sqlite-jdbc-") || it.name.startsWith("slf4j-api-") ||
-            it.name.startsWith("jsoup-")
+            it.name.startsWith("jsoup-") || it.name.startsWith("okhttp-") ||
+            it.name.startsWith("okio-") || it.name.startsWith("kotlinx-coroutines-core-") ||
+            it.name.startsWith("re2j-") || it.name.startsWith("icu4j-")
     })
     into(layout.buildDirectory.dir("studio/lib"))
 }

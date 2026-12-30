@@ -1,0 +1,18 @@
+听墨桌面版 · Windows x64
+
+将 ZIP 完整解压到新目录，双击 TingMo.exe。请将程序、resources 和其他运行文件保留在同一目录。
+本包为未签名的开发快照，内置 Java 21，无需安装 Node.js、Java 或 Android Studio。
+
+首次启动请先阅读听墨用户协议。有声书制作仅限非商业用途，包括纯人声。协议全文位于
+resources\app\user-agreement.txt，许可文件与第三方声明位于程序目录。
+
+书库默认保存在 %LOCALAPPDATA%\TingMoDesktop，可在设置中查看或迁移。
+同一 Windows 用户下的开发版与便携版默认共用此目录。升级前请备份书库并退出旧版。
+如需独立数据目录，可在本目录的 PowerShell 中执行
+.\TingMo.exe "--data-dir=$env:LOCALAPPDATA\TingMoTrial"
+
+可离线阅读并使用本机语音。在线服务需自行配置凭据，使用时可能产生费用。
+沉浸音效包可在「设置 → 模型与服务 → 沉浸音效」单独安装。
+混音导出和压缩转码需要本机可用的 FFmpeg。仅导出人声 WAV 无需另装编码器。
+
+项目地址 https://github.com/HunterShenSmzh/TingMo/tree/dot/desktop

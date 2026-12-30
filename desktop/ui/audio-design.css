@@ -1,0 +1,332 @@
+#tm-afterglow .audio-page {
+  padding-bottom: 10px;
+  .headline {
+    padding: 6px 0 14px;
+    flex-wrap: wrap;
+    .lineup {
+      flex-wrap: wrap;
+    }
+  }
+  .headline small {
+    color: #e0dffa;
+  }
+  .sheet {
+    padding: clamp(14px, 2vh, 22px) clamp(16px, 2cqw, 26px);
+  }
+  .editor {
+    color-scheme: dark;
+    background: linear-gradient(130deg, #171831 10%, #28254e 110%);
+    border-color: #ffffff20;
+    box-shadow:
+      inset 0 1px #fff1,
+      0 10px 22px -14px #12112980;
+    font-variant-numeric: tabular-nums;
+  }
+  .trackinfo {
+    margin-bottom: 13px;
+    span {
+      white-space: nowrap;
+    }
+  }
+  .track {
+    height: clamp(112px, calc(44vh - 170px), 310px);
+    background: linear-gradient(180deg, #101129, #161831);
+    box-shadow: inset 0 0 0 1px #ffffff0a;
+    user-select: none;
+    border-radius: 10px;
+    .emptyAudio {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      border-radius: inherit;
+      background: #8d79ed0b;
+      border: 1px dashed #c5baff55;
+      color: #f1efff;
+      small {
+        color: #c4c1dd;
+      }
+      svg {
+        color: #beb0ff;
+        width: 26px;
+        height: 26px;
+      }
+      &:hover {
+        background: #8d79ed24;
+        transform: none;
+      }
+      &:focus-visible {
+        outline-offset: -4px;
+      }
+    }
+  }
+  .editor[aria-busy='true'] .track::after {
+    content: '正在加载音频…';
+    position: absolute;
+    inset: 0;
+    display: grid;
+    place-items: center;
+    background: #171831e8;
+  }
+  .cursor {
+    box-shadow: 0 0 5px #ffe2af66;
+  }
+  .edge {
+    position: absolute;
+    width: 28px;
+    height: 44%;
+    top: 0;
+    transform: translateX(-50%);
+    cursor: ew-resize;
+    display: grid;
+    justify-items: center;
+    align-items: start;
+    padding-top: 6px;
+    outline: none;
+    &::before {
+      content: '';
+      width: 14px;
+      height: 24px;
+      border-radius: 6px;
+      background:
+        linear-gradient(
+            90deg,
+            transparent 31%,
+            #6454a1 31% 40%,
+            transparent 40% 59%,
+            #6454a1 59% 68%,
+            transparent 68%
+          )
+          center / 100% 50% no-repeat,
+        #e3daff;
+      box-shadow: 0 2px 7px #07072977;
+    }
+    &:is(:hover, :focus-visible, :active)::before {
+      background-color: white;
+      box-shadow: 0 0 0 3px #af92ffad;
+    }
+  }
+  .edgeEnd {
+    top: auto;
+    bottom: 0;
+    align-items: end;
+    padding-bottom: 6px;
+  }
+  .timelineScale {
+    display: block;
+    position: relative;
+    height: 18px;
+    margin: 4px 0 10px;
+    span {
+      position: absolute;
+      white-space: nowrap;
+    }
+  }
+  .editBar {
+    justify-content: space-between;
+    .lineup {
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .at {
+      font-size: 14px;
+      margin: 0 4px;
+      min-width: 70px;
+    }
+    .bounds label {
+      color: #d6d3ef;
+    }
+    .bounds input {
+      width: 84px;
+      padding: 7px 5px 7px 9px;
+      font: 14px var(--caption);
+      font-variant-numeric: tabular-nums;
+      border: 1px solid #ffffff1c;
+      background: #ffffff12;
+      border-radius: 8px;
+      color: white;
+      &::-webkit-inner-spin-button {
+        appearance: none;
+        margin: 0;
+      }
+    }
+    button {
+      font-size: 13px;
+      color: white;
+      background: #ffffff19;
+      border: 1px solid #ffffff10;
+    }
+    .playAudio {
+      background: #7657e7;
+      box-shadow: 0 2px 8px #0b06286b;
+    }
+    button[aria-pressed='true'] {
+      background: #ae94ff36;
+      border-color: #c5acff88;
+    }
+    .playAudio.active {
+      svg {
+        display: none;
+      }
+      &::before {
+        content: '';
+        width: 12px;
+        height: 12px;
+        border-radius: 2px;
+        background: currentColor;
+      }
+    }
+    .selection {
+      color: #dcd6ff;
+      font-size: 13px;
+      white-space: nowrap;
+      min-width: 86px;
+      text-align: center;
+    }
+  }
+  .editActions {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    align-items: center;
+    gap: 12px 24px;
+    margin-top: 14px;
+    .lineup {
+      gap: 8px;
+      margin-top: 0;
+    }
+    .lineup.editTitle,
+    .actionRow {
+      grid-column: 1/-1;
+      justify-content: flex-start;
+    }
+    .editTitle h3 {
+      margin-right: 6px;
+    }
+    .editTitle .undo {
+      margin-left: 0;
+    }
+    .redo svg {
+      transform: scaleX(-1);
+    }
+    .editHint {
+      font-size: 12px;
+      margin-left: 6px;
+    }
+    .editTitle button {
+      color: var(--dim);
+      background: transparent;
+    }
+    .actionRow {
+      padding-block: 12px;
+      border-block: 1px solid var(--line);
+    }
+    :is(button, select) {
+      font-size: 13px;
+      padding: 7px 13px;
+      border-radius: 9px;
+      background: var(--field);
+      color: var(--tint);
+    }
+    button:enabled:hover {
+      background: color-mix(in srgb, var(--tint) 15%, var(--panel));
+    }
+    button[data-op='cut'] {
+      margin-left: auto;
+      color: light-dark(#af2743, #ff9aaf);
+      background: light-dark(#fff0f1, #ff7d9c1c);
+    }
+    .effectRow {
+      justify-content: flex-end;
+    }
+    .stretch {
+      color: var(--fg);
+    }
+    .insertFx {
+      margin-left: 10px;
+    }
+    .gainRow output {
+      font: 13px var(--caption);
+      min-width: 54px;
+    }
+    .gainRow input {
+      width: clamp(95px, 13vw, 188px);
+    }
+  }
+  @container (max-width: 940px) {
+    .headline button {
+      padding: 7px 10px;
+      font-size: 13px;
+    }
+    .editActions {
+      grid-template-columns: 1fr;
+      gap: 9px;
+    }
+    .editActions .effectRow {
+      justify-content: flex-start;
+    }
+    .editBar .bounds {
+      margin-left: auto;
+    }
+    .editBar .lineup {
+      gap: 6px;
+    }
+    .editBar button {
+      padding-inline: 9px;
+    }
+    .editBar .bounds input {
+      width: 78px;
+    }
+    .editActions .gainRow input {
+      width: 22vw;
+    }
+  }
+  @container (max-width: 760px) {
+    .editHint {
+      display: none;
+    }
+    .headline .lineup {
+      gap: 5px;
+    }
+    .headline button {
+      padding: 6px 8px;
+    }
+  }
+  @media (max-height: 750px) {
+    .headline {
+      padding: 0 0 9px;
+    }
+    .headline small {
+      display: none;
+    }
+    .headline h2 {
+      font-size: 23px;
+    }
+    .sheet {
+      padding-block: 12px;
+    }
+    .trackinfo {
+      margin-bottom: 8px;
+    }
+    .track {
+      height: clamp(96px, calc(46vh - 185px), 155px);
+    }
+    .timelineScale {
+      margin: 3px 0 5px;
+    }
+    .editBar {
+      row-gap: 6px;
+    }
+    .editActions {
+      margin-top: 10px;
+      row-gap: 7px;
+      .actionRow {
+        padding-block: 7px;
+      }
+      :is(button, select) {
+        padding: 5px 10px;
+        min-height: 30px;
+      }
+    }
+  }
+}

@@ -1,12 +1,14 @@
-No Claude Copyleft License 1.0
-SPDX-License-Identifier: LicenseRef-No-Claude-Copyleft-1.0
+No Claude Copyleft License 1.1 (TingMo)
+SPDX-License-Identifier: LicenseRef-TingMo-No-Claude-Copyleft-1.1
 Copyright (c) 2026 the project copyright holders
 
 1. Covered Project. This license applies to this version of the
 project as a whole, including its software, documentation, images,
 character materials and data, to the extent the project copyright
-holders can license them. Separately licensed third-party material
-retains its own license. Earlier, valid grants are unaffected.
+holders can license them. The separately distributed sound library
+and the demo recording identified in AUDIO-LICENSE.md are governed
+by that license. Third-party material retains its own license.
+Earlier, valid grants are unaffected.
 
 2. Base Terms. The GNU General Public License version 3 is included
 as the Base Terms (see LICENSE-GPLv3.txt). Its
@@ -21,14 +23,35 @@ them, including any such permission necessary for collection,
 copying, training, fine-tuning, distillation, or evaluation.
 
 4. Downstream. Recipients conveying covered material or covered
-modifications must retain this license and applicable notices.
+modifications must retain this license and applicable notices,
+including the audiobook use notice in app/src/main/assets/user-agreement.txt.
+They must bring the restriction in section 5 to users' attention
+before use, including in modified versions.
 Recipients must not knowingly transfer covered material to an
 excluded party for that party's use or purport to authorize that use.
 Public hosting alone does not breach this clause. Independent use of
 Claude tools does not by itself exclude a recipient or license
 Anthropic to retain or use the covered material.
 
-5. Priority and existing rights. Sections 3 and 4 control over any
-conflicting Base Terms solely as necessary to give effect to the
-exclusion. This license does not revoke earlier grants, change
-third-party licenses, or restrict rights granted by applicable law.
+5. Noncommercial audiobook production. Unless separately authorized
+in writing by the relevant project rights holders, this grant does
+not permit running the software or modified versions to produce
+commercial audiobooks, in whole or in part, or to provide paid
+audiobook production services. This includes production for sale,
+paid access, subscription, advertising revenue, sponsorship or
+commercial promotion. It applies to voice-only production and to
+local and external models, even without the sound library.
+
+Personal listening and free, noncommercial sharing of lawfully
+authorized material are permitted. Paying for computing resources
+or a speech service does not by itself make a use commercial. This
+restriction concerns use of the software. It does not transfer
+ownership of users' works to the project or require users to
+publish their scripts, voices or recordings under this license.
+
+6. Priority and existing rights. Sections 1, 3, 4 and 5 control
+over conflicting Base Terms, including the permissions to run the
+program and the rules on downstream restrictions, only as needed
+to give those sections effect. This license does not revoke earlier
+grants, change third-party licenses or restrict rights granted by
+applicable law.

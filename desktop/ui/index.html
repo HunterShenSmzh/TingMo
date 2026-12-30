@@ -11,6 +11,27 @@
     <link rel="stylesheet" href="./style.css" />
     <link rel="stylesheet" href="./desktop.css" />
     <link rel="stylesheet" href="./visuals.css" />
+    <link rel="stylesheet" href="./library.css" />
+    <link rel="stylesheet" href="./services.css" />
+    <link rel="stylesheet" href="./backup.css" />
+    <link rel="stylesheet" href="./stats.css" />
+    <link rel="stylesheet" href="./reader-art.css" />
+    <link rel="stylesheet" href="./reader-style.css" />
+    <link rel="stylesheet" href="./production.css" />
+    <link rel="stylesheet" href="./script-review.css" />
+    <link rel="stylesheet" href="./retake.css" />
+    <link rel="stylesheet" href="./sources.css" />
+    <link rel="stylesheet" href="./shelf-updates.css" />
+    <link rel="stylesheet" href="./shelf-series.css" />
+    <link rel="stylesheet" href="./exporter.css" />
+    <link rel="stylesheet" href="./player-controls.css" />
+    <link rel="stylesheet" href="./player-focus.css" />
+    <link rel="stylesheet" href="./workspace.css" />
+    <link rel="stylesheet" href="./reading-design.css" />
+    <link rel="stylesheet" href="./studio-design.css" />
+    <link rel="stylesheet" href="./audio-design.css" />
+    <link rel="stylesheet" href="./window.css" />
+    <link rel="stylesheet" href="./immersion.css" />
   </head>
   <body>
     <div id="tm-afterglow" data-page="shelf">
@@ -53,6 +74,14 @@
             Aa
           </button>
           <button class="round glass night" aria-label="切换明暗主题" title="切换明暗主题"></button>
+          <button
+            class="round glass queueIndicator"
+            aria-label="查看制作队列"
+            title="制作队列"
+            hidden
+          >
+            <i data-img="eq"></i>
+          </button>
           <button class="round glass" data-screen="settings" aria-label="设置" title="设置">
             <i data-img="settings"></i>
           </button>
@@ -73,22 +102,57 @@
             <button class="glass editArt" aria-label="封面与背景" title="封面与背景">
               <i data-img="picture"></i>
             </button>
+            <button class="glass bookInfo" aria-label="管理书籍" title="管理书籍" hidden>
+              <i data-img="info"></i>
+            </button>
           </div>
           <div class="featureCover" aria-hidden="true"></div>
         </div>
         <div class="shelves">
           <div class="shelfbar lineup">
             <h2>最近打开</h2>
+            <button class="recentAudio" hidden></button>
             <div class="lineup switch">
-              <button class="samples">示例书架</button>
-              <button class="import" title="导入 TXT 或 EPUB">
+              <label class="librarySearch"
+                ><i data-img="search"></i
+                ><input
+                  type="search"
+                  placeholder="搜书架"
+                  aria-label="搜索书架"
+                  title="搜索书名、作者或系列"
+              /></label>
+              <button class="samples" title="浏览示例书籍">示例书架</button>
+              <button class="openSources" title="搜索网络书籍、管理书源与追更">书源</button>
+              <button class="import" title="选择一本或多本书，也可拖入书架">
                 <i data-img="add"></i>导入书籍
               </button>
-              <button aria-label="封面视图" class="tiles"><i data-img="tiles"></i></button>
-              <button aria-label="列表视图" class="list"><i data-img="list"></i></button>
+              <button class="moreImport" aria-label="扫描文件夹或粘贴正文" title="更多导入方式">
+                <i data-img="down"></i>
+              </button>
+              <button aria-label="封面视图" title="封面视图" class="tiles">
+                <i data-img="tiles"></i>
+              </button>
+              <button aria-label="列表视图" title="列表视图" class="list">
+                <i data-img="list"></i>
+              </button>
             </div>
           </div>
+          <div class="shelfFilters lineup" hidden>
+            <select class="bookGroup" aria-label="筛选书架"></select>
+            <select class="bookSort" aria-label="书籍排序">
+              <option value="recent">最近打开</option>
+              <option value="name">按书名</option>
+              <option value="series">按系列卷序</option>
+              <option value="listen">最近收听</option>
+              <option value="progress">按阅读进度</option>
+            </select>
+            <button class="multiBooks">多选</button><button class="selectBooks" hidden>全选</button
+            ><button class="organizeBooks" hidden>整理</button>
+            <button class="openNotes"><i data-img="open"></i>书摘</button>
+            <small class="muted bookCount"></small>
+          </div>
           <div class="covers"></div>
+          <div class="noBooks muted" hidden>没有找到匹配的书籍</div>
         </div>
       </section>
       <div class="work" hidden>
@@ -97,18 +161,41 @@
             <button class="toc">目录</button><button class="marks">书签</button
             ><button class="hideNav" aria-label="关闭目录">×</button>
           </div>
-          <input class="findChapter" placeholder="查找章节或书签" aria-label="查找章节或书签" />
+          <div class="navTabs lineup">
+            <button class="fullText">全文</button><button class="listeningHistory">历史</button
+            ><button class="flags">标错</button>
+          </div>
+          <input
+            class="findChapter"
+            maxlength="256"
+            placeholder="查找章节或书签"
+            aria-label="查找章节或书签"
+          />
           <div class="entries"></div>
         </aside>
         <div class="workspace">
           <div class="chapterbar lineup" hidden>
-            <button class="navToggle"><i data-img="list"></i>目录</button>
-            <button class="prevChapter" aria-label="上一节" title="上一节">
+            <button class="navToggle" title="目录、书签与全文搜索">
+              <i data-img="list"></i>目录
+            </button>
+            <button class="prevChapter" aria-label="上一章" title="上一章">
               <i data-img="prev"></i>
             </button>
             <span class="chapterName"></span>
-            <button class="nextChapter" aria-label="下一节" title="下一节">
+            <button class="nextChapter" aria-label="下一章" title="下一章">
               <i data-img="next"></i>
+            </button>
+            <button class="resumeAudio" title="从上次收听处继续" aria-label="继续收听" hidden>
+              <i data-img="phones"></i>
+            </button>
+            <button class="cueAudio" title="编辑此句音频" aria-label="编辑此句音频">
+              <i data-img="audio"></i>
+            </button>
+            <button class="flagCue" title="标记或清除本句错误" aria-label="标错">
+              <i data-img="flag"></i>
+            </button>
+            <button class="exportChapters" title="按章导出" aria-label="按章导出" hidden>
+              <i data-img="export"></i>导出
             </button>
             <button class="mark" title="添加或移除书签" aria-label="此处书签">
               <i data-img="open"></i>
@@ -128,78 +215,111 @@
           <section class="desk" hidden>
             <div class="script">
               <div class="scripttitle lineup">
-                <div>
-                  <div class="muted"></div>
+                <div class="chapterStatus">
+                  <div class="scriptMeta">
+                    <div class="muted"></div>
+                    <div class="muted count"></div>
+                  </div>
                   <h2></h2>
                 </div>
-                <div class="muted count"></div>
+                <div class="deskActions" role="group" aria-label="全书制作工具">
+                  <button class="scoreOpen" title="按台词添加和编辑音效">
+                    <i data-img="eq"></i>音效
+                  </button>
+                  <button class="scriptDesk" title="检索各章台词、复听和修订录音">全书校对</button>
+                  <button class="retakeMany" title="按角色、台词或章节查找变化并重配">
+                    按句重配
+                  </button>
+                </div>
               </div>
-              <div class="tools lineup">
-                <input
-                  class="findCue"
-                  type="search"
-                  placeholder="查找台词或角色"
-                  aria-label="查找台词或角色"
-                />
-                <button class="unchecked">待核对</button>
-                <button class="produce">制作本章</button>
+              <div class="tools lineup chapterActions">
+                <div class="cueSearch" role="group" aria-label="筛选本章">
+                  <input
+                    class="findCue"
+                    type="search"
+                    placeholder="查找台词或角色"
+                    aria-label="查找台词或角色"
+                  />
+                  <button class="unchecked" title="切换全部、待核对或仅疑点">待核对</button>
+                </div>
+                <div class="roleActions" role="group" aria-label="台本与选声">
+                  <button class="analyzeRoles">AI 台本</button>
+                  <button class="cast" title="为角色选择音色、模型和样音来源">角色音色</button>
+                </div>
+                <div class="renderActions" role="group" aria-label="配音制作">
+                  <button class="batch">批量制作</button>
+                  <button class="produce">制作本章</button>
+                </div>
               </div>
+              <div class="recordingLanguage muted"></div>
               <div class="generation lineup" hidden>
                 <progress></progress><span></span><button class="cancel">停止</button>
               </div>
               <div class="cliplist"></div>
             </div>
-            <div class="details">
+            <div class="details" role="region" aria-label="单句配音">
               <h3 class="lineup">单句配音<span class="muted" aria-live="polite"></span></h3>
-              <div class="speaker">
-                <div class="orb"><i data-img="eq"></i></div>
-                <strong></strong>
-                <div class="muted"></div>
+              <div class="cueFields">
+                <div class="speaker">
+                  <div class="orb"><i data-img="eq"></i></div>
+                  <strong></strong>
+                  <div class="muted"></div>
+                </div>
+                <label
+                  >角色<input
+                    class="role"
+                    list="roles"
+                    maxlength="64"
+                    placeholder="选择或输入角色名" /><datalist id="roles"></datalist
+                ></label>
+                <label>角色音色<select class="voice"></select></label>
+                <button class="sampleForRole" hidden>选择或制作本角色样音</button>
+                <label
+                  >配音文本<textarea
+                    class="speech"
+                    maxlength="8500"
+                    rows="2"
+                    placeholder="留空沿用原文"
+                  ></textarea>
+                </label>
+                <label
+                  >情绪<select class="emotion">
+                    <option>自然</option>
+                    <option>低语</option>
+                    <option>疑问</option>
+                    <option>温柔</option>
+                    <option>紧张</option>
+                    <option>平静</option>
+                    <option>喜悦</option>
+                    <option>愤怒</option>
+                    <option>悲伤</option>
+                    <option>恐惧</option>
+                    <option>惊讶</option>
+                  </select></label
+                >
+                <label
+                  ><span class="lineup">句后停顿<output></output></span
+                  ><input
+                    class="pause"
+                    type="range"
+                    min="0"
+                    max="10"
+                    step=".1"
+                    aria-label="句后停顿秒数"
+                /></label>
               </div>
-              <label
-                >角色<input
-                  class="role"
-                  list="roles"
-                  maxlength="64"
-                  placeholder="选择或输入角色名" /><datalist id="roles"></datalist
-              ></label>
-              <label>角色音色<select class="voice"></select></label>
-              <label
-                >配音文本<textarea
-                  class="speech"
-                  maxlength="8500"
-                  rows="2"
-                  placeholder="留空沿用原文"
-                ></textarea>
-              </label>
-              <label
-                >情绪<select class="emotion">
-                  <option>自然</option>
-                  <option>低语</option>
-                  <option>疑问</option>
-                  <option>温柔</option>
-                  <option>紧张</option>
-                </select></label
-              >
-              <label
-                ><span class="lineup">句后停顿<output></output></span
-                ><input
-                  class="pause"
-                  type="range"
-                  min="0"
-                  max="10"
-                  step=".1"
-                  aria-label="句后停顿秒数"
-              /></label>
-              <div class="tools lineup">
-                <button class="preview">单句试听</button><button class="editCue">编辑音频</button>
+              <div class="cueActions">
+                <small class="muted recordingState" id="cueStatus"></small>
+                <div class="tools lineup">
+                  <button class="preview" aria-describedby="cueStatus">单句试听</button>
+                  <button class="editCue">编辑音频</button>
+                </div>
+                <div class="tools lineup">
+                  <button class="retakeCue" title="重新配音，成功后才替换旧录音">重配本句</button>
+                  <button class="restoreCue" disabled>恢复上一版</button>
+                </div>
+                <button class="ok"></button>
               </div>
-              <div class="tools lineup">
-                <button class="retakeCue" title="重新配音，成功后才替换旧录音">重配本句</button>
-                <button class="restoreCue">恢复上一版</button>
-              </div>
-              <small class="muted">修改台本或音色后，重配本句才替换已有录音。</small>
-              <button class="ok"></button>
             </div>
           </section>
           <div class="player" hidden>
@@ -220,6 +340,9 @@
               ><input type="range" min="0" step="1" max="1" aria-label="按句跳转" />
             </div>
             <div class="times"><b>00:00</b><span></span></div>
+            <button class="mixOpen" aria-label="声音混合" title="声音混合">
+              <i data-img="settings"></i><span>混音</span>
+            </button>
             <button class="rate" aria-label="切换倍速"></button>
           </div>
         </div>
@@ -231,39 +354,70 @@
             <h2>音频编辑</h2>
           </div>
           <div class="lineup">
+            <button class="backToCue" hidden>返回书中</button>
+            <button class="hubTools">Hub 工具</button>
             <button class="importAudio"><i data-img="add"></i>打开音频</button>
             <button class="primary exportAudio">导出 WAV</button>
+            <button class="primary applyToBook" hidden>应用到本书</button>
           </div>
         </div>
         <div class="editor sheet">
           <div class="trackinfo lineup">
-            <h3>打开本地音频，或从制作页送入台词</h3>
+            <h3>新建剪辑</h3>
             <span></span>
           </div>
           <div class="track">
-            <canvas aria-label="波形，拖动选择片段" role="img"></canvas>
-            <div class="cursor"></div>
+            <canvas aria-label="拖动波形选择片段，拖动两端调整范围" role="img"></canvas>
+            <div class="cursor" hidden></div>
+            <div
+              class="edge edgeStart"
+              tabindex="0"
+              role="slider"
+              aria-label="选区起点"
+              hidden
+            ></div>
+            <div class="edge edgeEnd" tabindex="0" role="slider" aria-label="选区终点" hidden></div>
+            <button class="emptyAudio">
+              <i data-img="audio"></i><strong>打开本地音频，或从制作页送入台词</strong>
+              <small>支持 WAV、MP3、FLAC、M4A、OGG</small>
+            </button>
           </div>
           <div class="timelineScale"></div>
           <div class="editBar lineup">
-            <button class="playAudio primary"><i data-img="play"></i>播放</button
-            ><output class="at">00:00.000</output>
-            <label>起点 <input class="start" type="number" min="0" step="0.01" value="0" /></label>
-            <label>终点 <input class="end" type="number" min="0" step="0.01" value="0" /></label>
-            <button class="selectAll">全选</button>
+            <div class="lineup clipTransport">
+              <button class="playAudio primary" title="播放选区或从光标处播放">
+                <i data-img="play"></i>播放
+              </button>
+              <output class="at" aria-live="off">00:00.000</output>
+              <button class="compare" title="试听未编辑的完整音频">听原音</button>
+              <button class="contextAudio" hidden>带前后句试听</button>
+            </div>
+            <div class="lineup bounds">
+              <label
+                >起点 <input class="start" type="number" min="0" step="0.001" value="0.000"
+              /></label>
+              <label
+                >终点 <input class="end" type="number" min="0" step="0.001" value="0.000"
+              /></label>
+              <span class="selection">选区 0.000 秒</span>
+              <button class="selectAll">全选</button>
+            </div>
           </div>
         </div>
         <div class="editActions sheet">
-          <div class="lineup">
+          <div class="lineup editTitle">
             <h3>剪辑</h3>
-            <span class="muted selection">支持 WAV、MP3、FLAC、M4A、OGG</span>
+            <button class="undo" title="撤销 (Ctrl+Z)"><i data-img="undo"></i>撤销</button>
+            <button class="redo" title="重做 (Ctrl+Shift+Z)"><i data-img="undo"></i>重做</button>
+            <span class="muted editHint">拖动波形选取片段，拖动两端调整范围</span>
+            <button class="resetAudio">恢复源音频</button>
           </div>
           <div class="lineup actionRow">
-            <button data-op="trim">保留选区</button><button data-op="cut">删除选区</button>
+            <button data-op="trim" title="只保留选中的片段">保留选区</button>
             <button data-op="silent">静音</button><button data-op="in">淡入</button
             ><button data-op="out">淡出</button>
             <button data-op="normalize">标准化</button>
-            <button class="undo">撤销</button><button class="redo">重做</button>
+            <button data-op="cut" title="移除选中的片段">删除选区</button>
           </div>
           <div class="lineup gainRow">
             <label
@@ -271,7 +425,19 @@
               <input class="gain" type="range" min="-24" max="12" value="3" step=".5" /></label
             ><output>+3 dB</output>
             <button data-op="gain">应用增益</button>
-            <button class="resetAudio">恢复源音频</button>
+          </div>
+          <div class="lineup effectRow">
+            <select class="stretch" aria-label="选区保调变速">
+              <option value=".75">0.75×</option>
+              <option value=".9">0.9×</option>
+              <option value="1.1">1.1×</option>
+              <option value="1.25" selected>1.25×</option>
+              <option value="1.5">1.5×</option>
+              <option value="2">2×</option>
+            </select>
+            <button class="speedEdit">选区变速</button>
+            <button class="insertFx" title="在选区起点插入本地音频">插入音效</button>
+            <button class="mixFx" title="从选区起点叠加本地音频">叠加音效</button>
           </div>
         </div>
       </section>
@@ -283,90 +449,202 @@
           </div>
           <button class="resetSettings">恢复默认设置</button>
         </div>
-        <div class="prefs-grid">
-          <div class="sheet">
-            <h3><i data-img="sun"></i>外观与动效</h3>
-            <label
-              >窗口主题<select data-pref="theme">
-                <option value="system">跟随系统</option>
-                <option value="dark">深色</option>
-                <option value="light">浅色</option>
-              </select></label
+        <div class="settingsDesk">
+          <aside class="settingsSide" aria-label="设置分类">
+            <label class="settingsSearch"
+              ><i data-img="search"></i
+              ><input
+                type="search"
+                aria-label="搜索设置"
+                placeholder="搜索设置"
+                maxlength="64"
+                autocomplete="off"
+              /><kbd>Ctrl F</kbd></label
             >
-            <label
-              >书架布局<select data-pref="layout">
-                <option value="grid">封面</option>
-                <option value="list">列表</option>
-              </select></label
-            >
-            <label
-              >背景主题<select data-pref="backdrop">
-                <option value="auto">跟随书籍封面</option>
-              </select></label
-            >
-            <label>减少动态效果<input type="checkbox" data-pref="reduced" /></label>
-            <label>启动时继续阅读<input type="checkbox" data-pref="resume" /></label>
-          </div>
-          <div class="sheet">
-            <h3><i data-img="book"></i>阅读排版</h3>
-            <label
-              >正文字体<select data-pref="font">
-                <option value="serif">宋体</option>
-                <option value="sans">黑体</option>
-              </select></label
-            >
-            <label
-              >字号<span
-                ><input type="range" data-pref="size" min="14" max="34" /><output></output></span
-            ></label>
-            <label
-              >行距<span
-                ><input
-                  type="range"
-                  data-pref="leading"
-                  min="1.3"
-                  max="2.6"
-                  step=".05" /><output></output></span
-            ></label>
-            <label
-              >翻阅方式<select data-pref="flow">
-                <option value="scrolled">章节内滚动</option>
-                <option value="paginated">左右翻页</option>
-              </select></label
-            >
-          </div>
-          <div class="sheet">
-            <h3><i data-img="phones"></i>本机语音</h3>
-            <label>默认音色<select data-pref="voice"></select></label>
-            <label
-              >合成语速<span
-                ><input type="range" min="-5" max="5" data-pref="rate" /><output></output></span
-            ></label>
-            <label
-              >播放音量<span
-                ><input type="range" min="0" max="100" data-pref="volume" /><output></output></span
-            ></label>
-            <label>连续播放下一章<input type="checkbox" data-pref="continuous" /></label>
-            <button class="tryVoice">试听默认音色</button>
-          </div>
-          <div class="sheet">
-            <h3><i data-img="audio"></i>音频与存储</h3>
-            <label
-              >整章采样率<select data-pref="sampleRate">
-                <option value="24000">24 kHz</option>
-                <option value="44100">44.1 kHz</option>
-                <option value="48000">48 kHz</option>
-              </select></label
-            >
-            <p>
-              采用 Windows
-              本机语音。情绪调整语速和响度，角色可单独绑定音色。原文和合成缓存保存在本机。
-            </p>
-            <p>在制作页生成整章后，可在音频页剪辑并另存为 16 位 WAV。独立剪辑保留源文件。</p>
-            <small class="muted">听墨 PC · 暮色　0.2.1</small>
+            <nav aria-label="跳转到设置"></nav>
+            <select class="settingsJump" aria-label="跳转到设置"></select>
+          </aside>
+          <div class="prefs-grid" aria-label="设置内容">
+            <div class="services" data-category="model"></div>
+            <div class="sheet" data-category="look">
+              <h3><i data-img="sun"></i>外观与动效</h3>
+              <label
+                >窗口主题<select data-pref="theme">
+                  <option value="system">跟随系统</option>
+                  <option value="dark">深色</option>
+                  <option value="light">浅色</option>
+                </select></label
+              >
+              <label
+                >书架布局<select data-pref="layout">
+                  <option value="grid">封面</option>
+                  <option value="list">列表</option>
+                </select></label
+              >
+              <label
+                >背景主题<select data-pref="backdrop">
+                  <option value="auto">跟随书籍封面</option>
+                </select></label
+              >
+              <label>减少动态效果<input type="checkbox" data-pref="reduced" /></label>
+              <label>启动时继续阅读<input type="checkbox" data-pref="resume" /></label>
+              <label>新书自动按卷归入系列<input type="checkbox" data-pref="autoSeries" /></label>
+            </div>
+            <div class="sheet" data-category="read">
+              <h3><i data-img="book"></i>阅读排版</h3>
+              <label
+                >正文字体<select data-pref="font">
+                  <option value="serif">宋体</option>
+                  <option value="sans">黑体</option>
+                </select></label
+              >
+              <label
+                >字号<span
+                  ><input type="range" data-pref="size" min="12" max="44" /><output></output></span
+              ></label>
+              <label
+                >行距<span
+                  ><input
+                    type="range"
+                    data-pref="leading"
+                    min="1.3"
+                    max="2.6"
+                    step=".05" /><output></output></span
+              ></label>
+              <label
+                >翻阅方式<select data-pref="flow">
+                  <option value="scrolled">章节内滚动</option>
+                  <option value="paginated">左右翻页</option>
+                </select></label
+              >
+              <label
+                >阅读纸张<select data-pref="paper">
+                  <option value="default">随明暗主题</option>
+                  <option value="ivory">米色</option>
+                  <option value="mist">薄荷</option>
+                  <option value="night">夜蓝</option>
+                </select></label
+              >
+              <label>宽屏双页<input type="checkbox" data-pref="spread" /></label>
+            </div>
+            <div class="sheet" data-category="listen">
+              <h3><i data-img="phones"></i>朗读与播放</h3>
+              <label>默认音色<select data-pref="voice"></select></label>
+              <label
+                >合成语速<span
+                  ><input type="range" min="-5" max="5" data-pref="rate" /><output></output></span
+              ></label>
+              <label
+                >播放音量<span
+                  ><input
+                    type="range"
+                    min="0"
+                    max="100"
+                    data-pref="volume" /><output></output></span
+              ></label>
+              <label>连续播放下一章<input type="checkbox" data-pref="continuous" /></label>
+              <label>听书与朗读时统一响度<input type="checkbox" data-pref="levelVoice" /></label>
+              <label
+                >连播时跟随系列卷序<input type="checkbox" data-pref="seriesContinuous"
+              /></label>
+              <button class="tryVoice">试听默认音色</button>
+            </div>
+            <div class="sheet" data-category="script">
+              <h3><i data-img="book"></i>台本与翻译</h3>
+              <label>识别无引号的对白<input type="checkbox" data-pref="unquoted" /></label>
+              <label>自动复核可疑问答<input type="checkbox" data-pref="directorReview" /></label>
+              <label>标注多音词和专名读音<input type="checkbox" data-pref="pronunciation" /></label>
+              <label>标注停顿与语速变化<input type="checkbox" data-pref="rhythm" /></label>
+              <p>默认保护引号外的旁白。开启问答复核后，每批至多追加一次语言模型请求，另计用量。</p>
+              <button class="productionSetup">制作模式、费用和预制</button>
+              <button class="directorSetup">本书导演偏好与术语</button>
+            </div>
+            <div class="sheet" data-category="audio">
+              <h3><i data-img="audio"></i>音频与存储</h3>
+              <div class="dataLocation">
+                <div>
+                  <strong>数据存放位置</strong>
+                  <p class="dataPath" dir="auto">正在读取…</p>
+                </div>
+                <button type="button" class="changeLocation">更改位置…</button>
+              </div>
+              <p>书库、录音和设置一起迁移。导入的原书和导出的音频会留在原处。</p>
+              <label
+                >整章配齐后自动转 MP3 并删除未共用的 WAV<input
+                  type="checkbox"
+                  data-pref="compressAudio"
+              /></label>
+              <p>
+                节省空间，音质会有损失。压缩和回听需要本机 FFmpeg。旧录音保留原格式，剪辑结果保存为
+                WAV。
+              </p>
+              <label
+                >整章采样率<select data-pref="sampleRate">
+                  <option value="24000">24 kHz</option>
+                  <option value="44100">44.1 kHz</option>
+                  <option value="48000">48 kHz</option>
+                </select></label
+              >
+              <p>多角色制作优先使用已配置的在线服务。合成时会发送朗读稿，角色可单独绑定音色。</p>
+              <p>书内单句可剪辑后应用到本书。独立音频和整章剪辑可另存为 16 位 WAV。</p>
+            </div>
+            <div class="sheet" data-category="tasks">
+              <h3><i data-img="eq"></i>后台制作</h3>
+              <label>批量制作时阻止自动休眠<input type="checkbox" data-pref="keepAwake" /></label>
+              <p>下次任务开始时生效。屏幕仍可关闭，暂停或结束后恢复系统默认设置。</p>
+              <button class="monitorOpen">后台制作与诊断</button>
+            </div>
+            <div class="sheet" data-category="about">
+              <h3><i data-img="settings"></i>关于听墨</h3>
+              <p>听墨 PC · 暮色　0.4.0</p>
+              <p>桌面开发版。项目发布页也包含安卓安装包，请按系统选择。</p>
+              <button class="viewAgreement">用户协议与非商业使用约定</button>
+              <div class="lineup">
+                <button data-project="updates">软件更新</button
+                ><button data-project="project">GitHub 仓库</button>
+              </div>
+            </div>
+            <div class="sheet privacyPanel" data-category="privacy">
+              <h3><i data-img="settings"></i>隐私保护</h3>
+              <label
+                >使用 Windows Hello 解锁听墨<input type="checkbox" class="privacyEnabled"
+              /></label>
+              <label
+                >离开听墨后自动锁定<select class="privacyDelay" disabled>
+                  <option value="0">立即</option>
+                  <option value="30">30 秒后</option>
+                  <option value="120">2 分钟后</option>
+                  <option value="300">5 分钟后</option>
+                </select></label
+              >
+              <p>
+                启动、系统锁屏或休眠后需要重新验证。开启后将限制窗口截屏，解锁后的设置页除外。请保持
+                Windows Hello 可用。
+              </p>
+              <p>
+                仅保护这个桌面书库的窗口。后台播放和制作仍可继续。请另外保管本地文件、备份与导出内容。
+              </p>
+              <div class="lineup">
+                <button type="button" class="privacySave" disabled>保存保护设置</button
+                ><button type="button" class="lockNow" hidden>立即锁定</button>
+              </div>
+            </div>
+            <div class="sheet backup-panel" data-category="backup"></div>
+            <div class="sheet stats-panel" data-category="stats"></div>
+            <div class="settingsEmpty sheet" hidden>
+              <i data-img="search"></i>
+              <h3>没有找到相关设置</h3>
+              <p>换个关键词试试，或清除搜索查看全部。</p>
+              <button type="button">清除搜索</button>
+            </div>
           </div>
         </div>
       </section>
+      <div class="dock lineup" hidden>
+        <button class="dockPause" aria-label="暂停播放"></button>
+        <button class="dockTitle" title="回到收听处"></button>
+        <button class="dockStop" aria-label="关闭播放器">×</button>
+      </div>
       <div class="toast" role="status" hidden></div>
       <dialog class="artDialog" aria-labelledby="artTitle">
         <header>

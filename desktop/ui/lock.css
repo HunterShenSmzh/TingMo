@@ -1,0 +1,68 @@
+:root {
+  color-scheme: dark;
+  font:
+    15px 'Microsoft YaHei UI',
+    system-ui,
+    sans-serif;
+  color: #faf9ff;
+  background: #171925;
+}
+body {
+  margin: 0;
+  display: grid;
+  place-items: center;
+  min-height: 100vh;
+  background:
+    radial-gradient(ellipse at 60% -10%, #68599599, transparent 68%),
+    radial-gradient(ellipse at 0 92%, #39568566, transparent 66%);
+}
+main {
+  text-align: center;
+  max-width: 350px;
+}
+svg {
+  color: #dbd4ff;
+}
+h1 {
+  margin: 18px 0 9px;
+  font-size: 25px;
+  letter-spacing: 1px;
+}
+p {
+  margin: 0;
+  color: #cecbdd;
+}
+button {
+  background: #ddd7ff;
+  color: #251944;
+  border: 0;
+  border-radius: 24px;
+  padding: 12px 48px;
+  font-weight: 600;
+  font-size: 15px;
+  cursor: pointer;
+  margin-top: 26px;
+  transition: background 0.18s ease-out;
+}
+button:hover {
+  background: #faf6ff;
+}
+button:focus-visible {
+  outline: 2px solid #ebe8ff;
+  outline-offset: 4px;
+}
+button:disabled {
+  opacity: 0.65;
+  cursor: wait;
+}
+.status {
+  min-height: 44px;
+  margin: 19px 12px -25px;
+  font-size: 13px;
+  line-height: 1.65;
+}
+@media (prefers-reduced-motion: reduce) {
+  button {
+    transition: none;
+  }
+}

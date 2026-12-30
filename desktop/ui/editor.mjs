@@ -1,10 +1,17 @@
+import { confirmAudio } from './agreement.mjs'
 import { duration, sampleCount, maxSamples, edit, peaks, stamp, encodeWave } from './pcm.mjs'
+import { stretch, spliceSound } from './effects.mjs'
+import { recordedGap } from './audio-level.mjs'
+import { ruler, moveEdge, edgeKey } from './audio-selection.mjs'
 
 export const audio = new AudioContext()
 const q = (s) => document.querySelector('.audio-page ' + s)
-const canvas = q('canvas'),
+const track = q('.track'),
+  edges = { start: q('.edgeStart'), end: q('.edgeEnd') },
+  canvas = q('canvas'),
   ctx = canvas.getContext('2d')
-let current,
+let context,
+  current,
   original,
   name,
   source,
@@ -16,10 +23,15 @@ let current,
   future = [],
   started,
   frame,
-  amplitudes
+  amplitudes,
+  audition,
+  ticks = []
 const button = q('.playAudio')
 const setLabel = () => {
   button.lastChild.textContent = source ? '停止' : '播放'
+  button.classList.toggle('active', !!source)
+  q('.compare').setAttribute('aria-pressed', String(!!source && audition === 'original'))
+  q('.contextAudio').setAttribute('aria-pressed', String(!!source && audition === 'context'))
 }
 const timeAt = (s) => Math.round(s * current.sampleRate)
 const limit = (s) => Math.max(0, Math.min(s, duration(current)))
@@ -43,14 +55,8 @@ function draw() {
     h = canvas.height
   ctx.clearRect(0, 0, w, h)
   ctx.fillStyle = '#ffffff13'
-  for (let j = 1; j < 10; j++) ctx.fillRect((j * w) / 10, 0, 1, h)
-  if (!current) {
-    ctx.fillStyle = '#b9b6d9'
-    ctx.textAlign = 'center'
-    ctx.font = '26px sans-serif'
-    ctx.fillText('打开音频后，拖动波形选择要编辑的范围', w / 2, h / 2)
-    return
-  }
+  if (!current) return
+  for (const tick of ticks) ctx.fillRect(tick.fraction * w, 0, 2, h)
   const n = duration(current),
     left = (from / n) * w,
     right = (to / n) * w
@@ -79,6 +85,16 @@ function reshape() {
   if (!canvas.clientWidth) return
   canvas.width = canvas.clientWidth * 2
   canvas.height = canvas.clientHeight * 2
+  ticks = current ? ruler(duration(current), canvas.clientWidth) : []
+  q('.timelineScale').replaceChildren(
+    ...ticks.map(({ label, fraction }) => {
+      const el = document.createElement('span')
+      el.textContent = label
+      el.style.left = fraction * 100 + '%'
+      el.style.transform = 'translateX(-' + (fraction === 0 ? 0 : fraction > 0.94 ? 100 : 50) + '%)'
+      return el
+    }),
+  )
   if (current) amplitudes = current.channels.map((a) => peaks(a, Math.ceil(canvas.width / 3)))
   draw()
 }
@@ -90,16 +106,43 @@ function select(a, b) {
   head = from
   q('.start').value = from.toFixed(3)
   q('.end').value = to.toFixed(3)
-  q('.selection').textContent = '已选择 ' + (to - from).toFixed(3) + ' 秒'
+  q('.selection').textContent = '选区 ' + (to - from).toFixed(3) + ' 秒'
+  for (const [edge, el] of Object.entries(edges)) {
+    const start = edge === 'start',
+      value = start ? from : to
+    el.style.left = 'clamp(11px, ' + (value / duration(current)) * 100 + '%, 100% - 11px)'
+    el.setAttribute('aria-valuenow', value.toFixed(3))
+    el.setAttribute('aria-valuetext', stamp(value, true))
+    el.setAttribute('aria-valuemin', (start ? 0 : from).toFixed(3))
+    el.setAttribute('aria-valuemax', (start ? to : duration(current)).toFixed(3))
+  }
+  const count = timeAt(to) - timeAt(from)
+  for (const el of document.querySelectorAll('.audio-page :is([data-op],.speedEdit)'))
+    el.disabled = count === 0 || (el.dataset.op === 'cut' && count === sampleCount(current))
   marker()
   draw()
 }
 function refresh() {
-  for (const el of document.querySelectorAll('.audio-page :is(input,button):not(.importAudio)'))
+  for (const el of document.querySelectorAll(
+    '.audio-page :is(input,button,select):not(.importAudio,.emptyAudio,.hubTools)',
+  ))
     el.disabled = !current
+  q('.applyToBook').hidden = q('.contextAudio').hidden = q('.backToCue').hidden = !context
   q('.undo').disabled = !history.length
   q('.redo').disabled = !future.length
-  if (!current) return
+  q('.resetAudio').disabled = original === current
+  edges.start.hidden = edges.end.hidden = q('.cursor').hidden = !current
+  q('.emptyAudio').hidden = !!current
+  if (!current) {
+    q('.trackinfo h3').textContent = '新建剪辑'
+    q('.trackinfo span').textContent = ''
+    q('.start').value = q('.end').value = '0.000'
+    q('.at').textContent = stamp(0, true)
+    q('.selection').textContent = '选区 0.000 秒'
+    q('.timelineScale').replaceChildren()
+    draw()
+    return
+  }
   q('.trackinfo h3').textContent = (dirty ? '●  ' : '') + name
   q('.trackinfo span').textContent =
     stamp(duration(current), true) +
@@ -108,38 +151,28 @@ function refresh() {
     ' Hz　' +
     current.channels.length +
     ' 声道'
-  q('.timelineScale').replaceChildren(
-    ...Array.from({ length: 6 }, (_, i) => {
-      const label = document.createElement('span')
-      label.textContent = stamp((duration(current) * i) / 5, duration(current) < 10)
-      return label
-    }),
-  )
   reshape()
   select(0, duration(current))
 }
-export async function playEditor(volume) {
+export async function playEditor(volume, preview) {
   if (source) {
     stopEditor()
     return
   }
   if (!current) return
+  const pcm = preview || current
   await audio.resume()
   if (source) return
-  const buffer = audio.createBuffer(
-    current.channels.length,
-    sampleCount(current),
-    current.sampleRate,
-  )
-  current.channels.forEach((a, i) => buffer.copyToChannel(a, i))
+  const buffer = audio.createBuffer(pcm.channels.length, sampleCount(pcm), pcm.sampleRate)
+  pcm.channels.forEach((a, i) => buffer.copyToChannel(a, i))
   const gain = audio.createGain()
   gain.gain.value = volume / 100
   gain.connect(audio.destination)
   const node = audio.createBufferSource()
   node.buffer = buffer
   node.connect(gain)
-  const end = to > from ? to : duration(current)
-  const begin = from >= duration(current) ? 0 : from
+  const end = preview ? duration(pcm) : to > from ? to : duration(current)
+  const begin = preview || from >= duration(current) ? 0 : from
   node.onended = () => {
     if (source !== node) return
     stopEditor()
@@ -147,9 +180,11 @@ export async function playEditor(volume) {
     marker()
   }
   source = node
+  audition = preview ? (preview === original ? 'original' : 'context') : null
   started = audio.currentTime
   node.start(0, begin, end - begin)
   setLabel()
+  if (preview) return
   function next() {
     head = Math.min(end, begin + audio.currentTime - started)
     marker()
@@ -169,7 +204,7 @@ export async function decode(bytes, sampleRate) {
     channels: Array.from({ length: b.numberOfChannels }, (_, i) => b.getChannelData(i)),
   }
 }
-async function openFile(file) {
+async function openFile(file, rate = audio.sampleRate) {
   const url = URL.createObjectURL(new Blob([file.bytes]))
   const probe = new Audio()
   try {
@@ -179,19 +214,20 @@ async function openFile(file) {
       probe.preload = 'metadata'
       probe.src = url
     })
-    if (!Number.isFinite(probe.duration) || probe.duration * audio.sampleRate > maxSamples)
+    if (!Number.isFinite(probe.duration) || probe.duration * rate > maxSamples)
       throw new Error('音频过长，请先分段处理。')
-    return await decode(file.bytes)
+    return await decode(file.bytes, rate)
   } finally {
     probe.removeAttribute('src')
     URL.revokeObjectURL(url)
   }
 }
-export function editor({ notify, ask, guard, prefs }) {
+export function editor({ notify, ask, guard, prefs, returnToCue, currentScreen }) {
   const pending = () =>
     !dirty || ask('保留当前编辑？', '继续会丢弃尚未导出的编辑，源文件不受影响。', '放弃编辑')
-  const load = (pcm, title) => {
+  const load = (pcm, title, link) => {
     stopEditor()
+    context = link ? { ...link, screen: currentScreen() } : null
     current = original = pcm
     name = title
     dirty = false
@@ -200,11 +236,20 @@ export function editor({ notify, ask, guard, prefs }) {
     future = []
     refresh()
   }
-  q('.importAudio').onclick = guard(async () => {
+  q('.emptyAudio').onclick = q('.importAudio').onclick = guard(async () => {
     stopEditor()
     const file = await window.tingmo.call('chooseAudio')
     if (!file || !(await pending())) return
-    load(await openFile(file), file.name)
+    const pane = q('.editor')
+    const page = document.querySelector('.audio-page')
+    page.inert = true
+    pane.setAttribute('aria-busy', 'true')
+    try {
+      load(await openFile(file), file.name)
+    } finally {
+      page.inert = false
+      pane.removeAttribute('aria-busy')
+    }
   })
   let exporting = false
   q('.exportAudio').onclick = guard(async () => {
@@ -212,6 +257,7 @@ export function editor({ notify, ask, guard, prefs }) {
     exporting = true
     try {
       const version = current
+      if (!(await confirmAudio('导出'))) return
       const result = await window.tingmo.call('export', {
         bytes: encodeWave(version),
         name: name.replace(/\.[^.]+$/, '') + '-剪辑',
@@ -225,27 +271,59 @@ export function editor({ notify, ask, guard, prefs }) {
       exporting = false
     }
   })
-  let anchor
-  const position = (e) => limit((e.offsetX / canvas.clientWidth) * duration(current))
-  canvas.onpointerdown = (e) => {
-    if (!current || e.button !== 0) return
-    canvas.setPointerCapture(e.pointerId)
-    anchor = position(e)
-    select(anchor, anchor)
+  let drag
+  const position = (e) =>
+    ((e.clientX - canvas.getBoundingClientRect().left) / canvas.clientWidth) * duration(current)
+  track.onpointerdown = (e) => {
+    if (!current || e.button !== 0 || drag) return
+    const edge = Object.keys(edges).find((key) => edges[key] === e.target)
+    track.setPointerCapture(e.pointerId)
+    const anchor = position(e)
+    drag = { id: e.pointerId, edge, anchor, initial: edge === 'start' ? from : to, pcm: current }
+    if (!edge) select(anchor, anchor)
   }
-  canvas.onpointermove = (e) => {
-    if (anchor != null) select(anchor, position(e))
+  track.onpointermove = (e) => {
+    if (drag?.id !== e.pointerId || drag.pcm !== current) return
+    const { edge, anchor, initial } = drag
+    if (edge) select(...moveEdge(from, to, edge, initial + position(e) - anchor, duration(current)))
+    else select(anchor, position(e))
   }
-  canvas.onlostpointercapture = () => {
-    anchor = null
+  track.onlostpointercapture = (e) => {
+    if (drag?.id === e.pointerId) drag = null
   }
-  for (const selector of ['.start', '.end'])
-    q(selector).onchange = () => {
-      const a = q('.start').valueAsNumber,
-        b = q('.end').valueAsNumber
-      if (Number.isFinite(a) && Number.isFinite(b)) select(a, b)
+  for (const [edge, handle] of Object.entries(edges)) {
+    handle.title =
+      (edge === 'start' ? '起点' : '终点') +
+      ' · 拖动调整，方向键微调 1 毫秒，Shift 加方向键微调 10 毫秒'
+    handle.onkeydown = (e) => {
+      const value = edgeKey(edge === 'start' ? from : to, e.key, e.shiftKey, duration(current))
+      if (value == null) return
+      e.preventDefault()
+      select(...moveEdge(from, to, edge, value, duration(current)))
+    }
+    q('.' + edge).onchange = (e) => {
+      const value = e.target.valueAsNumber
+      if (Number.isFinite(value)) select(...moveEdge(from, to, edge, value, duration(current)))
       else select(from, to)
     }
+  }
+  document.addEventListener('keydown', (e) => {
+    if (
+      !current ||
+      currentScreen() !== 'audio' ||
+      e.defaultPrevented ||
+      e.isComposing ||
+      e.target.closest?.('input,select,textarea,[contenteditable]') ||
+      document.querySelector('dialog[open]') ||
+      document.querySelector('.audio-page').inert
+    )
+      return
+    if (!(e.ctrlKey || e.metaKey) || e.altKey) return
+    const key = e.key.toLowerCase()
+    if (key !== 'z' && key !== 'y') return
+    e.preventDefault()
+    q(key === 'y' || e.shiftKey ? '.redo' : '.undo').click()
+  })
   q('.selectAll').onclick = () => select(0, duration(current))
   q('.gain').oninput = (e) =>
     (q('.gainRow output').textContent =
@@ -266,7 +344,7 @@ export function editor({ notify, ask, guard, prefs }) {
     dirty = true
     refresh()
   }
-  for (const el of document.querySelectorAll('[data-op]'))
+  for (const el of document.querySelectorAll('.audio-page [data-op]'))
     el.onclick = guard(() =>
       apply(edit(current, el.dataset.op, timeAt(from), timeAt(to), q('.gain').valueAsNumber)),
     )
@@ -287,7 +365,121 @@ export function editor({ notify, ask, guard, prefs }) {
     }
   }
   q('.resetAudio').onclick = () => apply(original)
+  q('.speedEdit').onclick = guard(() => {
+    const a = timeAt(from),
+      b = timeAt(to),
+      speed = Number(q('.stretch').value)
+    if ((b - a) / current.sampleRate > 90) throw new Error('请将保调变速选区缩短至 90 秒以内。')
+    apply(stretch(current, a, b, speed))
+    select(a / current.sampleRate, (a + Math.round((b - a) / speed)) / current.sampleRate)
+  })
+  for (const mix of [false, true])
+    q(mix ? '.mixFx' : '.insertFx').onclick = guard(async () => {
+      stopEditor()
+      const active = current,
+        point = timeAt(from)
+      const file = await window.tingmo.call('chooseAudio')
+      if (!file) return
+      const sound = await openFile(file, active.sampleRate)
+      if (current !== active) return
+      if (
+        mix &&
+        point + sampleCount(sound) > sampleCount(active) &&
+        !(await ask('音效超出结尾', '叠加将延长当前录音，保留完整音效。', '延长并叠加'))
+      )
+        return
+      const next = spliceSound(active, sound, point, mix, mix ? 0.5 : 1)
+      apply(next)
+      select(point / current.sampleRate, (point + sampleCount(sound)) / current.sampleRate)
+      if (next.clipped) notify('混音存在削波，建议撤销并降低音量。')
+    })
+  q('.compare').onclick = guard(() => playEditor(prefs.volume, original))
+  q('.contextAudio').onclick = guard(async () => {
+    if (source) return stopEditor()
+    const active = current,
+      link = context
+    const data = await window.tingmo.call('open', {
+      book: link.book,
+      chapter: link.chapter,
+      mode: 'peek',
+      compact: true,
+    })
+    const parts = []
+    let size = 0,
+      missing = false
+    for (const cue of data.cues.slice(Math.max(0, link.index - 1), link.index + 2)) {
+      let pcm = active
+      if (cue.id !== link.id) {
+        const recording = await window.tingmo.call('readCue', {
+          book: link.book,
+          chapter: link.chapter,
+          id: cue.id,
+        })
+        if (!recording) {
+          missing = true
+          continue
+        }
+        pcm = await decode(recording.bytes, active.sampleRate)
+      }
+      parts.push([size, pcm.channels[0]])
+      const gap = recordedGap(cue, data.cues[cue.id])
+        ? 0
+        : Math.round(cue.pause * active.sampleRate)
+      size += sampleCount(pcm) + gap
+      if (size > maxSamples) throw new Error('前后文过长，请只试听当前句。')
+    }
+    if (current !== active || context !== link || currentScreen() !== 'audio') return
+    if (missing) notify('已略过尚未配音的相邻句。')
+    const samples = new Float32Array(size)
+    for (const [start, values] of parts) samples.set(values, start)
+    await playEditor(prefs.volume, { channels: [samples], sampleRate: active.sampleRate })
+  })
+  q('.backToCue').onclick = guard(async () => {
+    if (!(await pending())) return
+    const link = context
+    load(original, name, link)
+    context = link
+    await returnToCue(link, false)
+  })
+  q('.applyToBook').onclick = guard(async () => {
+    stopEditor()
+    const link = context,
+      version = current
+    if (!link || !version) return
+    if (
+      !(await ask(
+        '应用到本书？',
+        '只替换第 ' + link.id + ' 句，原来的录音将成为上一版。',
+        '应用到本书',
+      ))
+    )
+      return
+    const pane = document.querySelector('.audio-page')
+    pane.inert = true
+    try {
+      const result = await window.tingmo.call('applyCue', { ...link, bytes: encodeWave(version) })
+      link.version = result.current
+      dirty = false
+      original = version
+      history = []
+      future = []
+      refresh()
+      await returnToCue(link, true)
+    } finally {
+      pane.inert = false
+    }
+  })
   button.onclick = guard(() => playEditor(prefs.volume))
   refresh()
-  return { load, pending }
+  return {
+    load,
+    pending,
+    forgetBooks(ids) {
+      if (!ids.includes(context?.book)) return
+      load(null, '', null)
+    },
+    get dirty() {
+      return dirty
+    },
+  }
 }

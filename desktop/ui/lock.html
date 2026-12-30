@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self'; style-src 'self'; base-uri 'none'; object-src 'none'"
+    />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>听墨 · 已锁定</title>
+    <link rel="stylesheet" href="./lock.css" />
+    <script type="module" src="./lock.mjs"></script>
+  </head>
+  <body>
+    <main>
+      <svg
+        width="64"
+        height="64"
+        viewBox="0 0 64 64"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="3"
+        stroke-linecap="round"
+        aria-hidden="true"
+      >
+        <path d="M21 28v-9a11 11 0 0 1 22 0v9" />
+        <rect x="12" y="27" width="40" height="29" rx="10" />
+        <path d="M23 41v2m6-7v11m6-13v15m6-10v5" />
+      </svg>
+      <h1>听墨已锁定</h1>
+      <p>使用 Windows Hello 返回书库</p>
+      <button type="button" autofocus>验证身份</button>
+      <p class="status" role="status"></p>
+    </main>
+  </body>
+</html>

@@ -1,0 +1,149 @@
+/* Windows paints the caption buttons. Keep their hit targets out of the workspace. */
+.windowCaption {
+  #tm-afterglow {
+    --caption-width: calc(100vw - env(titlebar-area-width, 100vw));
+    &::after {
+      content: '';
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      box-shadow: inset 0 0 0 1px light-dark(#18152e17, #ffffff1a);
+      z-index: 12;
+    }
+    .toolbar {
+      grid-template-columns: minmax(max-content, 1fr) auto minmax(max-content, 1fr);
+      gap: clamp(10px, 1.6cqw, 24px);
+      padding-right: 0;
+      background:
+        linear-gradient(180deg, #100d2a30, transparent),
+        linear-gradient(270deg, #0a082332, transparent 27%);
+      app-region: drag;
+    }
+    .toolbar :is(button, .segments, .endtools, .type) {
+      app-region: no-drag;
+    }
+    .endtools {
+      margin-right: var(--caption-width);
+      padding-inline: 3px 17px;
+      position: relative;
+      &::after {
+        content: '';
+        position: absolute;
+        right: 0;
+        height: 21px;
+        width: 1px;
+        background: #ffffff40;
+      }
+    }
+    .type {
+      right: calc(var(--caption-width) + 18px);
+    }
+    &:has(dialog[open]) .toolbar {
+      app-region: no-drag;
+    }
+  }
+}
+
+/* Customizable selects keep the browser's focus, typeahead, and keyboard support.
+   Multi-selects and permanently open list boxes have their own layout. */
+@supports (appearance: base-select) {
+  #tm-afterglow select:not([size], [multiple]) {
+    appearance: base-select;
+    align-items: center;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    cursor: pointer;
+    gap: 6px;
+    &::picker-icon {
+      content: '';
+      width: 7px;
+      height: 7px;
+      flex: none;
+      margin: -3px 3px 0 auto;
+      border: solid currentColor;
+      border-width: 0 1.5px 1.5px 0;
+      transform: rotate(45deg);
+      opacity: 0.75;
+      transition: transform 0.16s ease;
+    }
+    &:open::picker-icon {
+      transform: translateY(3px) rotate(225deg);
+    }
+    &:disabled {
+      cursor: default;
+    }
+    &:open {
+      outline: 2px solid color-mix(in srgb, var(--tint) 54%, transparent);
+      outline-offset: 1px;
+    }
+    &::picker(select) {
+      appearance: base-select;
+      box-sizing: border-box;
+      padding: 5px;
+      margin-block: 6px;
+      border: 1px solid var(--line);
+      border-radius: 15px;
+      max-height: min(48vh, 368px);
+      min-width: max(120px, anchor-size(width));
+      max-width: min(82vw, max(380px, anchor-size(width)));
+      background: color-mix(in srgb, var(--panel) 96%, transparent);
+      backdrop-filter: blur(20px) saturate(135%);
+      color: var(--fg);
+      box-shadow:
+        0 2px 5px #0f0d2412,
+        0 15px 38px #0f0b3026;
+      overscroll-behavior: contain;
+      scroll-padding-block: 5px;
+      scrollbar-width: thin;
+      font: 13px/1.45 var(--caption);
+    }
+    option {
+      gap: 8px;
+      min-height: 32px;
+      padding: 6px 10px;
+      border-radius: 10px;
+      color: var(--fg);
+      background: transparent;
+      white-space: normal;
+      overflow-wrap: anywhere;
+      cursor: pointer;
+      &::checkmark {
+        margin-inline-start: auto;
+        order: 1;
+        color: var(--tint);
+        font-weight: 700;
+      }
+      &:checked {
+        color: var(--tint);
+        background: var(--accent-wash);
+        font-weight: 600;
+      }
+      &:enabled:is(:hover, :focus-visible) {
+        background: color-mix(in srgb, var(--tint) 16%, transparent);
+      }
+      &:focus-visible {
+        outline: 1px solid var(--tint);
+        outline-offset: -1px;
+      }
+      &:disabled {
+        opacity: 0.48;
+        cursor: default;
+      }
+    }
+  }
+  #tm-afterglow .focusPicker select::picker-icon {
+    display: none;
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    #tm-afterglow select:open::picker(select) {
+      animation: tm-picker-in 0.14s ease-out;
+    }
+  }
+}
+@keyframes tm-picker-in {
+  from {
+    opacity: 0;
+    transform: translateY(-3px);
+  }
+}

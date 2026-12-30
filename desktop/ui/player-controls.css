@@ -1,0 +1,611 @@
+/* Keep navigation hit targets stable while chapter headings animate. */
+#tm-afterglow .work > .workspace {
+  position: relative;
+  isolation: isolate;
+}
+#tm-afterglow .chapterbar .directRead {
+  gap: 5px;
+  flex: none;
+  font-size: 12px;
+  &[aria-pressed='true'] {
+    background: #ffffff30;
+    box-shadow: inset 0 0 0 1px #ffffff36;
+  }
+}
+#tm-afterglow:not([data-page='read']) .chapterbar .directRead {
+  display: none;
+}
+#tm-afterglow .scripttitle .followChapter {
+  align-self: center;
+  flex: none;
+  border-radius: 12px;
+  min-height: 30px;
+  padding: 5px 12px;
+  color: var(--tint);
+  background: var(--field);
+  font-size: 12px;
+  font-weight: 600;
+  &:hover {
+    background: var(--hover);
+  }
+}
+#tm-afterglow .tmPanel .pageListening {
+  display: grid;
+  gap: 10px;
+  .pageSummary {
+    margin: 0 0 4px;
+    overflow-wrap: anywhere;
+    color: var(--dim);
+    font-size: 13px;
+  }
+  > button {
+    display: grid;
+    justify-content: stretch;
+    text-align: left;
+    gap: 5px;
+    border-radius: 16px;
+    padding: 14px 16px;
+    background: var(--field);
+    strong {
+      font-weight: 600;
+      font-size: 14px;
+    }
+    span {
+      font-size: 12px;
+      line-height: 1.6;
+      color: var(--dim);
+    }
+    &:hover {
+      background: var(--hover);
+    }
+    &.listenPage,
+    &.scheduleChapter {
+      color: var(--tint);
+      background: color-mix(in srgb, var(--tint) 12%, var(--panel));
+      &:hover {
+        background: color-mix(in srgb, var(--tint) 19%, var(--panel));
+      }
+    }
+  }
+  .listenMore {
+    display: flex;
+    justify-content: space-between;
+    button {
+      background: none;
+      color: var(--tint);
+      font-size: 12px;
+    }
+  }
+}
+#tm-afterglow .tmPanel .samplePicker {
+  display: grid;
+  gap: 10px;
+  font-size: 13px;
+  .sampleNav {
+    display: flex;
+    min-width: 0;
+    align-items: center;
+    gap: 8px;
+    justify-content: space-between;
+    strong {
+      text-overflow: ellipsis;
+      overflow: hidden;
+      white-space: nowrap;
+    }
+    button {
+      color: var(--tint);
+      min-height: 30px;
+      flex: none;
+      padding-inline: 12px;
+      border-radius: 12px;
+      background: var(--field);
+      &:hover {
+        background: var(--hover);
+      }
+    }
+  }
+  .sampleCount {
+    color: var(--dim);
+  }
+  .sampleSource {
+    background: var(--field);
+    padding: 14px 16px;
+    max-height: min(32vh, 280px);
+    overflow: auto;
+    border-radius: 16px;
+    p {
+      color: var(--fg);
+      overflow-wrap: anywhere;
+      font-size: 14px;
+      line-height: 1.75;
+      margin: 0;
+      & + p {
+        margin-top: 6px;
+      }
+      small {
+        color: var(--tint);
+        margin-right: 8px;
+        font-size: 12px;
+      }
+    }
+    &:empty {
+      display: none;
+    }
+  }
+}
+@container (max-width: 1170px) {
+  #tm-afterglow .chapterbar .directRead span {
+    display: none;
+  }
+}
+#tm-afterglow .player {
+  .playerSource {
+    color: var(--tint);
+    font-size: 12px;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    overflow: hidden;
+    background: linear-gradient(var(--tint), var(--tint)) left bottom / var(--read-position, 0%)
+      1.5px no-repeat;
+  }
+  .transport {
+    flex-shrink: 0;
+    gap: clamp(2px, 0.45cqw, 7px);
+  }
+  .transport [data-held] {
+    position: relative;
+    color: var(--tint);
+    &::after {
+      position: absolute;
+      bottom: calc(100% + 4px);
+      content: attr(data-held);
+      white-space: nowrap;
+      font-size: 11px;
+      padding: 4px 8px;
+      border-radius: 7px;
+      background: var(--panel);
+      box-shadow: 0 3px 12px #100f3322;
+    }
+  }
+  .rewindSec,
+  .forwardSec {
+    color: var(--dim);
+    width: 30px;
+    &:hover {
+      color: var(--tint);
+    }
+  }
+  .rate {
+    padding-inline: 9px;
+    gap: 6px;
+    color: var(--tint);
+    background-color: var(--hover);
+    position: relative;
+    &::after {
+      content: '';
+      display: block;
+      width: 5px;
+      height: 5px;
+      border-top: 1.5px solid;
+      border-left: 1.5px solid;
+      transform: translateY(1px) rotate(45deg);
+    }
+    &[aria-expanded='true']::after {
+      transform: translateY(-1px) rotate(225deg);
+    }
+    &.timed::before {
+      content: '';
+      position: absolute;
+      right: 0;
+      top: 0;
+      width: 7px;
+      height: 7px;
+      background: #e98341;
+      border-radius: 50%;
+      box-shadow: 0 0 0 2px var(--panel);
+    }
+  }
+}
+#tm-afterglow #listenOptions {
+  inset: auto;
+  position: fixed;
+  margin: 0;
+  padding: 19px 20px;
+  overflow: auto;
+  width: min(350px, calc(100vw - 24px));
+  color: var(--fg);
+  border: 1px solid var(--line);
+  border-radius: 21px;
+  backdrop-filter: saturate(150%) blur(26px);
+  background: color-mix(in srgb, var(--panel) 94%, transparent);
+  box-shadow:
+    0 10px 50px #140c4024,
+    0 2px 6px #100f3312;
+  font-size: 13px;
+  transform-origin: right bottom;
+  &:popover-open {
+    animation: listen-options-in 180ms ease-out;
+  }
+  header,
+  strong,
+  label,
+  .seekInterval,
+  .sleepChoice,
+  .sleepExtra,
+  .speeds {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+  }
+  .playerTools {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    margin-bottom: 14px;
+    button {
+      flex: 1;
+      gap: 6px;
+      color: var(--tint);
+      font-size: 12px;
+      background: var(--hover);
+      border-radius: 11px;
+      min-height: 34px;
+      span:not(:empty) {
+        background: var(--panel);
+        font-size: 11px;
+        border-radius: 8px;
+        padding: 1px 5px;
+      }
+    }
+  }
+  .quietSwitch {
+    justify-content: space-between;
+    margin-block: 12px 8px;
+  }
+  .quietHint {
+    margin-top: 4px;
+  }
+  header,
+  .gapLabel,
+  .sleepExtra,
+  .seekInterval {
+    justify-content: space-between;
+  }
+  header svg,
+  output {
+    color: var(--tint);
+  }
+  .speeds {
+    margin-block: 11px 16px;
+    background: var(--field);
+    border-radius: 12px;
+    padding: 3px;
+    gap: 1px;
+    button {
+      flex: 1;
+      border-radius: 9px;
+      font: 550 12px var(--caption);
+      &[aria-pressed='true'] {
+        box-shadow: 0 1px 5px #11113a18;
+        color: var(--tint);
+        background: var(--panel);
+      }
+    }
+  }
+  .gapPresets {
+    margin-block: 7px 9px;
+    button {
+      padding-inline: 2px;
+    }
+  }
+  input[type='range'] {
+    display: block;
+    width: 100%;
+    margin: 7px 0;
+  }
+  p {
+    font-size: 12px;
+    line-height: 1.5;
+    color: var(--dim);
+  }
+  select,
+  input[type='number'] {
+    font-size: 12px;
+    padding: 6px 7px;
+    border-radius: 9px;
+    line-height: 1.5;
+  }
+  .seekInterval {
+    margin-top: 13px;
+    gap: 15px;
+    label,
+    select {
+      flex: 1;
+    }
+  }
+  .sleepTimer,
+  .temporaryReader,
+  .listenScope {
+    border-top: 1px solid var(--line);
+    margin-top: 16px;
+    padding-top: 15px;
+  }
+  .temporaryReader {
+    header {
+      margin-bottom: 9px;
+    }
+    .temporaryHttp {
+      color: var(--tint);
+      font-size: 12px;
+    }
+    .readFromPage {
+      margin-top: 10px;
+      width: 100%;
+      color: var(--tint);
+      font-size: 13px;
+      background: var(--hover);
+      border-radius: 11px;
+      min-height: 34px;
+    }
+    label {
+      justify-content: space-between;
+    }
+    select {
+      width: 80%;
+      text-overflow: ellipsis;
+    }
+    .temporaryOptions {
+      display: flex;
+      justify-content: space-between;
+      margin-top: 10px;
+      gap: 8px;
+      flex-wrap: wrap;
+      label {
+        gap: 5px;
+        font-size: 12px;
+      }
+      select {
+        width: auto;
+      }
+      input {
+        width: 68px;
+      }
+    }
+    .voice-select {
+      width: 80%;
+      min-width: 0;
+      select {
+        min-width: 0;
+        flex: 1;
+      }
+    }
+    p {
+      margin-top: 8px;
+    }
+  }
+  .listenScope {
+    header {
+      margin-bottom: 7px;
+    }
+    label {
+      min-height: 34px;
+      cursor: pointer;
+      justify-content: space-between;
+    }
+    p {
+      margin-block: 4px;
+    }
+    summary {
+      line-height: 2.3;
+      font-size: 12px;
+      font-weight: 550;
+      color: var(--tint);
+      cursor: pointer;
+    }
+    ul {
+      list-style: none;
+      padding: 2px 10px;
+      margin: 8px 0 0;
+      font-size: 12px;
+      background: var(--field);
+      border-radius: 11px;
+      max-height: min(24vh, 175px);
+      overflow: auto;
+      overscroll-behavior: contain;
+    }
+    li {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      overflow-wrap: anywhere;
+      padding: 8px 0;
+      gap: 10px;
+      span {
+        flex: none;
+        color: var(--dim);
+      }
+      & + li {
+        border-top: 1px solid var(--line);
+      }
+    }
+  }
+  .sleepChoice {
+    margin: 12px 0 8px;
+    .timerKind {
+      width: 83px;
+    }
+    input,
+    .timerChapters {
+      flex: 1;
+    }
+    button {
+      font-weight: 550;
+      font-size: 12px;
+      border-radius: 9px;
+      padding: 0 13px;
+      color: var(--tint);
+      background: var(--hover);
+    }
+    .setTimer {
+      background: var(--strong);
+      color: white;
+    }
+  }
+  .sleepExtra {
+    font-size: 12px;
+    margin-top: 10px;
+  }
+}
+#tm-afterglow .tmPanel.listeningLog {
+  .pointTabs {
+    display: flex;
+    gap: 6px;
+    padding: 4px;
+    border-radius: 13px;
+    background: var(--field);
+    button {
+      flex: 1;
+      font-size: 13px;
+      color: var(--dim);
+      background: transparent;
+      &[aria-pressed='true'] {
+        color: var(--tint);
+        font-weight: 600;
+        background: var(--panel);
+        box-shadow: 0 1px 4px #120d420e;
+      }
+    }
+  }
+  .pointList {
+    max-height: min(47vh, 390px);
+    overflow: auto;
+    color: var(--dim);
+    font-size: 13px;
+    & > div {
+      display: flex;
+      gap: 10px;
+      align-items: center;
+      & + div {
+        border-top: 1px solid var(--line);
+      }
+    }
+    button:first-child {
+      display: grid;
+      text-align: left;
+      justify-content: stretch;
+      gap: 4px;
+      padding: 12px 6px;
+      min-width: 0;
+      flex: 1;
+      background: transparent;
+      color: var(--fg);
+      &:hover {
+        background: var(--hover);
+      }
+      small,
+      span {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      small {
+        color: var(--tint);
+        font-size: 12px;
+      }
+    }
+    button:last-child {
+      width: 32px;
+      padding: 5px;
+    }
+  }
+  .pointClear {
+    color: light-dark(#b1273f, #ff9ba9);
+    font-size: 13px;
+  }
+}
+#tm-afterglow .tmPanel.listeningJump .jumpLine {
+  max-height: 100px;
+  overflow: auto;
+  border-radius: 12px;
+  background: var(--field);
+  padding: 12px;
+}
+#tm-afterglow .tmPanel.listeningQueue {
+  width: min(92%, 540px);
+  .playlistGuide {
+    color: var(--dim);
+    font-size: 13px;
+  }
+  .playlistHead,
+  .playlistItems > div,
+  .playlistPages {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+  }
+  .playlistHead button,
+  .playlistPages button {
+    font: 550 12px var(--caption);
+    padding: 5px 10px;
+  }
+  .playlistItems,
+  .playlistChoices {
+    border-radius: 13px;
+    background: var(--field);
+    color: var(--dim);
+    font-size: 12px;
+    padding: 8px 10px;
+    max-height: min(21vh, 210px);
+    overflow: auto;
+    overscroll-behavior: contain;
+    button {
+      background: transparent;
+      border-radius: 9px;
+      padding: 6px;
+      &:hover {
+        background: var(--hover);
+      }
+    }
+    .playQueueItem,
+    &.playlistChoices > button {
+      width: 100%;
+      min-width: 0;
+      display: block;
+      color: var(--fg);
+      font-size: 13px;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      text-align: left;
+      overflow: hidden;
+      &[aria-current='true'] {
+        color: var(--tint);
+        font-weight: 600;
+      }
+    }
+  }
+  .playlistItems > div button:not(.playQueueItem) {
+    min-width: 28px;
+  }
+  .playlistPages {
+    font-variant-numeric: tabular-nums;
+    padding-top: 4px;
+  }
+}
+@keyframes listen-options-in {
+  from {
+    opacity: 0;
+    transform: scale(0.96) translateY(6px);
+  }
+}
+@media (max-width: 940px) {
+  #tm-afterglow .player {
+    gap: 8px;
+    .transport {
+      gap: 2px;
+    }
+    .now {
+      max-width: 20%;
+    }
+  }
+}

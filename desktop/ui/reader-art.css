@@ -1,0 +1,167 @@
+#tm-afterglow {
+  .reader .words {
+    position: relative;
+  }
+  .readerActions {
+    position: absolute;
+    z-index: 4;
+    padding: 4px;
+    max-width: calc(100% - 8px);
+    flex-wrap: wrap;
+    border: 1px solid var(--line);
+    background: var(--panel);
+    color: var(--fg);
+    border-radius: 18px;
+    box-shadow: 0 6px 22px #12112422;
+    gap: 2px;
+    button {
+      padding: 6px 13px;
+      font-size: 13px;
+      border-radius: 14px;
+      color: inherit;
+    }
+    button:hover {
+      background: var(--hover);
+    }
+    [data-selection='read'] {
+      background: var(--strong);
+      color: #fff;
+    }
+  }
+  .turnEdge {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    width: clamp(12px, 2.5%, 34px);
+    cursor: grab;
+    touch-action: none;
+    user-select: none;
+    opacity: 0;
+    transition: opacity 0.18s;
+    background: linear-gradient(
+      90deg,
+      color-mix(in srgb, currentColor 10%, transparent),
+      transparent
+    );
+    &:hover {
+      opacity: 1;
+    }
+    &:active {
+      opacity: 0;
+      cursor: grabbing;
+    }
+    &.prevEdge {
+      left: 0;
+    }
+    &.nextEdge {
+      right: 0;
+      transform: scaleX(-1);
+    }
+  }
+  .paperShade {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    width: clamp(28px, 7%, 88px);
+    transform: translateX(-55%);
+    pointer-events: none;
+    background: linear-gradient(
+      90deg,
+      transparent,
+      #1a14220f 47%,
+      #fff4 54%,
+      #19101e2e 57%,
+      transparent
+    );
+    &.backward {
+      transform: translateX(-45%) scaleX(-1);
+    }
+  }
+  .pages .chapterArt {
+    color: inherit;
+    font-size: 12px;
+    background: color-mix(in srgb, currentColor 8%, transparent);
+    border-radius: 30px;
+    min-height: 26px;
+  }
+  .pages .chapterArt:hover {
+    color: var(--tint);
+  }
+  .pages:has(.chapterArt) {
+    flex-wrap: wrap;
+    gap: clamp(5px, 1cqw, 14px);
+  }
+  .tmPanel.readerArt {
+    width: min(92vw, 480px);
+    max-height: 92vh;
+    header h2 {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    header button {
+      flex-shrink: 0;
+    }
+    .artControls {
+      gap: 8px;
+      flex-wrap: wrap;
+      button {
+        font-size: 12px;
+        padding: 5px 10px;
+        border-radius: 18px;
+      }
+      .zoom {
+        margin-left: auto;
+      }
+    }
+    .artIndex {
+      font-size: 12px;
+      font-variant-numeric: tabular-nums;
+    }
+    .artPreview {
+      max-height: 46vh;
+      min-width: 0;
+      overflow: auto;
+      overscroll-behavior: contain;
+      white-space: pre-wrap;
+      user-select: text;
+      font: 17px/1.9 var(--song);
+      letter-spacing: 0.02em;
+      overflow-wrap: anywhere;
+      padding: 12px 14px;
+      border-radius: 14px;
+      background: var(--field);
+    }
+    .artLabel {
+      line-height: 1.55;
+      color: var(--dim);
+    }
+    &.illustrated {
+      width: min(94vw, 1100px);
+      form {
+        gap: 12px;
+      }
+      .artPreview {
+        text-align: center;
+        padding: 0;
+        max-height: min(66vh, calc(92vh - 230px));
+        min-height: 48px;
+      }
+      img {
+        display: block;
+        max-width: 100%;
+        max-height: min(66vh, calc(92vh - 230px));
+        cursor: zoom-in;
+        margin: auto;
+      }
+      .artPreview.fullSize img {
+        max-width: none;
+        max-height: none;
+        cursor: zoom-out;
+      }
+      .artLabel {
+        text-align: center;
+      }
+    }
+  }
+}

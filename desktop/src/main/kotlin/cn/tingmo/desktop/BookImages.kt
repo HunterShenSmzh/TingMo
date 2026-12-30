@@ -14,6 +14,7 @@ import java.util.Base64
 import java.util.zip.ZipFile
 import javax.imageio.ImageIO
 import javax.imageio.stream.MemoryCacheImageInputStream
+import javax.imageio.stream.MemoryCacheImageOutputStream
 import org.json.JSONObject
 
 /** Only a bounded, flattened raster enters the book database. Never extract archive paths. */
@@ -31,6 +32,11 @@ internal object BookImages {
             } else {
                 val path = art.cover
                 if (path == null) null
+                else if (art.embedded != null)
+                    art.embedded[path]
+                        ?.takeIf { it.size in 1..limit }
+                        ?.inputStream()
+                        ?.use { normalize(it, false) }
                 else
                     ZipFile(art.file).use { zip ->
                         val entry = zip.getEntry(path) ?: return@use null
@@ -52,10 +58,29 @@ internal object BookImages {
         }
     }
 
-    private fun normalize(input: InputStream, banner: Boolean): ByteArray {
-        val edge = if (banner) 2160 else 1280
+    internal data class Raster(val bytes: ByteArray, val width: Int, val height: Int)
+
+    private fun normalize(input: InputStream, banner: Boolean): ByteArray =
+        raster(input, limit, if (banner) 2160 else 1280) {}.bytes
+
+    fun illustration(input: InputStream, size: Int, reserve: (Int) -> Unit): Raster {
+        require(size in 1..limit)
+        return raster(input, size, 1920, reserve)
+    }
+
+    fun readerPaper(bytes: ByteArray): ByteArray {
+        require(bytes.size in 1..(32 * 1024 * 1024))
+        return raster(bytes.inputStream(), bytes.size, 2048) {}.bytes
+    }
+
+    private fun raster(
+        input: InputStream,
+        size: Int,
+        edge: Int,
+        reserve: (Int) -> Unit,
+    ): Raster {
         val image =
-            MemoryCacheImageInputStream(input.readLimited(limit).inputStream()).use { stream ->
+            MemoryCacheImageInputStream(input.readLimited(size).inputStream()).use { stream ->
                 val reader =
                     ImageIO.getImageReaders(stream).asSequence().firstOrNull()
                         ?: throw IllegalArgumentException("图片格式不支持")
@@ -65,6 +90,7 @@ internal object BookImages {
                     val w = reader.getWidth(0)
                     val h = reader.getHeight(0)
                     require(w in 1..16384 && h in 1..16384 && w.toLong() * h <= 48_000_000)
+                    reserve(w * h)
                     val step = (maxOf(w, h) / edge).coerceAtLeast(1)
                     reader.read(
                         0,
@@ -89,8 +115,8 @@ internal object BookImages {
             graphics.dispose()
         }
         return ByteArrayOutputStream().use { out ->
-            require(ImageIO.write(rgb, "jpg", out))
-            out.toByteArray()
+            MemoryCacheImageOutputStream(out).use { require(ImageIO.write(rgb, "jpg", it)) }
+            Raster(out.toByteArray(), w, h)
         }
     }
 

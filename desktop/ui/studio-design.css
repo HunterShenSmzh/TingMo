@@ -1,0 +1,825 @@
+/* The chapter area may be narrow even in a large window when the
+   contents drawer is open. Measure the script column itself. */
+#tm-afterglow .desk {
+  grid-template-rows: minmax(0, 1fr);
+  .script {
+    container: script / inline-size;
+    padding-inline: clamp(12px, 1.65cqw, 26px);
+  }
+  .scripttitle {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    gap: 12px;
+    padding: 2px 3px 15px;
+    h2 {
+      margin-top: 3px;
+    }
+    .scriptMeta {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      .count {
+        border-left: 1px solid var(--line);
+        padding-left: 10px;
+        flex: 0 1 auto;
+      }
+    }
+    .deskActions {
+      flex-wrap: nowrap;
+      background: transparent;
+      padding: 0;
+      gap: 0;
+      button {
+        font-weight: 500;
+        color: var(--dim);
+        border-radius: 9px;
+        &:is(:hover, :focus-visible) {
+          background: var(--hover);
+          color: var(--fg);
+        }
+      }
+    }
+    .followChapter {
+      min-height: 32px;
+      background: var(--accent-wash);
+      border-radius: 10px;
+      gap: 6px;
+      &::before {
+        content: '';
+        width: 9px;
+        height: 10px;
+        background: currentColor;
+        clip-path: polygon(0 0, 100% 50%, 0 100%);
+      }
+    }
+  }
+  .chapterActions {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    gap: 13px;
+    > div {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+    }
+    button {
+      font-size: 13px;
+      min-height: 34px;
+      padding-inline: 12px;
+      font-weight: 550;
+    }
+    .cueSearch {
+      background: var(--field);
+      border-radius: 11px;
+      padding-right: 4px;
+      .findCue {
+        background: transparent;
+        min-width: 0;
+        width: 0;
+      }
+      .unchecked {
+        flex: none;
+        min-height: 27px;
+        background: transparent;
+        color: var(--dim);
+        padding: 3px 9px;
+        font-size: 12px;
+        border-radius: 8px;
+        &:hover,
+        &[aria-pressed='true'] {
+          color: var(--tint);
+          background: var(--panel);
+          box-shadow: var(--depth);
+        }
+      }
+    }
+    .roleActions {
+      padding-right: 12px;
+      border-right: 1px solid var(--line);
+      button {
+        color: var(--fg);
+        background: transparent;
+        &:hover {
+          background: var(--hover);
+        }
+      }
+    }
+    .batch {
+      background: var(--accent-wash);
+    }
+    .produce {
+      padding-inline: 16px;
+      box-shadow: 0 4px 12px -6px var(--strong);
+    }
+  }
+  .recordingLanguage {
+    padding: 0 4px 7px;
+  }
+  .cliplist {
+    border-top: 1px solid var(--line);
+    padding-top: 6px;
+    overscroll-behavior: contain;
+    button:focus-visible {
+      outline-offset: -2px;
+    }
+  }
+  @container script (max-width: 655px) {
+    .scripttitle {
+      gap: 7px;
+      padding-bottom: 11px;
+      h2 {
+        font-size: 17px;
+      }
+      .deskActions button,
+      .followChapter {
+        padding-inline: 7px;
+      }
+    }
+    .chapterActions {
+      gap: 7px;
+      margin-inline: 2px;
+      button {
+        min-height: 32px;
+        font-size: 12px;
+        padding-inline: 7px;
+      }
+      .roleActions {
+        padding-right: 6px;
+      }
+      .cueSearch .unchecked {
+        padding-inline: 6px;
+      }
+    }
+    .cliplist button {
+      grid-template-columns: 26px minmax(44px, 11%) 1fr 14px;
+      gap: 6px;
+      padding: 9px 8px;
+      font-size: 14px;
+    }
+  }
+  @container script (max-width: 575px) {
+    .scripttitle {
+      grid-template-columns: 1fr auto;
+      .chapterStatus {
+        grid-column: 1 / -1;
+      }
+    }
+  }
+  @container script (max-width: 475px) {
+    .chapterActions {
+      grid-template-columns: minmax(0, 1fr) auto;
+      .cueSearch {
+        grid-column: 1 / -1;
+      }
+      .roleActions {
+        border: none;
+      }
+    }
+  }
+}
+
+/* Only the input fields scroll. Recording status, audition, version controls
+   and confirmation stay reachable when the transcript or source list grows. */
+#tm-afterglow .desk .details {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  overflow: hidden;
+  min-height: 0;
+  padding: 16px 0 14px;
+  gap: 8px;
+  --side-inset: clamp(13px, 1.4cqw, 20px);
+  border-left: 1px solid var(--line);
+  h3 {
+    padding-inline: var(--side-inset);
+    font-size: 15px;
+  }
+  .cueFields {
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: 5px var(--side-inset);
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    scroll-padding-block: 8px;
+    > * {
+      flex-shrink: 0;
+      min-width: 0;
+    }
+    label {
+      gap: 4px;
+    }
+    .voice-select {
+      width: 100%;
+    }
+    .speech {
+      min-height: 66px;
+    }
+    .sampleForRole {
+      background: var(--accent-wash);
+      border-radius: 9px;
+      color: var(--tint);
+      font-size: 12px;
+    }
+  }
+  .speaker {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 1px 10px;
+    .orb {
+      grid-row: span 2;
+      width: 37px;
+      height: 37px;
+      margin: 0;
+      box-shadow:
+        inset 0 0 4px #fff7,
+        0 3px 9px -5px var(--paint);
+      svg {
+        width: 19px;
+        height: 19px;
+      }
+    }
+    strong {
+      margin: 0;
+      font-size: 14px;
+    }
+    .muted {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+  }
+  .cueActions {
+    display: grid;
+    gap: 6px;
+    padding: 10px var(--side-inset) 0;
+    border-top: 1px solid var(--line);
+    .tools {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      button {
+        min-width: 0;
+        padding-inline: 4px;
+        background: var(--panel);
+        box-shadow: inset 0 0 0 1px var(--line);
+        border-radius: 9px;
+      }
+      + .tools button {
+        background: transparent;
+        box-shadow: none;
+        color: var(--fg);
+        &:enabled:hover {
+          background: var(--hover);
+        }
+      }
+    }
+    .ok {
+      border-radius: 11px;
+      width: 100%;
+    }
+  }
+  &[data-recorded='false'] .cueActions {
+    .preview {
+      background: var(--strong);
+      color: white;
+      font-weight: 600;
+      box-shadow: none;
+    }
+    .ok:not([aria-pressed='true']) {
+      color: var(--tint);
+      box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tint) 24%, transparent);
+      background: var(--accent-wash);
+    }
+  }
+  @media (max-height: 785px) {
+    padding-block: 11px;
+    gap: 5px;
+    .speaker {
+      display: none;
+    }
+    .cueFields {
+      gap: 7px;
+      label {
+        gap: 3px;
+        &:has(.role, .emotion) {
+          grid-template-columns: auto minmax(0, 1fr);
+          align-items: center;
+          gap: 10px;
+        }
+        input.role,
+        select {
+          height: 31px;
+          padding-block: 4px;
+        }
+        .speech {
+          min-height: 48px;
+          padding-block: 5px;
+        }
+      }
+    }
+    .cueActions {
+      padding-top: 7px;
+      gap: 4px;
+      .tools button {
+        min-height: 29px;
+        padding-block: 4px;
+      }
+      .ok {
+        height: 33px;
+      }
+    }
+  }
+}
+
+@media (max-height: 665px) {
+  #tm-afterglow .desk .details {
+    padding-block: 7px;
+    gap: 4px;
+    .cueFields {
+      gap: 5px;
+      label .speech {
+        min-height: 40px;
+        height: 44px;
+      }
+      label:is(:has(.role), :has(.emotion)) :is(input, select) {
+        height: 29px;
+      }
+    }
+    .cueActions {
+      gap: 3px;
+      padding-top: 5px;
+    }
+  }
+}
+#tm-afterglow .tmPanel.batchSettings {
+  width: min(92%, 526px);
+  > form > .panelBody {
+    gap: 9px;
+    padding-block: 15px 13px;
+  }
+  .batchName {
+    font-size: 14px;
+    color: var(--fg);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .rangeChoices {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    padding: 4px;
+    gap: 3px;
+    border-radius: 13px;
+    background: var(--field);
+    button {
+      padding: 5px 6px;
+      font-size: 13px;
+      background: transparent;
+      color: var(--dim);
+      border-radius: 10px;
+      &:hover {
+        background: var(--hover);
+      }
+      &[aria-pressed='true'] {
+        background: var(--panel);
+        color: var(--tint);
+        box-shadow: 0 1px 4px #1010301a;
+        font-weight: 600;
+      }
+    }
+  }
+  .batchRange {
+    font-size: 12px;
+    padding-inline: 3px;
+    color: var(--dim);
+  }
+  .batchMain,
+  .batchExtra {
+    display: grid;
+    padding: 4px;
+    border: 1px solid var(--edge-wash);
+    border-radius: 17px;
+    background: color-mix(in srgb, var(--field) 54%, var(--panel));
+  }
+  button.batchAction {
+    position: relative;
+    border-radius: 13px;
+    justify-content: start;
+    text-align: left;
+    background: transparent;
+    padding: 10px 12px;
+    gap: 13px;
+    color: var(--fg);
+    white-space: normal;
+    & + button::before {
+      content: '';
+      position: absolute;
+      inset: 0 12px auto 61px;
+      height: 1px;
+      background: var(--edge-wash);
+    }
+    strong,
+    small {
+      display: block;
+    }
+    strong {
+      font-size: 15px;
+      font-weight: 600;
+    }
+    small {
+      font-size: 12px;
+      color: var(--dim);
+      margin-top: 2px;
+    }
+    > span:nth-child(2) {
+      flex: 1;
+    }
+    > svg {
+      color: var(--tint);
+      border-radius: 50%;
+      box-sizing: content-box;
+      padding: 7px;
+      background: var(--accent-wash);
+      transition:
+        background 0.18s ease,
+        color 0.18s ease;
+    }
+    .actionVerb {
+      color: var(--tint);
+      font-size: 12px;
+    }
+    .actionGlyph {
+      flex: none;
+      display: grid;
+      place-items: center;
+      width: 36px;
+      height: 36px;
+      border-radius: 11px;
+      color: white;
+      background: linear-gradient(145deg, #ffffff42, transparent 76%), var(--action-color, #6d59d5);
+      box-shadow:
+        inset 0 1px 1px #ffffff3b,
+        0 3px 7px color-mix(in srgb, var(--action-color, #6d59d5) 20%, transparent);
+    }
+    &[value='analyze'],
+    &[value='translate'] {
+      --action-color: #4776df;
+    }
+    &[value='automatic'] {
+      --action-color: #9251db;
+    }
+    &[value='direct'],
+    &[value='reviewed'] {
+      --action-color: #148683;
+    }
+    &:enabled:is(:hover, :focus-visible) {
+      transform: none;
+      background: var(--accent-wash);
+      filter: none;
+      > svg {
+        background: var(--strong);
+        color: white;
+      }
+      strong {
+        color: var(--tint);
+      }
+    }
+    &:enabled:active {
+      transform: scale(0.99);
+    }
+  }
+  summary {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 32px;
+    padding-inline: 4px;
+    border-radius: 9px;
+    color: var(--tint);
+    font-size: 13px;
+    cursor: pointer;
+    list-style: none;
+    &:hover {
+      background: var(--hover);
+    }
+    &::after {
+      content: '';
+      width: 6px;
+      height: 6px;
+      border: solid currentColor;
+      border-width: 0 1.5px 1.5px 0;
+      margin: 0 6px 0 0;
+      transform: rotate(-45deg);
+      transition: transform 0.18s ease;
+    }
+  }
+  details[open] > summary::after {
+    transform: rotate(45deg);
+  }
+  .batchMore summary {
+    justify-content: center;
+  }
+  .batchOptions,
+  .batchEstimate {
+    border-top: 1px solid var(--edge-wash);
+    padding-top: 7px;
+    > summary::after {
+      margin-left: auto;
+    }
+  }
+  .batchLimit {
+    margin-left: auto;
+    color: var(--dim);
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+  }
+  .batchOptions > summary::after {
+    margin-left: 3px;
+  }
+  .batchVoice,
+  .batchFields,
+  .batchLanguages[open] {
+    display: grid;
+    gap: 11px;
+    min-width: 0;
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .batchFields {
+    padding: 10px 6px;
+  }
+  .batchCosts {
+    input[type='number'] {
+      flex: 1;
+      width: 0;
+    }
+    #batchLimitState {
+      color: light-dark(#935009, #ffcc7c);
+      font-size: 12px;
+    }
+  }
+  .batchConsentNote {
+    font-size: 12px;
+  }
+  .trialSelection:not([hidden]) {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 14px;
+    input[type='number'] {
+      flex: 1;
+      width: 0;
+    }
+  }
+  .estimateActions {
+    display: flex;
+    gap: 6px;
+    flex-wrap: wrap;
+    margin-block: 8px;
+    button {
+      padding: 5px 11px;
+      font-size: 12px;
+    }
+  }
+  .batchAmount {
+    color: var(--fg);
+    background: var(--accent-wash);
+    border-radius: 12px;
+    padding: 12px;
+  }
+  .batchResumeScript {
+    white-space: normal;
+  }
+  @media (max-height: 720px) {
+    > form > .panelBody {
+      gap: 6px;
+      padding-block: 10px;
+    }
+    button.batchAction {
+      padding-block: 7px;
+    }
+    .batchOptions,
+    .batchEstimate {
+      padding-top: 4px;
+    }
+  }
+}
+#tm-afterglow .tmPanel:has(.chapterIntervals) {
+  .lineup input {
+    flex: 1;
+  }
+  .lineup button {
+    font-size: 13px;
+  }
+  .byRange[aria-expanded='true'] {
+    background: var(--strong);
+    color: white;
+  }
+  .chooseTools {
+    gap: 3px;
+    flex-wrap: wrap;
+    button {
+      background: transparent;
+      padding: 4px 8px;
+    }
+    button:hover {
+      background: var(--hover);
+    }
+    span {
+      margin-left: auto;
+      font-size: 12px;
+    }
+  }
+  .chosenRows {
+    label:has(:checked) {
+      background: var(--accent-wash);
+    }
+    label input[type='checkbox'] {
+      width: 19px;
+      height: 19px;
+      display: grid;
+      place-content: center;
+      border-radius: 7px;
+      padding: 0;
+      &:not(:checked) {
+        background: transparent;
+        border: 1.5px solid var(--dim);
+      }
+      &::before {
+        width: 5px;
+        height: 10px;
+        border-radius: 0;
+        background: none;
+        border: solid white;
+        border-width: 0 2px 2px 0;
+        box-shadow: none;
+        transform: translateY(-1px) rotate(45deg);
+        opacity: 0;
+      }
+      &:checked::before {
+        opacity: 1;
+      }
+    }
+  }
+}
+
+#tm-afterglow .tmPanel.actors {
+  .castList {
+    gap: 0;
+    padding-inline: 3px;
+    > div {
+      padding: 10px 2px;
+      &:last-child {
+        border-bottom: none;
+      }
+    }
+    label {
+      display: grid;
+      grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+      select,
+      .voice-select {
+        width: 100%;
+        max-width: 100%;
+      }
+    }
+    .actorIdentity {
+      min-width: 0;
+      small {
+        font-size: 12px;
+        color: var(--dim);
+        &:nth-child(2) {
+          margin-left: 8px;
+          white-space: nowrap;
+        }
+        &.muted {
+          display: block;
+          margin-top: 3px;
+        }
+      }
+    }
+    .actorMore {
+      gap: 7px;
+      color: var(--dim);
+      background: transparent;
+      &::after {
+        content: '';
+        width: 5px;
+        height: 5px;
+        border: solid currentColor;
+        border-width: 0 1.5px 1.5px 0;
+        transform: translateY(-2px) rotate(45deg);
+      }
+      &:hover,
+      &[aria-expanded='true'] {
+        background: var(--hover);
+        color: var(--fg);
+      }
+      &[aria-expanded='true']::after {
+        transform: translateY(1px) rotate(225deg);
+      }
+    }
+    .actorActions {
+      flex-basis: 100%;
+      display: flex;
+      justify-content: flex-end;
+      gap: 5px;
+      button {
+        padding: 4px 14px;
+      }
+    }
+  }
+  .assign {
+    color: var(--tint);
+    font-size: 13px;
+    background: var(--accent-wash);
+  }
+  .actorEmpty {
+    padding: 9px;
+    text-align: center;
+  }
+  .panelBody > details {
+    font-size: 13px;
+    padding-block: 2px;
+  }
+}
+
+#tm-afterglow .tmPanel.proofing {
+  .proofResults {
+    border-block: 1px solid var(--line);
+    overscroll-behavior: contain;
+  }
+  .proofResults article {
+    padding: 3px 4px;
+    &:last-child {
+      border: 0;
+    }
+    > button:last-child {
+      background: transparent;
+      font-size: 13px;
+      &:hover {
+        background: var(--accent-wash);
+      }
+    }
+  }
+  .proofLine {
+    grid-template-columns: minmax(0, 1fr);
+    padding: 9px 8px;
+    gap: 4px;
+    color: var(--fg);
+    small {
+      font-size: 12px;
+      color: var(--dim);
+      overflow-wrap: anywhere;
+      white-space: normal;
+      b {
+        color: var(--tint);
+        font-weight: 600;
+      }
+    }
+    span {
+      font-size: 14px;
+      line-height: 1.65;
+      white-space: normal;
+      overflow-wrap: anywhere;
+      display: -webkit-box;
+      -webkit-box-orient: vertical;
+      -webkit-line-clamp: 2;
+    }
+    &:focus-visible {
+      outline-offset: -2px;
+    }
+  }
+  .proofWarning .proofLine {
+    box-shadow: inset 3px 0 light-dark(#c86321, #ffaf69);
+  }
+}
+#tm-afterglow .tmPanel.proofEditor {
+  width: min(92%, 580px);
+  .proofSource {
+    padding: 10px 13px;
+    color: var(--fg);
+    border-radius: 12px;
+    background: var(--field);
+    font-size: 14px;
+  }
+  .proofNote {
+    color: light-dark(#983d23, #ffc39d);
+  }
+  .draftChoice {
+    flex-wrap: wrap;
+  }
+}
+#tm-afterglow .tmPanel.scriptReview .issueList {
+  article {
+    padding-inline: 7px;
+  }
+  span:not(.muted) {
+    color: var(--fg);
+    line-height: 1.65;
+  }
+  button:not(.reviewCheck) {
+    background: transparent;
+    &:hover {
+      background: var(--accent-wash);
+    }
+  }
+}

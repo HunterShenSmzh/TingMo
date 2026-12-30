@@ -38,7 +38,16 @@ class DesktopApiTest {
                 api.run("open", "book" to other)
                 val restored = api.run("open", "book" to id)
                 assertEquals(2, restored.getInt("offset"))
-                assertEquals(1.0 / 7, restored.getJSONObject("book").getDouble("progress"), 0.00001)
+                val totalUnits = "走到𠀀之后。".length + "船来了。".length
+                assertEquals(
+                    "走到𠀀之后。".length,
+                    restored.getJSONArray("chapters").getJSONObject(0).getInt("units"),
+                )
+                assertEquals(
+                    "走到".length.toDouble() / totalUnits,
+                    restored.getJSONObject("book").getDouble("progress"),
+                    0.00001,
+                )
                 assertThrows(IllegalArgumentException::class.java) {
                     api.run("open", "book" to id, "chapter" to 99)
                 }
@@ -115,36 +124,141 @@ class DesktopApiTest {
         val source = temp.newFile("录音.txt").apply { writeText("第一章 港\n风吹过。\n第二章 港\n风吹过。") }
         val first = "a".repeat(64)
         val second = "b".repeat(64)
-        val book = DesktopApi(root).use { api ->
-            val id = api.add(source)
-            val cue = api.run("open", "book" to id).getJSONArray("cues").getJSONObject(0).getInt("id")
-            val p = JSONObject().put("book", id).put("chapter", 1).put("id", cue)
-            assertTrue(api.call("recording", p).isNull("current"))
-            p.put("expected", JSONObject.NULL).put("version", first)
-            assertEquals(first, api.call("setRecording", p).getString("current"))
-            p.put("expected", first).put("version", second)
-            assertEquals(first, api.call("setRecording", p).getString("previous"))
-            p.put("expected", second)
-            assertEquals(first, api.call("setRecording", p).getString("previous"))
-            assertThrows(IllegalArgumentException::class.java) {
-                api.call("setRecording", p.put("expected", first).put("version", "c".repeat(64)))
+        val book =
+            DesktopApi(root).use { api ->
+                val id = api.add(source)
+                val cue =
+                    api.run("open", "book" to id).getJSONArray("cues").getJSONObject(0).getInt("id")
+                val p = JSONObject().put("book", id).put("chapter", 1).put("id", cue)
+                assertTrue(api.call("recording", p).isNull("current"))
+                p.put("expected", JSONObject.NULL).put("version", first)
+                assertEquals(first, api.call("setRecording", p).getString("current"))
+                p.put("expected", first).put("version", second)
+                assertEquals(first, api.call("setRecording", p).getString("previous"))
+                p.put("expected", second)
+                assertEquals(first, api.call("setRecording", p).getString("previous"))
+                assertThrows(IllegalArgumentException::class.java) {
+                    api.call(
+                        "setRecording",
+                        p.put("expected", first).put("version", "c".repeat(64)),
+                    )
+                }
+                assertThrows(IllegalArgumentException::class.java) {
+                    api.call("setRecording", p.put("expected", second).put("version", "../other"))
+                }
+                api.run("open", "book" to id, "chapter" to 2)
+                assertTrue(api.call("recording", p.put("chapter", 2)).isNull("current"))
+                assertThrows(IllegalArgumentException::class.java) {
+                    api.call("recording", p.put("id", 999))
+                }
+                id
             }
-            assertThrows(IllegalArgumentException::class.java) {
-                api.call("setRecording", p.put("expected", second).put("version", "../other"))
-            }
-            api.run("open", "book" to id, "chapter" to 2)
-            assertTrue(api.call("recording", p.put("chapter", 2)).isNull("current"))
-            assertThrows(IllegalArgumentException::class.java) { api.call("recording", p.put("id", 999)) }
-            id
-        }
         DesktopApi(root).use { api ->
-            val cue = api.run("open", "book" to book, "chapter" to 1).getJSONArray("cues").getJSONObject(0).getInt("id")
+            val cue =
+                api.run("open", "book" to book, "chapter" to 1)
+                    .getJSONArray("cues")
+                    .getJSONObject(0)
+                    .getInt("id")
             val p = JSONObject().put("book", book).put("chapter", 1).put("id", cue)
             assertEquals(second, api.call("recording", p).getString("current"))
             assertEquals(first, api.call("recording", p).getString("previous"))
             val restored = api.call("setRecording", p.put("expected", second).put("version", first))
             assertEquals(first, restored.getString("current"))
             assertEquals(second, restored.getString("previous"))
+        }
+    }
+
+    @Test
+    fun proofreadsAcrossChaptersWithSourceOffsetsAndCommitsDraftOnlyWithMatchingTake() {
+        val root = temp.newFolder()
+        val src = temp.newFile("旅途.txt").apply { writeText("第一章 港\n树叶🌿飘落。\n船已靠岸。\n第二章 晨\n天色渐明。") }
+        DesktopApi(root).use { api ->
+            val book = api.add(src)
+            val p = JSONObject().put("book", book).put("chapter", 1).put("id", 2)
+            api.call("open", p)
+            api.run("open", "book" to book, "chapter" to 2)
+            fun list(q: String, filter: String) =
+                api.run(
+                        "scriptPage",
+                        "book" to book,
+                        "filter" to filter,
+                        "query" to q,
+                        "start" to 0,
+                    )
+                    .getJSONArray("lines")
+            val line = list("靠岸", "missing").getJSONObject(0)
+            assertEquals("船已靠岸。", line.getString("text"))
+            assertEquals(1, list("渐明", "all").length())
+            val old = "a".repeat(64)
+            val next = "b".repeat(64)
+            api.call("setRecording", p.put("version", old))
+            val draft = JSONObject(line.toString()).put("role", "船夫").put("speech", "已经到岸。")
+            p.put("draft", draft)
+                .put("expectedScript", line)
+                .put("version", next)
+                .put("expected", old)
+            assertThrows(IllegalArgumentException::class.java) {
+                api.call("setRecording", p.put("durationMs", -1))
+            }
+            assertEquals(0, list("船夫", "revised").length())
+            api.call(
+                "setRecording",
+                p.put("durationMs", 250)
+                    .put("route", JSONObject().put("voice", "山雀").put("direct", false)),
+            )
+            assertEquals("已经到岸。", list("船夫", "previous").getJSONObject(0).getString("speech"))
+            val found =
+                api.run("open", "book" to book, "chapter" to 1)
+                    .getJSONArray("cues")
+                    .getJSONObject(1)
+            assertEquals("山雀", found.getJSONObject("route").getString("voice"))
+            assertThrows(IllegalArgumentException::class.java) {
+                api.call("updateCue", p.put("speech", "过期。"))
+            }
+            assertEquals("已经到岸。", list("到岸", "recorded").getJSONObject(0).getString("speech"))
+        }
+    }
+
+    @Test
+    fun swappingTakesRestoresTheRightScriptAndRejectsStaleSynthesis() {
+        val root = temp.newFolder()
+        val src = temp.newFile("回声.txt").apply { writeText("小船回来了。") }
+        DesktopApi(root).use { api ->
+            val book = api.add(src)
+            val p = JSONObject().put("book", book).put("chapter", 1).put("id", 1)
+            api.call("open", p)
+            assertEquals(0, api.call("readyChapters", p).getJSONArray("chapters").length())
+            val a = "a".repeat(64)
+            val b = "b".repeat(64)
+            val c = "c".repeat(64)
+            api.call("updateCue", p.put("role", "小云").put("speech", "小船，回来了。").put("checked", true))
+            val fish = JSONObject().put("voice", "在线 · 示例").put("renderedPauseMs", 700)
+            api.call("setRecording", p.put("version", a).put("route", fish))
+            p.remove("route")
+            assertEquals(1, api.call("readyChapters", p).getJSONArray("chapters").getInt(0))
+            val first = api.call("recording", p).getJSONObject("script")
+            api.call("updateCue", p.put("role", "白鹭").put("speech", "归舟。").put("checked", false))
+            assertThrows(IllegalArgumentException::class.java) {
+                api.call(
+                    "setRecording",
+                    p.put("expectedScript", first).put("version", b).put("expected", a),
+                )
+            }
+            p.remove("expectedScript")
+            val edited = api.call("setRecording", p.put("editAudio", true))
+            assertEquals(700, edited.getJSONObject("route").getInt("renderedPauseMs"))
+            api.call("setRecording", p.put("version", c).put("expected", b).put("editAudio", false))
+            val restored =
+                api.call(
+                    "setRecording",
+                    p.put("expected", c).put("version", b).put("restore", true),
+                )
+            assertTrue(first.similar(restored.getJSONObject("script")))
+            assertEquals(700, restored.getJSONObject("route").getInt("renderedPauseMs"))
+            val newer = api.call("setRecording", p.put("expected", b).put("version", c))
+            assertFalse(newer.has("route"))
+            assertEquals("归舟。", newer.getJSONObject("script").getString("speech"))
+            assertFalse(newer.getJSONObject("script").getBoolean("checked"))
         }
     }
 
@@ -231,8 +345,9 @@ class DesktopApiTest {
             assertEquals(2, book.getInt("chapter"))
             assertEquals(2, book.getInt("offset"))
             assertEquals("𠀀落入雨中。", book.getString("body"))
+            val totalUnits = "风起。".length + "𠀀落入雨中。".length
             assertEquals(
-                (1 + 2.0 / 7) / 2,
+                ("风起。".length + "𠀀".length).toDouble() / totalUnits,
                 book.getJSONObject("book").getDouble("progress"),
                 0.00001,
             )
@@ -255,6 +370,25 @@ class DesktopApiTest {
             assertEquals(body.indexOf(cue.text), cue.start)
             assertEquals(cue.text, body.substring(cue.start, cue.end))
         }
+    }
+
+    @Test
+    fun punctuationReactionsPauseWithoutCreatingSpeechOrShiftingText() {
+        val body = "“。”她停下。“……”\n“？”\n他走了。\n“𠀀！”"
+        val cues = splitCues(body)
+        assertEquals(listOf("她停下。", "他走了。", "“𠀀！”"), cues.map { it.text })
+        assertEquals(listOf(0.4, 0.3, 0.3), cues.map { it.pause })
+        assertEquals(listOf(1, 2, 3), cues.map { it.id })
+        cues.forEach { assertEquals(it.text, body.substring(it.start, it.end)) }
+        assertTrue(splitCues("“！？”\n……").isEmpty())
+    }
+
+    @Test
+    fun termListsAndQuotedTitlesStayWithNarratorButUtterancesCanCrossLines() {
+        val cues = splitCues("代号是“海”、‘风’。“灯塔”的作者说：“第一句。\n第二句” 。他停了。")
+        assertEquals(listOf("“第一句。", "第二句” 。"), cues.filter { it.role == "对白" }.map { it.text })
+        assertTrue(cues.any { it.text == "“海”、" && it.role == "旁白" })
+        assertEquals(listOf("对白", "旁白"), splitCues("“没有收尾\n第二段是叙述。").map { it.role })
     }
 
     @Test

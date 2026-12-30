@@ -1,8 +1,7 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, writeFile } from 'node:fs/promises'
 import { spawn } from 'node:child_process'
 import { createInterface } from 'node:readline'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { once } from 'node:events'
@@ -10,7 +9,7 @@ import { Recordings, waveInfo } from '../shell/recordings.cjs'
 import { encodeWave } from '../ui/pcm.mjs'
 
 const project = fileURLToPath(new URL('../', import.meta.url))
-const directory = await mkdtemp(join(tmpdir(), 'tingmo-bridge-'))
+const directory = await mkdtemp(join(project, 'build', 'tingmo-bridge-'))
 const java = process.env.JAVA_HOME ? join(process.env.JAVA_HOME, 'bin', 'java') : 'java'
 function bridge() {
   const child = spawn(
@@ -80,5 +79,4 @@ try {
   )
 } finally {
   await api.close()
-  await rm(directory, { recursive: true, force: true })
 }

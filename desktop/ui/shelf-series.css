@@ -1,0 +1,384 @@
+#tm-afterglow {
+  .seriesTransfer {
+    position: fixed;
+    inset: auto auto 4vh 50%;
+    transform: translateX(-50%);
+    width: min(92vw, 600px);
+    z-index: 12;
+    background: color-mix(in srgb, var(--panel) 95%, transparent);
+    border: 1px solid var(--line);
+    box-shadow: 0 8px 28px #1223482e;
+    backdrop-filter: blur(18px);
+    border-radius: 17px;
+    padding: 11px 15px;
+    small {
+      color: var(--dim);
+      display: block;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    div:not(:empty) {
+      margin-top: 8px;
+      display: flex;
+      gap: 7px;
+      overflow: auto;
+      scrollbar-width: thin;
+    }
+    span {
+      min-width: 0;
+      max-width: 40%;
+      flex-shrink: 0;
+      background: var(--hover);
+      color: var(--tint);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      border-radius: 12px;
+      font-size: 13px;
+      padding: 8px 12px;
+      white-space: nowrap;
+      &[data-drop] {
+        background: var(--strong);
+        color: white;
+      }
+    }
+  }
+  .shelfFilters.selecting :is(.seriesFolders, .seriesManage, .manageShelfGroups, .reverseShelf) {
+    display: none;
+  }
+  .tmPanel label textarea[name='description'] {
+    width: 67%;
+    min-height: 72px;
+    max-height: 24vh;
+    resize: vertical;
+    padding: 8px 10px;
+    border-radius: 12px;
+    border: 1px solid var(--line);
+    font: inherit;
+    line-height: 1.55;
+    color: var(--fg);
+    background: var(--field);
+  }
+  .tmPanel .membershipList {
+    display: flex;
+    gap: 6px;
+    flex-wrap: wrap;
+    overflow: auto;
+    max-height: 110px;
+    label {
+      gap: 5px;
+      padding: 6px 11px;
+      border-radius: 16px;
+      background: var(--hover);
+      color: var(--dim);
+      cursor: pointer;
+      &:has(:checked) {
+        color: var(--tint);
+        background: color-mix(in srgb, var(--tint) 10%, transparent);
+      }
+    }
+    input {
+      margin: 0;
+      accent-color: var(--tint);
+    }
+  }
+  .tmPanel .groupCatalog {
+    font-size: 13px;
+    color: var(--dim);
+    max-height: 45vh;
+    overflow: auto;
+    div {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+      padding-block: 9px;
+      border-bottom: 1px solid var(--line);
+    }
+    span {
+      color: var(--fg);
+      min-width: 0;
+      flex: 1;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      overflow: hidden;
+    }
+    button {
+      padding: 6px 10px;
+    }
+    button:last-child {
+      color: light-dark(#a62542, #ffa6b8);
+    }
+  }
+  .shelfFilters button[aria-pressed='true'] {
+    background: var(--strong);
+    color: white;
+  }
+  .shelfFilters .reverseShelf {
+    padding-inline: 9px;
+  }
+  .covers .volume[draggable='true'] {
+    position: relative;
+  }
+  .covers .volume.dragged {
+    opacity: 0.48;
+  }
+  .covers .volume[data-drop='before']::after,
+  .covers .volume[data-drop='after']::after {
+    content: '';
+    position: absolute;
+    inset-block: 0;
+    width: 4px;
+    border-radius: 8px;
+    background: var(--tint);
+  }
+  .covers .volume[data-drop='before']::after {
+    left: -9px;
+  }
+  .covers .volume[data-drop='after']::after {
+    right: -9px;
+  }
+  .covers .volume[data-drop='join']::after {
+    content: '+';
+    position: absolute;
+    left: 50%;
+    top: 40%;
+    transform: translate(-50%, -50%);
+    background: var(--strong);
+    color: white;
+    font: 500 27px/1.6 var(--caption);
+    width: 44px;
+    text-align: center;
+    border-radius: 50%;
+    box-shadow: 0 3px 25px #22143d40;
+  }
+  .volume.shelfFolder .jacket {
+    border-radius: 13px;
+    overflow: hidden;
+    background: linear-gradient(
+      145deg,
+      color-mix(in srgb, var(--shadow) 60%, var(--field)),
+      var(--hover)
+    );
+    box-shadow:
+      inset 0 0 0 1px var(--line),
+      0 9px 20px -10px var(--shadow);
+    &:after {
+      background: none;
+    }
+    canvas {
+      width: 61%;
+      height: 61%;
+      position: absolute;
+      left: 22%;
+      top: 14%;
+      transform: translate(17%, 0) rotate(9deg);
+      border-radius: 2% 6% 6% 2%;
+      box-shadow: 0 4px 9px #0c042e38;
+      transition: transform 0.3s ease;
+      pointer-events: none;
+    }
+    canvas:last-of-type {
+      transform: translate(-16%, 4%) rotate(-7deg);
+    }
+    canvas:only-of-type {
+      transform: translate(-3%, 0);
+    }
+    .folderMark {
+      position: absolute;
+      z-index: 2;
+      bottom: 5.5%;
+      left: 50%;
+      transform: translateX(-50%);
+      color: var(--fg);
+      font-size: 12px;
+      font-weight: 600;
+      white-space: nowrap;
+      border-radius: 18px;
+      padding: 2px 9px;
+      background: color-mix(in srgb, var(--panel) 79%, transparent);
+      backdrop-filter: blur(9px);
+    }
+  }
+  .listed .volume.shelfFolder .jacket .folderMark {
+    font-size: 10px;
+    padding: 1px 5px;
+  }
+  .shelfFolder[aria-pressed='mixed'] .jacket:before {
+    content: '−';
+    background: var(--strong);
+  }
+  .covers .shelfFolder[aria-pressed='mixed'] .jacket {
+    outline: 2px dashed var(--tint);
+    outline-offset: 3px;
+  }
+  .shelfDropGroups {
+    z-index: 4;
+    position: sticky;
+    bottom: 12px;
+    display: flex;
+    gap: 8px;
+    overflow-x: auto;
+    padding: 12px;
+    margin-block: 8px;
+    border-radius: 18px;
+    background: color-mix(in srgb, var(--panel) 92%, transparent);
+    box-shadow: 0 6px 28px #21152924;
+    backdrop-filter: blur(20px);
+    span {
+      padding: 8px 15px;
+      background: var(--hover);
+      color: var(--tint);
+      border-radius: 14px;
+      white-space: nowrap;
+      font-size: 13px;
+      &[data-drop] {
+        background: var(--strong);
+        color: white;
+      }
+    }
+  }
+  .tmPanel .volumeOrder li[draggable='true'] {
+    cursor: grab;
+  }
+  .tmPanel .volumeOrder li[data-drop] {
+    color: var(--tint);
+    background: var(--hover);
+  }
+  .tmPanel:is(.seriesManager, .seriesFolder) {
+    h2 {
+      min-width: 0;
+      overflow-wrap: anywhere;
+    }
+    header .dismiss {
+      flex-shrink: 0;
+    }
+    .seriesNav {
+      display: flex;
+      align-items: center;
+      gap: 15px;
+      justify-content: center;
+      font: 500 13px var(--caption);
+      button {
+        font-size: 21px;
+        border-radius: 20px;
+        padding: 2px;
+        width: 36px;
+      }
+    }
+    button[aria-pressed='true'] {
+      background: var(--strong);
+      color: white;
+    }
+    .seriesList {
+      overflow-y: auto;
+      max-height: 39vh;
+      display: grid;
+      gap: 6px;
+      font-size: 13px;
+      button {
+        font-size: 13px;
+        text-align: left;
+        white-space: normal;
+        overflow-wrap: anywhere;
+      }
+      button[aria-pressed='true']::before {
+        content: '✓ ';
+        margin-right: 3px;
+      }
+    }
+  }
+  .tmPanel.seriesFolder {
+    width: min(92%, 670px);
+    .seriesStats {
+      display: grid;
+      grid-template-columns: 1fr 1fr 1.3fr;
+      gap: 10px;
+      padding: 11px 14px;
+      border-radius: 14px;
+      background: var(--hover);
+      font-variant-numeric: tabular-nums;
+      div + div {
+        border-left: 1px solid var(--line);
+        padding-left: 13px;
+      }
+      small {
+        color: var(--dim);
+        font-size: 12px;
+      }
+      strong {
+        display: block;
+        font-size: 15px;
+        font-weight: 550;
+        overflow-wrap: anywhere;
+        margin-top: 3px;
+      }
+      div:first-child strong {
+        color: var(--tint);
+      }
+    }
+    .folderGrid {
+      display: grid;
+      gap: 12px;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      & > div {
+        border-radius: 14px;
+        display: flex;
+        flex-direction: column;
+        min-width: 0;
+        align-items: center;
+        &[data-drop] {
+          outline: 2px solid var(--tint);
+        }
+      }
+      button.folderVolume {
+        align-self: stretch;
+        display: flex;
+        align-items: stretch;
+        flex-direction: column;
+        text-align: left;
+        gap: 4px;
+        padding: 9px;
+        font-size: 13px;
+        canvas {
+          display: block;
+          width: 100%;
+          aspect-ratio: 0.72;
+          height: auto;
+          border-radius: 3px 9px 9px 3px;
+          box-shadow: 0 5px 9px #1007301a;
+          margin-bottom: 6px;
+        }
+        small {
+          font: 500 12px var(--caption);
+          overflow: hidden;
+          text-overflow: ellipsis;
+        }
+        strong {
+          overflow: hidden;
+          text-overflow: ellipsis;
+          font-weight: 550;
+          color: var(--fg);
+        }
+        &[aria-pressed='true'] strong {
+          color: inherit;
+        }
+        &[data-moved] {
+          outline: 2px solid var(--tint);
+        }
+      }
+      button.moveVolume {
+        font-size: 12px;
+        background: transparent;
+        padding: 5px 10px;
+      }
+    }
+    .dissolveSeries {
+      color: light-dark(#b13143, #ff9ca9);
+    }
+  }
+  @media (max-width: 560px) {
+    .tmPanel.seriesFolder .folderGrid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+}

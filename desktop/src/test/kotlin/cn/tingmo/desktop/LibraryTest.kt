@@ -24,7 +24,13 @@ class LibraryTest {
         val id =
             Library(root).use { db ->
                 val id = db.importTxt(file)
-                assertEquals(listOf(Chapter(1, "第一章 雨"), Chapter(2, "第一章 雨")), db.chapters(id))
+                assertEquals(
+                    listOf(
+                        Chapter(1, "第一章 雨", units = 3),
+                        Chapter(2, "第一章 雨", units = body.length),
+                    ),
+                    db.chapters(id),
+                )
                 assertEquals("雨声。", db.passage(id, 1).body)
                 assertEquals(body, db.passage(id, 2).body)
                 assertEquals(anchor, db.saveReading(id, 2, anchor).offset)

@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([switch]$Verify, [string]$Jdk, [string]$GradlePath, [string]$DataDir)
+param([switch]$Verify, [switch]$Package, [string]$Jdk, [string]$GradlePath, [string]$DataDir)
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
 $local = Join-Path $root '.local'
@@ -55,7 +55,10 @@ try {
             & npm.cmd run $script
             if ($LASTEXITCODE) { throw "$script failed ($LASTEXITCODE)" }
         }
-    } else {
+    }
+    if ($Package) {
+        & (Join-Path $root 'desktop\tools\package-win.ps1')
+    } elseif (!$Verify) {
         $options = @('.')
         if ($DataDir) { $options += "--data-dir=$DataDir" }
         & node.exe node_modules/electron/cli.js @options

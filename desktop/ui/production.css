@@ -1,0 +1,329 @@
+#tm-afterglow .recordingLanguage {
+  font-size: 12px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  flex: none;
+}
+#tm-afterglow .scripttitle {
+  flex-wrap: wrap;
+  gap: 8px;
+  & > div:first-child {
+    flex: 1 1 125px;
+  }
+  .deskActions {
+    display: flex;
+    gap: 1px;
+    padding: 3px;
+    border-radius: 14px;
+    background: var(--field);
+    flex: 0 0 auto;
+    flex-wrap: wrap;
+  }
+  .deskActions button {
+    font-size: 12px;
+    font-weight: 550;
+    background: transparent;
+    color: var(--tint);
+    padding: 6px 9px;
+    border-radius: 11px;
+  }
+  .deskActions button:hover {
+    background: light-dark(#ffffffb8, #ffffff18);
+  }
+}
+#tm-afterglow .cliplist .questionable small {
+  color: light-dark(#a04714, #ffd28e);
+  font-weight: 700;
+}
+#tm-afterglow .tmPanel {
+  .chapterPlan {
+    display: grid;
+    gap: 12px;
+    overflow-wrap: anywhere;
+    line-height: 1.65;
+    strong {
+      font-size: 16px;
+    }
+    p {
+      margin: 0;
+    }
+    .chapterSteps {
+      padding: 13px 16px;
+      background: color-mix(in srgb, var(--tint) 10%, transparent);
+      color: var(--tint);
+      font-weight: 600;
+      border-radius: 14px;
+    }
+    .muted {
+      font-size: 12px;
+    }
+  }
+  footer :is(.chapterEdit, .localChapter, .scheduleChapter) {
+    margin-right: auto;
+  }
+  .productionVoice:not([hidden]) {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding: 8px;
+    border-radius: 14px;
+    background: var(--field);
+    input {
+      flex: 1 1 110px;
+      min-width: 0;
+    }
+    select {
+      max-width: 95px;
+    }
+    button {
+      padding: 4px 10px;
+      font-size: 18px;
+    }
+    small {
+      font-size: 12px;
+      color: var(--dim);
+    }
+  }
+  .cueDirection {
+    padding: 10px 14px;
+    border-radius: 14px;
+    background: var(--field);
+    summary {
+      color: var(--tint);
+      cursor: pointer;
+      font-weight: 600;
+    }
+    &[open] summary {
+      margin-bottom: 14px;
+    }
+    .directText {
+      font-size: 16px;
+      line-height: 1.7;
+      width: 100%;
+      user-select: text;
+      margin-bottom: 10px;
+    }
+    .directPinyin {
+      min-width: 100px;
+      flex: 1;
+    }
+    .lineup {
+      flex-wrap: wrap;
+    }
+    .directionChips {
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+      margin-top: 8px;
+    }
+    .directionChips button {
+      color: var(--tint);
+      font-size: 12px;
+      background: var(--field);
+    }
+    .directionStatus {
+      color: light-dark(#913100, #ffb668);
+    }
+  }
+  .monitorEvents {
+    display: grid;
+    gap: 12px;
+    max-height: 48vh;
+    overflow: auto;
+    font-size: 13px;
+  }
+  .monitorEvents > div {
+    display: grid;
+    grid-template-columns: 44% 1fr;
+    gap: 8px;
+    align-items: center;
+  }
+  .monitorEvents small {
+    opacity: 0.7;
+  }
+  &.proofing {
+    width: min(92%, 700px);
+    .proofQuery {
+      flex: 1;
+      min-width: 0;
+    }
+    .proofPage {
+      flex: 1;
+      text-align: center;
+    }
+    .proofResults {
+      max-height: 43vh;
+      overflow-y: auto;
+    }
+    article {
+      display: flex;
+      gap: 10px;
+      align-items: center;
+      padding: 5px 0;
+      border-bottom: 1px solid var(--line);
+    }
+    .proofLine {
+      flex: 1;
+      display: grid;
+      min-width: 0;
+      text-align: left;
+      gap: 5px;
+      padding: 10px 12px;
+      background: transparent;
+      justify-content: stretch;
+    }
+    .proofLine:hover,
+    .proofLine:focus-visible {
+      background: var(--field);
+    }
+    .proofLine small {
+      color: var(--tint);
+      font-size: 12px;
+    }
+    .proofLine span {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+  }
+  .proofSource,
+  .proofRender {
+    max-height: 140px;
+    overflow: auto;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+  &.actors {
+    width: min(92%, 680px);
+    .actorSearch {
+      flex: 1;
+      min-width: 0;
+    }
+    .castList > div {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+      padding: 8px 2px;
+      border-bottom: 1px solid var(--line);
+    }
+    .castList label {
+      flex: 1;
+      min-width: 0;
+      overflow-wrap: anywhere;
+    }
+    .castList button {
+      padding: 6px 10px;
+      font-size: 12px;
+    }
+    .castList label select {
+      min-width: 0;
+      max-width: 60%;
+    }
+    .lexicon label {
+      display: grid;
+      gap: 6px;
+      margin-top: 8px;
+    }
+    .lexicon textarea {
+      width: 100%;
+    }
+  }
+  .chapterLookup {
+    min-width: 0;
+    flex: 1;
+  }
+  .chosenRows {
+    display: grid;
+    gap: 4px;
+    max-height: 48vh;
+    overflow: auto;
+    label {
+      display: flex;
+      align-items: center;
+      justify-content: flex-start;
+      gap: 10px;
+      padding: 8px;
+      font-size: 13px;
+      border-radius: 10px;
+      cursor: pointer;
+      overflow-wrap: anywhere;
+      &:hover {
+        background: var(--hover);
+      }
+      input {
+        flex: none;
+        width: auto;
+      }
+      span {
+        flex: 1;
+        min-width: 0;
+      }
+      small {
+        color: var(--dim);
+        white-space: nowrap;
+      }
+    }
+  }
+  .orderRows {
+    display: grid;
+    gap: 6px;
+    max-height: 44vh;
+    overflow-y: auto;
+    font-size: 13px;
+    > div {
+      display: flex;
+      gap: 4px;
+      align-items: center;
+      padding-block: 6px;
+      border-bottom: 1px solid var(--line);
+    }
+    span {
+      min-width: 0;
+      flex: 1;
+      overflow-wrap: anywhere;
+    }
+    button {
+      font-size: 12px;
+      padding: 6px;
+      flex: none;
+    }
+  }
+  .queueLater {
+    display: grid;
+    gap: 10px;
+  }
+  .queueLater:empty,
+  .queueFails:empty {
+    display: none;
+  }
+  .queueLater > div,
+  .queueBill {
+    display: flex;
+    gap: 6px;
+    align-items: center;
+  }
+  .queueLater > div {
+    border-top: 1px solid var(--line);
+    padding-top: 10px;
+  }
+  .queueLater span,
+  .queueBill small {
+    flex: 1;
+    min-width: 0;
+    overflow-wrap: anywhere;
+    font-size: 12px;
+  }
+  .queueLater button,
+  .queueBill button {
+    padding: 6px 9px;
+    font-size: 12px;
+  }
+  .queueFails {
+    max-height: 110px;
+    overflow: auto;
+    white-space: pre-wrap;
+    color: light-dark(#a62542, #ffa6b8);
+  }
+}
