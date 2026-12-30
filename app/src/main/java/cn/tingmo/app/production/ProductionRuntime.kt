@@ -31,12 +31,12 @@ internal class ProductionLog(context: Context) {
     }
 }
 
-internal fun Throwable.productionReason() =
+internal fun Throwable.productionReason(): String =
     when (this) {
         is ServiceError -> "HTTP $code"
         is OfflineTimeout -> "等待联网超时"
-        is NetworkDrop -> "连接中断"
-        is java.io.IOException -> if (cause is NetworkDrop) "连接中断" else "读写失败"
+        is NetworkDrop -> if (timedOut) "请求超时" else "连接中断"
+        is java.io.IOException -> (cause as? NetworkDrop)?.productionReason() ?: "读写失败"
         is android.database.sqlite.SQLiteFullException -> "存储已满"
         is MarkError, is ChapterInputError, is org.json.JSONException -> "台本或章节异常"
         else -> "任务异常"

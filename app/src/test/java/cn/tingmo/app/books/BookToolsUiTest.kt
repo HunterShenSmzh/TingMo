@@ -4,7 +4,6 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
-import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.lifecycle.ViewModelProvider
 import java.io.File
@@ -18,7 +17,7 @@ import org.robolectric.shadows.ShadowDialog
 @Config(sdk = [35], qualifiers = "zh-rCN-w360dp-h760dp-normal-long-port-240dpi")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class BookToolsUiTest {
-    @get:Rule val ui = createAndroidComposeRule<MainActivity>()
+    @get:Rule val ui = returningReaderRule()
 
     private fun waitFor(label: String) {
         ui.waitUntil(7000) { ui.onAllNodesWithText(label).fetchSemanticsNodes().isNotEmpty() }

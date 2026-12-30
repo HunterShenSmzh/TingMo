@@ -337,8 +337,8 @@ internal fun NextAudio(vm: Reader, s: Listening, open: () -> Unit) {
     }
     Row(Modifier.clickable(role = Role.Button, onClickLabel = "连续收听", onClick = open)
         .heightIn(min = 32.dp), verticalAlignment = Alignment.CenterVertically) {
-        Hint("连播设置", tint = colors.primary, limit = 1)
-        if (status.isNotBlank()) Hint(" · $status", Modifier.weight(1f, fill = false), limit = 2)
+        Hint("连播", tint = colors.primary, limit = 1)
+        if (status.isNotBlank()) Hint(" · $status", Modifier.weight(1f, fill = false), limit = 1)
         Icon(Icons.Rounded.ChevronRight, "连续收听", Modifier.size(17.dp), tint = colors.primary)
     }
 }

@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import java.io.File
@@ -19,6 +20,7 @@ internal fun HubToolsOutput(vm: Reader, modelId: String, output: HubToolResult) 
     var playing by remember { mutableIntStateOf(-1) }
     var saving by remember { mutableStateOf(false) }
     var chosen by remember { mutableIntStateOf(-1) }
+    var pending by rememberSaveable { mutableIntStateOf(-1) }
     var notice by remember { mutableStateOf("") }
     fun save(uri: Uri?, data: () -> ByteArray) {
         if (uri == null || saving) return
@@ -130,14 +132,18 @@ internal fun HubToolsOutput(vm: Reader, modelId: String, output: HubToolResult) 
             TextButton(
                 {
                     playing = -1
-                    chosen = i
-                    audio.launch(modelId + "-" + (i + 1) + ".wav")
+                    pending = i
                 },
                 enabled = !saving,
             ) {
                 Text("保存 WAV")
             }
         }
+    }
+    if (pending in output.tracks.indices) ExportConsent("导出", cancel = { pending = -1 }) {
+        chosen = pending
+        pending = -1
+        audio.launch(modelId + "-" + (chosen + 1) + ".wav")
     }
     if (notice.isNotBlank()) Hint(notice)
 }

@@ -8,6 +8,7 @@ class TingMo : Application() {
     val db by lazy { Library(this) }
     val vault by lazy { Vault(this) }
     val api by lazy { Cloud() }
+    internal val immersiveAudio by lazy { Immersion(this) }
     internal val productionLog by lazy { ProductionLog(this) }
     val listening = MutableStateFlow<Listening?>(null)
     internal val plans by lazy { ListeningPlans(this, db) }

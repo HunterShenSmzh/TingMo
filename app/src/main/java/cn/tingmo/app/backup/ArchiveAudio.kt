@@ -30,6 +30,7 @@ internal object ArchiveAudio {
         out: OutputStream,
         align: Boolean = context.getSharedPreferences("listen", 0).getBoolean("align", true),
         mp3: Boolean = false,
+        mix: ExportMix? = null,
         report: (String) -> Unit = {},
     ) {
         require(chapters.isNotEmpty() && chapters.all { it.done }) { "请选择已经合成完整的章节" }
@@ -42,7 +43,7 @@ internal object ArchiveAudio {
                     if (at % 5 == 0 || at == n) report("$line · $at/$n 句")
                 }
                 // Reuse compressed frames in script order, including after a single-sentence retake.
-                if (mp3 && mode == 0 && !align) {
+                if (mp3 && mode == 0 && !align && mix == null) {
                     val clips = db.exportClips(ch)
                     if (clips.all { it.packed || it.file.extension == "wav" }) {
                         clips.forEachIndexed { n, clip ->
@@ -53,7 +54,7 @@ internal object ArchiveAudio {
                         return
                     }
                 }
-                render(db, ch, mode, temp, align, report = ::progress)
+                render(db, ch, mode, temp, align, mix = mix, report = ::progress)
                 if (mp3) {
                     var blocks = 0
                     ChapterMp3.encode(temp, target) {
@@ -82,10 +83,13 @@ internal object ArchiveAudio {
         destination: File,
         align: Boolean = true,
         timing: (Cue, Long, Long) -> Unit = { _, _, _ -> },
+        mix: ExportMix? = null,
         report: (Int, Int) -> Unit = { _, _ -> },
     ) {
         val lines = db.lines(ch.id)
         require(ch.done && lines.size == ch.total && mode in Pacing.labels.indices) { "请先完成本章合成" }
+        val starts = ArrayList<Long>()
+        val rendered = ArrayList<Cue>()
         output(destination) { f ->
             var previous: Edges? = null
             val zeros = ByteArray(65536)
@@ -112,9 +116,46 @@ internal object ArchiveAudio {
                 } catch (e: Exception) {
                     throw IOException("第 ${i+1} 句无法导出，请检查音频和剩余空间", e)
                 }
-                timing(cue, (start - 44) / 96, (f.filePointer - 44) / 96)
+                val begin = (start - 44) / 96
+                val end = (f.filePointer - 44) / 96
+                timing(cue, begin, end)
+                if (mix != null) {
+                    starts.add(begin)
+                    rendered.add(cue.copy(duration = end - begin))
+                }
                 report(i + 1, lines.size)
             }
+        }
+        if (mix != null) {
+            starts.add((destination.length() - 44) / 96)
+            mix.render(db, ch, rendered, starts, destination) { report(lines.size, lines.size) }
+        }
+    }
+
+    /** The optional tracks use the same stereo downmix and resampler as speech, without levelling. */
+    internal fun samples(source: File, directory: File?): ShortArray {
+        val temp = File.createTempFile("sound-", ".wav", directory)
+        try {
+            output(temp) { append(Recording(source), it, false) }
+            val count = (temp.length() - 44) / 2
+            require(count in 1L..RATE * 180L) { "音效素材长度异常" }
+            val track = ShortArray(count.toInt())
+            val data = ByteArray(65536)
+            val pcm = ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
+            RandomAccessFile(temp, "r").use { file ->
+                file.seek(44)
+                var pos = 0
+                while (pos < track.size) {
+                    val size = minOf(track.size - pos, data.size / 2)
+                    file.readFully(data, 0, size * 2)
+                    pcm.rewind()
+                    pcm.get(track, pos, size)
+                    pos += size
+                }
+            }
+            return track
+        } finally {
+            temp.delete()
         }
     }
 

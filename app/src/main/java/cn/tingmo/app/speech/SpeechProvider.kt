@@ -105,7 +105,7 @@ object MossSpeech : SpeechProvider, StreamingSpeech {
         )
 
     override val designer = VoiceDesigner { api, cfg, description, sample ->
-        checkNotNull(api.design(cfg.moss, description, sample, true).voice) { "音色保存结果待核对" }
+        checkNotNull(api.design(cfg.moss, description, sample, true, cfg.ttsTimeoutSeconds).voice) { "音色保存结果待核对" }
     }
     override val maxParallel = 4
     override val pcm
@@ -119,7 +119,7 @@ object MossSpeech : SpeechProvider, StreamingSpeech {
         options: Options,
         gate: RequestGate,
         onFirst: () -> Unit,
-    ) = api.stream(request.body, options.moss, gate, onFirst)
+    ) = api.stream(request.body, options.moss, gate, options.ttsTimeoutSeconds, onFirst)
 
     const val DEFAULT =
         """{
@@ -308,5 +308,5 @@ object MossSpeech : SpeechProvider, StreamingSpeech {
         request: SpeechRequest,
         options: Options,
         gate: RequestGate?,
-    ) = api.audio(request.body, options.moss, gate)
+    ) = api.audio(request.body, options.moss, gate, options.ttsTimeoutSeconds)
 }

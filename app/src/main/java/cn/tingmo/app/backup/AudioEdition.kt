@@ -70,6 +70,7 @@ internal object AudioEdition {
         out: OutputStream,
         pacing: Int,
         align: Boolean,
+        mix: ExportMix? = null,
         report: (String) -> Unit,
     ) {
         require(
@@ -140,9 +141,9 @@ internal object AudioEdition {
                                     val copy = Mp3Copies(zip, tags)
                                     val clips = db.exportClips(ch)
                                     val direct = clips.count { !it.packed && it.file.extension == "mp3" }
-                                    if (direct in 1 until clips.size) {
+                                    if (mix != null || direct in 1 until clips.size) {
                                         // Provider MP3s can have a different sample rate from the packs.
-                                        ArchiveAudio.render(db, ch, 0, wave, false, ::timing) { _, _ ->
+                                        ArchiveAudio.render(db, ch, 0, wave, false, ::timing, mix) { _, _ ->
                                             progress(ch)
                                         }
                                         ChapterMp3.encode(wave, zip)
@@ -181,8 +182,9 @@ internal object AudioEdition {
                                                         { c, a, z ->
                                                             timing(c, start + a, start + z)
                                                         },
-                                                    ) { i, _ ->
-                                                        if (i % 5 == 0) progress(ch)
+                                                        mix,
+                                                    ) { i, total ->
+                                                        if (i % 5 == 0 || i == total) progress(ch)
                                                     }
                                                     encoder.append(wave) { progress(ch) }
                                                     frames += (wave.length() - 44) / 2

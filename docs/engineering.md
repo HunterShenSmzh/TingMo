@@ -23,7 +23,7 @@
 
 1. [Importer](../app/src/main/java/cn/tingmo/app/importer/Import.kt) 按 TXT 标题规则命中与间隔挑选分章方式。[EpubReader](../app/src/main/java/cn/tingmo/app/importer/EpubReader.kt) 从 container.xml 获取 OPF，按 spine 顺序读取 XHTML，结合 nav 或 NCX 和同页锚点断章。只读 ZIP 内条目，不解压到文件系统，不执行 HTML 中的脚本。数据库保存解析后的正文和目录。
 2. [Script](../app/src/main/java/cn/tingmo/app/script/Script.kt) 在本地按自然段、嵌套引语和标点切分，保留 UTF-16 起始位置。无字引语不会粘到上一段。通常一章不超过 108 个有效片段且不超过 8500 个字符，直接通读和标记。更长时先以一次单独的语言模型请求通读本节，写入角色增量和提要。再按每批最多 64 段、2800 个 UTF-16 代码单元处理。导入时已切为多个小节的超长章节，按导入小节分析。每批带上已完成的最近 8 段、最多 4 段后文及提要和前批摘要。上一章已拆完时可沿用尾部语境。重叠内容不发放新编号，不写入新台词。按本批及前后文动态检索角色，规则见下节。
-3. 示例输入片段为 `[[1,0,"林夏说："],[2,1,"“我们走吧。”"]]`。第 2 列标识引语。输出可为 `{"last":2,"r":[["林夏","female","adult","温柔",["小夏"]]],"m":[[2,"林夏",8,2,0]]}`。last 校验批次尾号，r 仅补充角色资料，m 表示编号、角色、情绪、额外停顿的十分之一秒数和语言码。普通旁白省略。客户端按编号回填原文，禁止使用模型生成的正文替代本地内容。引语漏标、编号冲突、未知角色或参数越界会触发一次缩批复核，仍不合法则暂停。
+3. 示例输入片段为 `[[1,0,"林夏说："],[2,1,"“我们走吧。”"]]`。第 2 列标识引语。输出可为 `{"last":2,"r":[["林夏","female","adult","温柔",["小夏"]]],"m":[[2,"林夏",8,2,0]]}`。`last` 校验批次尾号，`r` 仅补充角色资料，`m` 表示编号、角色、情绪、额外停顿的十分之一秒数和语言码。普通旁白省略。客户端按编号回填原文，禁止使用模型生成的正文替代本地内容。返回不完整时按[异常恢复规则](#角色识别与异常恢复)缩小批次。
 4. 选角先保留绑定，再按性别、年龄、普通话、音色标签和旁白场景加权，降低重复音色的优先级。角色称谓冲突可人工合并。发音替换只发生在送入 TTS 的副本。情绪微调基于单句模型标记，在基础播放速度上乘 0.94 到 1.05。
 5. [GenerateService](../app/src/main/java/cn/tingmo/app/production/GenerateService.kt) 以前台数据同步服务顺序执行任务。MOSS 合成默认最多并发两路，相邻请求至少间隔 1.6 秒。遇到明确未送达的临时连接错误或 429 时，队列降低并发，最多重试 3 次。等待时间、暂停条件和重复计费风险见[播放与制作提示](guide.md#播放与制作提示)。每批台本和每句音频单独提交到 SQLite。模型、音色、发音文本、停顿及语言等请求字段构成缓存键。音频先写临时文件，校验格式和时长后再保存。启动时核对缓存文件大小，回收无引用音频。手动暂停、进程退出后需要用户主动恢复。
 6. ListenService 使用 Media3 MediaSessionService 与 ExoPlayer，按序播放本地 MP3 和 WAV 列表，不额外拼一份大文件。[播放时间轴](pacing.md)累加每句时长与补入的停顿，句首对应语音片段的起点。补入的静音通过 SilenceMediaSource 和下一句组成同一个播放项。拖到停顿区时保留上一句的高亮，恢复进度时从下一句开始。进度按书、章节、句号和句内毫秒保存。当前播放的系统媒体控件以单个片段为单位，应用内显示整章进度。
@@ -87,6 +87,7 @@
 
 ## 角色识别与异常恢复
 
+- 仅标记引语时，如果引语已经标全，`last` 误填成最后一句引语的编号，或在后续批次误填成本批段数，听墨会从原文补齐旁白。其他尾号不符的情况交给 [ChapterMarking](../app/src/main/java/cn/tingmo/app/production/ChapterMarking.kt) 折半重试，最多 3 次。后续批次沿用缩小后的上限，只有通过校验的片段才推进断点。
 - [角色检索](../app/src/main/java/cn/tingmo/app/script/ChapterDirector.kt)在本地按名字、别名、近期发言、档案词对、锁定状态与重要程度排序。直接命中优先，低相关候选只补足至 12 人。上限 48 人，序列化行合计最多 7200 个 UTF-16 代码单元。服务返回后仍用完整角色库解析别名。前两卷各带最多两条结尾摘要，每条最多 120 字，随卷序变更，跳过未完成的章节。不会另发请求生成摘要。疑点复核沿用用户选择的模型。
 - [ChapterDirector](../app/src/main/java/cn/tingmo/app/script/ChapterDirector.kt) 先按规范名及唯一别名匹配角色。遗漏的说话人可以在本地补建。补建时把角色名记录在逐句提示中，[CueReview](../app/src/main/java/cn/tingmo/app/script/CueReview.kt) 据此生成校对原因。已存在的逐句提示和校对记录向后兼容。
 - [GenerateService](../app/src/main/java/cn/tingmo/app/production/GenerateService.kt) 在分析模式逐章处理失败。当前章的错误和已保存台本留在书库，后面的任务继续执行。全局故障、用户暂停和配音任务保留整批暂停逻辑。[制作队列](../app/src/main/java/cn/tingmo/app/production/ProductionUi.kt) 逐章显示原因并按原顺序筛选失败章节。
@@ -104,9 +105,18 @@
 - [Retakes](../app/src/main/java/cn/tingmo/app/production/Retakes.kt) 用原先按台本行分组的规则核对旧录音。只有已有逐句记录、当前参数未变、旧缓存键全部匹配且可连读的片段才作为可选项展示。默认批量选择跳过这些片段。
 - 数据库版本 19 新增 `proofs` 和 `render_keys`，均随台词级联删除。前者保存台词和疑点的校对指纹，后者将本次录音关联到单句请求指纹，避免合并音频或随机重配键干扰比较。仅备份文字时忽略录音指纹。旧备份跳过两表。按句重配确认后重算清单与报价，合成成功再在同一事务中保留上版和切换当前录音。
 
+## 沉浸音效
+
+- [资源包](immersion.md#维护资源包)独立于 APK。应用内下载与文件导入共用 [SoundFiles.installArchive](../app/src/main/java/cn/tingmo/app/immersion/SoundPacks.kt)。整包先校验 SHA-256，再逐项核对分包、索引和录音。新库全部通过才替换旧目录。切换目录时若中断，下次读取会恢复可用的版本。
+- [场景标记](../app/src/main/java/cn/tingmo/app/script/SceneDirections.kt)随常规台本请求返回，供未开启 AI 编排时的自动音轨使用。[语音稿](../app/src/main/java/cn/tingmo/app/reader/TextRules.kt)在拼装 TTS 请求前剥离这些标记，重配和转码仍保留纯人声。
+- [SoundDirector](../app/src/main/java/cn/tingmo/app/immersion/SoundDirector.kt) 使用独立请求编排整章。先在本机[筛选候选素材](../app/src/main/java/cn/tingmo/app/immersion/SoundSelection.kt)，再提交经净化的台本、候选编号和相关前情。DeepSeek 和 MiMo 的编排请求启用思考，其他兼容接口按各自协议构造请求。编排失败时仍可继续合成和播放。
+- [章节方案](../app/src/main/java/cn/tingmo/app/immersion/ChapterSoundPlans.kt)按来源分开保存。手动编辑优先，换音色不影响触发点。资源包、章节方案和音效开关留在本机，不随书库备份迁移。
+
 ## 有声书导出
 
-- [整书导出](../app/src/main/java/cn/tingmo/app/backup/AudioEdition.kt)沿用逐句解码、48 kHz 单声道 PCM16、响度与停顿处理，按写入样本位置生成 SRT。[Android 平台编码器](https://developer.android.com/media/platform/supported-formats)提供 AAC-LC，逐章 ADTS 或按册连续编码为 M4B。M4B 使用 `chpl` 章节表，按[格式的 255 条标记上限](https://www.ffmpeg.org/doxygen/trunk/movenc_8c_source.html)和 12 小时估算分册，索引落盘。MP3 走兼容帧直接拼接，移除原 ID3 和 Xing/Info 头，按帧累计时间。WAV 使用 jump3r 进行本地 MP3 编码。
+- [用户协议](../app/src/main/assets/user-agreement.txt)在本机首次确认，记录不进入备份。每次音频导出或分享前都要通过[导出确认](../app/src/main/java/cn/tingmo/app/backup/ExportConsent.kt)，确认后才启动文件选择器或分享流程。
+- [导出音轨](../app/src/main/java/cn/tingmo/app/backup/ExportMix.kt)默认关闭，选中时按本次写入的台词起止时间重新定位音效。按手动、已缓存的模型编排、本地编排的顺序读取，没有方案时用本地时间线。[混音](../app/src/main/java/cn/tingmo/app/backup/MixWave.kt)以小块处理临时 WAV，曲目循环与切换时交叉淡化。不会改动原始录音或请求模型。
+- [整书导出](../app/src/main/java/cn/tingmo/app/backup/AudioEdition.kt)沿用逐句解码、48 kHz 单声道 PCM16、响度与停顿处理，按写入样本位置生成 SRT。[Android 平台编码器](https://developer.android.com/media/platform/supported-formats)提供 AAC-LC，逐章 ADTS 或按册连续编码为 M4B。M4B 使用 `chpl` 章节表，按[格式的 255 条标记上限](https://www.ffmpeg.org/doxygen/trunk/movenc_8c_source.html)和 12 小时估算分册，索引落盘。纯人声 MP3 优先走兼容帧直接拼接，移除原 ID3 和 Xing/Info 头，按帧累计时间。WAV 使用 jump3r 进行本地 MP3 编码。
 - 数据库版本 23 增加 `role_readers` 和 `role_origins`，分别按书与角色保存独立朗读模型和分模型的选声方式。角色记录只引用服务配置，不保存密钥。多角色制作仍按原台词顺序提交，同一批请求只使用一个模型，预算由整个队列共享。
 - 数据库版本 22 增加 `mp3_parts`。每章的 WAV 分句独立编码为 48 kHz、96 kbps 单声道帧，依次写入同一文件。索引记录每句的偏移、长度、校验值和首尾静音。重新读取文件核对帧与校验值后，按章原子提交，保留原音时不切换播放引用。删除原音前检查其他台词和重配历史的引用。
 - [自动压缩](../app/src/main/java/cn/tingmo/app/books/AutoMp3.kt)默认关闭。启用后，最后一批录音与 `auto_mp3` 待办在同一事务中写入。制作完成后，后台按章处理待办。应用重启时只继续未完成的待办。重新配音会替换该章的任务编号。
@@ -139,6 +149,10 @@ ChapterDirector 负责装配提示、校验并回填。在 r 中，规范名和�
 例如原文为「单于回头，向他挥手。」且编号为 1，首个逗号前后共计 5 个字符（不计示例的外层引号）。`{"last":1,"r":[],"m":[],"p":[[1,5,4]],"d":[[1,"单于","chan2 yu2"]],"s":"单于挥手"}` 会得到 `chan2 yu2 回头，[pause 0.4s]向他挥手。`。标记与原文分开保存。
 
 ## 语音请求与扩展
+
+[请求超时](../app/src/main/java/cn/tingmo/app/speech/ModelTimeout.kt)按语言模型和语音合成分别保存。默认值 0 沿用服务原有限制，手动设置最长 3,600 秒。AudioCppHub 另用同一时长限制单个任务的排队和推理总时间。
+
+[MiMo 合成](../app/src/main/java/cn/tingmo/app/speech/MiMoSpeech.kt)只在服务明确返回 `finish_reason=length` 时尝试按标点或字界拆句，递归最多 3 层。两段都成功后才拼接保存。内容审核、网络中断和格式异常不会触发拆句重发。
 
 SpeechProvider 定义请求模板、朗读文本、预览、音色拉取、请求构造和合成操作。Studio 按配置取适配器，负责进度、请求限速和缓存。MossSpeech 对接 MOSS 2.0 Pro。HubSpeech 使用 [AudioCppHub 异步任务](AudioCppHub.md)。HubModels 声明能力与字段约束，HubRequests 组装各模型的请求，HubSession 处理参考音、任务恢复与结果。按模型取回 WAV 或 JSON 中的音频，统一为 24 kHz 单声道 PCM16 后进入原有的分句、时间轴和句级缓存。章节表中的 `hub_model` 记录制作时使用的模型 ID，云端 MOSS 对应空字符串。原有 breeze 两列分别保留引擎标志与角色的分模型音色映射。下文的请求模板、流式协议和私有 ID 适用于 MOSS。
 

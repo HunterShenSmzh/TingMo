@@ -1,6 +1,7 @@
 package cn.tingmo.app
 
 import java.io.IOException
+import java.io.InterruptedIOException
 import java.net.ConnectException
 import java.net.NoRouteToHostException
 import java.net.UnknownHostException
@@ -16,7 +17,12 @@ import kotlinx.coroutines.flow.first
 // Only failures at the HTTP boundary enter recovery. File I/O, malformed audio, credentials
 // and billing errors must never cause another purchase.
 internal class NetworkDrop(val provider: String, cause: IOException) :
-    IOException("$provider 连接失败或超时，请检查网络后续做", cause) {
+    IOException(
+        if (cause is InterruptedIOException) "$provider 请求超时，可在「设置 → 服务」延长等待时间"
+        else "$provider 连接失败，请检查网络后续做",
+        cause,
+    ) {
+    val timedOut = cause is InterruptedIOException
     val uncertain =
         cause !is UnknownHostException && cause !is ConnectException &&
             cause !is NoRouteToHostException && cause !is SSLHandshakeException &&

@@ -77,6 +77,7 @@ fun ArchivePanel(vm: Reader) {
     val active by vm.app.active.collectAsStateWithLifecycle()
     val idle = active == null && vm.busy.isBlank()
     if (vm.busy == "创建本地备份" || vm.busy == "恢复本地备份") task.Status(vm.busy)
+    var confirmBackup by rememberSaveable { mutableStateOf(false) }
     val create =
         rememberLauncherForActivityResult(
             ActivityResultContracts.CreateDocument("application/zip")
@@ -155,6 +156,14 @@ fun ArchivePanel(vm: Reader) {
                 }
         }
     }
+    fun saveBackup() {
+        val stamp = SimpleDateFormat("yyyyMMdd-HHmm", Locale.ROOT).format(Date())
+        create.launch("听墨备份-$stamp.zip")
+    }
+    if (confirmBackup) ExportConsent("备份", cancel = { confirmBackup = false }) {
+        confirmBackup = false
+        saveBackup()
+    }
     Panel {
         Heading("本地备份与恢复")
         Toggle("书架、正文、插图和听读数据", library) { library = it }
@@ -171,8 +180,7 @@ fun ArchivePanel(vm: Reader) {
                 Modifier.weight(1f),
                 idle && (settings || library) && vm.options == vm.draft,
             ) {
-                val stamp = SimpleDateFormat("yyyyMMdd-HHmm", Locale.ROOT).format(Date())
-                create.launch("听墨备份-$stamp.zip")
+                if (library && audio) confirmBackup = true else saveBackup()
             }
             OutlinedButton(
                 {
@@ -214,6 +222,8 @@ fun ChapterExport(vm: Reader, book: Book) {
     }
     var mode by rememberSaveable(book.id) { mutableIntStateOf(0) }
     var mp3 by rememberSaveable(book.id) { mutableStateOf(true) }
+    var exportMask by rememberSaveable(book.id) { mutableIntStateOf(0) }
+    var confirming by rememberSaveable(book.id) { mutableStateOf("") }
     var exportMp3 by rememberSaveable(book.id) { mutableStateOf(true) }
     var exportAlign by rememberSaveable(book.id) { mutableStateOf(false) }
     val selection = remember(selected) { selected.toSet() }
@@ -229,6 +239,8 @@ fun ChapterExport(vm: Reader, book: Book) {
     fun save(uri: Uri?) {
         val ids = exportIds.toList()
         val pacing = exportMode
+        val mask = exportMask
+        exportMask = 0
         exportIds = longArrayOf()
         if (uri == null) return
         if (vm.working || ids.isEmpty()) {
@@ -240,7 +252,8 @@ fun ChapterExport(vm: Reader, book: Book) {
             task.start()
             status = ""
             try {
-                vm.io {
+                status = vm.io {
+                    val mix = vm.app.immersion.exportMix(mask)
                     val live = vm.db.chapters(book.id).associateBy { it.id }
                     val requested = ids.map { id ->
                         checkNotNull(live[id]?.takeIf { it.done }) { "章节状态有变化，请重新选择" }
@@ -254,11 +267,12 @@ fun ChapterExport(vm: Reader, book: Book) {
                             out,
                             exportAlign,
                             exportMp3,
+                            mix,
                             task::update,
                         )
                     } ?: error("无法写入目标文件")
+                    mix.result("已导出 ${ids.size} 章")
                 }
-                status = "已导出 ${ids.size} 章"
                 vm.say(status)
             } catch (e: Exception) {
                 status = e.userMessage()
@@ -314,7 +328,21 @@ fun ChapterExport(vm: Reader, book: Book) {
             })
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 if (one != null)
-                    OutlinedButton({
+                    OutlinedButton({ confirming = "分享" },
+                        Modifier.weight(1f).heightIn(min = 48.dp), idle) { Text("分享所选章") }
+                MainButton(
+                    if (picked.size <= 1) "导出 $type" else "导出 ZIP",
+                    Modifier.weight(1f),
+                    idle && picked.isNotEmpty(),
+                ) { confirming = "导出" }
+            }
+            if (confirming.isNotEmpty()) {
+                ExportConsent(confirming, vm.app.immersion, cancel = { confirming = "" }) { mask ->
+                    val share = confirming == "分享"
+                    confirming = ""
+                    if (!idle || picked.isEmpty() || (share && one == null)) {
+                        vm.say("章节状态有变化，请重新选择")
+                    } else if (share && one != null) {
                         val format = mp3
                         val pacing = mode
                         val level = align
@@ -325,25 +353,22 @@ fun ChapterExport(vm: Reader, book: Book) {
                                 val live = checkNotNull(vm.db.chapter(one.id)?.takeIf {
                                     it.done && it.book == book.id
                                 }) { "章节已变化，请重新选择" }
-                                shareChapter(vm.app, vm.db, live, format, pacing, level, task::update)
+                                val mix = vm.app.immersion.exportMix(mask)
+                                shareChapter(vm.app, vm.db, live, format, pacing, level, mix, task::update)
                             }
                             context.startActivity(chooser)
                         }
-                    }, Modifier.weight(1f).heightIn(min = 48.dp), idle) { Text("分享所选章") }
-                MainButton(
-                    if (picked.size <= 1) "导出 $type" else "导出 ZIP",
-                    Modifier.weight(1f),
-                    idle && picked.isNotEmpty(),
-                ) {
-                    // Stay within the filesystem component limit even with a long CJK title.
-                    val title = ArchiveAudio.title(book.name).take(20)
-                    exportIds = picked.map { it.id }.toLongArray()
-                    exportMode = mode
-                    exportMp3 = mp3
-                    exportAlign = align
-                    if (one != null)
-                        (if (mp3) music else wav).launch("$title - ${ArchiveAudio.filename(one, mp3)}")
-                    else zip.launch("$title - ${picked.size} 章.zip")
+                    } else {
+                        val title = ArchiveAudio.title(book.name).take(20)
+                        exportIds = picked.map { it.id }.toLongArray()
+                        exportMode = mode
+                        exportMp3 = mp3
+                        exportAlign = align
+                        exportMask = mask
+                        if (one != null)
+                            (if (mp3) music else wav).launch("$title - ${ArchiveAudio.filename(one, mp3)}")
+                        else zip.launch("$title - ${picked.size} 章.zip")
+                    }
                 }
             }
         }

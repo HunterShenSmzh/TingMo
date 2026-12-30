@@ -451,21 +451,17 @@ object CustomSpeech : SpeechProvider {
             checkNotNull(request.withSample)(java.util.Base64.getEncoder().encodeToString(wav))
         } else request.body
         val access = if (options.usesMimo) cfg.access.copy(url = api.mimoEndpoint) else cfg.access
-        val response =
+        suspend fun send(body: JSONObject) =
             CompatibleHttp.post(
                 access,
                 apiEndpoint(access.url),
-                payload,
+                body,
                 if (options.usesMimo) "小米 MiMo" else "自定义 TTS",
                 max = 12 * 1024 * 1024,
-            )
-        if (options.usesMimo) {
-            val choice = parseEngineObject(response.bytes.decodeToString(), 24).optJSONArray("choices")?.optJSONObject(0)
-            require(choice != null && choice.optString("finish_reason", "stop") == "stop") {
-                "MiMo 未完整合成音频，请检查文本长度和服务限制"
-            }
-        }
-        val bytes = engineAudio(response.bytes, cfg.response)
+                timeoutSeconds = options.ttsTimeoutSeconds,
+            ).bytes
+        if (options.usesMimo) return mimoAudio(payload, gate, ::send)
+        val bytes = engineAudio(send(payload), cfg.response)
         val magic = bytes.decodeToString(0, 4)
         val mp3 =
             magic.startsWith("ID3") ||

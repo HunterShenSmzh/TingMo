@@ -4,7 +4,6 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.*
-import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.lifecycle.ViewModelProvider
 import java.io.File
 import kotlinx.coroutines.runBlocking
@@ -18,7 +17,7 @@ import org.robolectric.shadows.ShadowDialog
 @Config(sdk = [35], qualifiers = "zh-rCN-w360dp-h760dp-normal-long-port-240dpi")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class FullShelfTest {
-    @get:Rule val ui = createAndroidComposeRule<MainActivity>()
+    @get:Rule val ui = returningReaderRule()
 
     private fun waitFor(label: String) {
         ui.waitUntil(7000) { ui.onAllNodesWithText(label).fetchSemanticsNodes().isNotEmpty() }
@@ -565,13 +564,21 @@ class FullShelfTest {
             waitFor("绑定全系列")
             waitFor("同时让 1 卷独立音色改为跟随")
         }
+        fun bindSelectedVoice() {
+            waitFor("已选 · ${personal.name}")
+            val submit = hasText("绑定全系列") and isEnabled()
+            ui.waitUntil(7000) { ui.onAllNodes(submit).fetchSemanticsNodes().size == 1 }
+            ui.onNode(submit).performClick()
+            // Synchronize with the UI coroutine before checking the committed series bindings.
+            ui.waitUntil(10000) { ui.onAllNodesWithText("绑定全系列").fetchSemanticsNodes().isEmpty() }
+        }
         pick()
         ui.onNode(hasText("私有") and isNotSelected()).performClick()
         ui.onNodeWithText(personal.name).performClick()
         capture("series-voice")
-        ui.onNodeWithText("绑定全系列").performClick()
+        bindSelectedVoice()
         fun voice(book: Long) = db.cast(book).single { it.name != NARRATOR }.voice
-        ui.waitUntil(10000) { voice(second) == personal.id }
+        Assert.assertEquals(personal.id, voice(second))
         Assert.assertEquals(personal.id, voice(third))
         Assert.assertEquals("independent", voice(fourth))
         Assert.assertTrue(db.cast(first).none { it.name == role.name })
@@ -579,11 +586,10 @@ class FullShelfTest {
             personal.id,
             db.analysisCast(first).single { it.name == role.name }.voice,
         )
-        ui.waitUntil(8000) { ui.onAllNodesWithText("绑定全系列").fetchSemanticsNodes().isEmpty() }
         pick()
         ui.onNodeWithText("同时让 1 卷独立音色改为跟随").performClick()
-        ui.onNodeWithText("绑定全系列").performClick()
-        ui.waitUntil(8000) { voice(fourth) == personal.id }
+        bindSelectedVoice()
+        Assert.assertEquals(personal.id, voice(fourth))
         Assert.assertTrue(role.name !in db.localVoices(fourth))
         Assert.assertEquals(clip, db.lines(chapter.id).single().clip)
         Assert.assertTrue(

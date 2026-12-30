@@ -43,9 +43,12 @@ Windows 可选用 PowerShell 7 的 `./build-local.ps1`。默认只编译，`-Tes
 
 - 变更解析规则或接口时，附最小的自写文本或模拟响应。新增服务请同时验证请求、错误处理和[费用记录](docs/计费.md)。
 - 不上传密钥、真实书籍、私人录音、设备信息、账号截图、数据库、签名文件或完整请求日志。请检查暂存区，尤其是新文件。
+- [沉浸音效包](docs/immersion.md#维护资源包)作为独立发布附件，勿放进源码或 APK。修改素材或授权说明后，重新核对整包摘要、分包索引、[音频资源许可](AUDIO-LICENSE.md)和[安装指南](docs/guide.md#安装沉浸音效包)。
 - 界面改动可以用虚构书名和角色展示。安全问题按[安全反馈指引](SECURITY.md)处理。
-- 提交的原创贡献按项目的 [No Claude Copyleft 1.0](LICENSE) 许可。引入第三方材料时说明来源和许可，并更新[第三方说明](THIRD_PARTY_NOTICES.md)。
+- 提交的原创贡献按项目的 [No Claude Copyleft 1.1（听墨）](LICENSE) 许可。分发修改版时保留许可和[用户协议](app/src/main/assets/user-agreement.txt)，在使用前明确提示有声书制作仅限非商业用途。引入第三方材料时说明来源和许可，并更新[第三方说明](THIRD_PARTY_NOTICES.md)。
 
 ## 签名
 
 `assembleDebug` 和 Windows 脚本的 `-Preview` 都使用本地调试签名。默认 Release 构建没有设置正式签名。发布时请使用独立保管的签名密钥，并保留对应版本的完整源码和构建说明。
+
+官方 APK 构建时用 `-PtingmoSoundBase` 指定同一版 GitHub Release 的 HTTPS 附件目录，地址中不要包含文件名或凭据。默认自行构建时留空，用户可以手动导入。发布时核对 APK 签名和资源包校验值，并分别验证应用内下载与手动导入。

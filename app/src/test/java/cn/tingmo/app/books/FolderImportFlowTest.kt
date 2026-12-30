@@ -69,6 +69,7 @@ class FolderImportFlowTest {
     fun treeScanNamesTheSeriesAndRecoversUnchangedBooksFromPreviousScan() {
         val authority = "cn.tingmo.test.tree"
         val provider = Robolectric.buildContentProvider(Tree::class.java).create(authority).get()
+        UserAgreement.accept(org.robolectric.RuntimeEnvironment.getApplication())
         val activity = Robolectric.buildActivity(MainActivity::class.java).setup()
         try {
             val vm = ViewModelProvider(activity.get())[Reader::class.java]

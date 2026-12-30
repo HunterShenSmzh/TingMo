@@ -57,8 +57,8 @@ internal fun WorkshopScreen(vm: Reader) {
     Column(Modifier.padding(horizontal = 20.dp)) {
         Heading(book.name, size = 17, limit = 2)
         val tabs =
-            if (LocalDensity.current.fontScale > 1.35f) listOf("制作", "校对", "重配")
-            else listOf("制作", "校对台本", "按句重配")
+            if (LocalDensity.current.fontScale > 1.15f) listOf("制作", "校对", "重配", "音效")
+            else listOf("制作", "校对台本", "按句重配", "音效")
         PrimaryTabRow(
             selectedTabIndex = view,
             containerColor = androidx.compose.ui.graphics.Color.Transparent,
@@ -86,6 +86,12 @@ internal fun WorkshopScreen(vm: Reader) {
                 }
             }
         }
+    }
+    if (view == 3) {
+        screens.SaveableStateProvider("tracks") {
+            WorkshopTracks(vm, book, chapters) { view = 0 }
+        }
+        return
     }
     if (view == 2) {
         Column(Modifier.fillMaxSize()) { RetakeScreen(vm, book, version, running) }

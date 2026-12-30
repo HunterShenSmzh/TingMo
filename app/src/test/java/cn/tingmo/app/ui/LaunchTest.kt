@@ -27,6 +27,7 @@ class LaunchTest {
                 Importer.text("本地界面回归", "第一章 起点\n" + "从前有一座高山。\n".repeat(100) + "第二章 回家\n回来了。")
             )
         val ch = app.db.chapters(book).first()
+        UserAgreement.accept(org.robolectric.RuntimeEnvironment.getApplication())
         val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
         val vm = ViewModelProvider(controller.get())[Reader::class.java]
         val ui = shadowOf(Looper.getMainLooper())

@@ -408,6 +408,30 @@ class BreezeTest {
     }
 
     @Test
+    fun timeoutKeepsHubTicketForResumeWithLongerLimit() = runBlocking {
+        val first = HubSession(app, settings, AudioCppHub(address, 60_000))
+        first.configureSources(Cloud(), config().copy(ttsTimeoutSeconds = 1))
+        ready()
+        json("""{"id":"pending"}""")
+        json("""{"id":"pending","modelId":"breeze-tts","status":"RUNNING"}""")
+        val body = JSONObject().put("text", "你好。")
+        val failure = runCatching {
+            withTimeout(5000) { first.request(body, "slow") {} }
+        }.exceptionOrNull()
+        assertTrue(failure?.message.orEmpty().contains("等待 Hub 超时"))
+        take("instances")
+        take("tasks")
+        take("tasks/pending")
+        val resumed = session()
+        resumed.configureSources(Cloud(), config().copy(ttsTimeoutSeconds = 1800))
+        complete("pending")
+        resumed.request(body, "slow") {}
+        take("tasks/pending")
+        take("history/breeze-tts/pending/audio")
+        assertEquals(5, server.requestCount)
+    }
+
+    @Test
     fun interruptedAuxiliaryDesignPollsItsTicketBeforeRecheckingProviders() = runBlocking {
         val h = settings.switchModel("miotts")
         val first = HubSession(app, h, AudioCppHub(address, 60_000))

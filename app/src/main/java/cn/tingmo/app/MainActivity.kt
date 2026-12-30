@@ -6,9 +6,13 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.lifecycle.viewmodel.initializer
 
 class MainActivity : ComponentActivity() {
+    private var accepted by mutableStateOf(false)
     private val model by
         viewModels<Reader> {
             androidx.lifecycle.viewmodel.viewModelFactory {
@@ -26,24 +30,38 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        if (intent.action == "player") model.go(Screen.Play)
-        if (savedInstanceState == null) model.receive(intent)
-        setContent { PrivateScreen(this, model) }
+        accepted = UserAgreement.accepted(this)
+        if (accepted) open(intent, savedInstanceState == null)
+        setContent {
+            if (accepted) PrivateScreen(this, model)
+            else WelcomeAgreement(
+                accept = {
+                    UserAgreement.accept(this)
+                    accepted = true
+                    open(intent)
+                },
+                exit = ::finish,
+            )
+        }
     }
 
     override fun onStop() {
-        if (!isChangingConfigurations) model.access.leave()
+        if (accepted && !isChangingConfigurations) model.access.leave()
         super.onStop()
     }
 
     override fun onStart() {
         super.onStart()
-        model.access.enter()
+        if (accepted) model.access.enter()
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        if (accepted) open(intent) else setIntent(intent)
+    }
+
+    private fun open(intent: Intent, receive: Boolean = true) {
         if (intent.action == "player") model.go(Screen.Play)
-        model.receive(intent)
+        if (receive) model.receive(intent)
     }
 }

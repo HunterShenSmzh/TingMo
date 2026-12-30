@@ -7,6 +7,45 @@ class SpeechTextFilterTest {
     private val cfg = Options()
 
     @Test
+    fun soundTracksCannotChangeProviderBodiesOrRecordingKeys() {
+        val providers = listOf(
+            cfg to "voice",
+            cfg.copy(provider = HubSpeech) to "compare",
+            cfg.copy(provider = MiMoSpeech) to null,
+            cfg.copy(provider = FishSpeech, fish = FishSettings(voice = "1".repeat(32))) to null,
+            cfg.copy(provider = CustomSpeech,
+                custom = CustomTts(model = "tts", voice = "test", template = RICH_TEMPLATE)) to null,
+        )
+        val spoken = listOf(Cue(1, "戒指亮了。"), Cue(2, "灯灭了。"),
+            Cue(3, "请等一下。", hints = LineHints(pauses = listOf(1 to 3))))
+        val tagged = spoken.map {
+            it.copy(hints = it.hints.copy(scene = "mx_triple_thud", score = "bg_danger",
+                keepScene = true, keepScore = true))
+        }
+        assertEquals(spoken, tagged.map { emptyList<TextRule>().forSpeech(it) })
+        for ((options, name) in providers) {
+            val voice = name ?: options.soloBinding()
+            val roles = mapOf(NARRATOR to voice)
+            for ((clean, marked) in spoken.zip(tagged)) {
+                val first = options.provider.render(clean, voice, options)
+                val second = options.provider.render(marked, voice, options)
+                assertEquals(first.body.toString(), second.body.toString())
+                assertEquals(first.cacheKey, second.cacheKey)
+                assertEquals(first.pauses, second.pauses)
+            }
+            val stream = options.copy(streaming = true, merge = true)
+            val plain = Takes.plan(spoken, roles, stream)
+            val mixed = Takes.plan(tagged, roles, stream)
+            assertEquals(plain.map { it.hashes }, mixed.map { it.hashes })
+            assertEquals(plain.map { it.request.body.toString() }, mixed.map { it.request.body.toString() })
+            if (options.provider === MossSpeech) {
+                assertTrue(mixed.first().cues.size > 1)
+                assertTrue(mixed.last().request.body.toString().contains("[pause 0.3s]"))
+            }
+        }
+    }
+
+    @Test
     fun outerStopsBelongToDialogueAndNeverLeakToFollowingNarration() {
         for ((source, audio) in
             listOf(

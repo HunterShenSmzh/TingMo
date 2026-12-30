@@ -1,5 +1,9 @@
 package cn.tingmo.app
 
+import java.util.Base64
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import org.json.JSONArray
 import org.json.JSONObject
 
 internal const val MIMO_ENDPOINT = "https://api.xiaomimimo.com/v1/chat/completions"
@@ -103,6 +107,92 @@ object MiMoSpeech : SpeechProvider by CustomSpeech {
         }
         return request
     }
+}
+
+// Only an explicit length stop permits sending smaller pieces. Never retry a rejection,
+// an ambiguous network failure or a malformed response as if it were a long sentence.
+internal suspend fun mimoAudio(
+    payload: JSONObject,
+    gate: RequestGate?,
+    send: suspend (JSONObject) -> ByteArray,
+): ByteArray {
+    val messages = payload.getJSONArray("messages")
+    val source = messages.getJSONObject(1).getString("content")
+    suspend fun render(text: String, depth: Int): ByteArray {
+        currentCoroutineContext().ensureActive()
+        val body = if (depth == 0) payload else {
+            gate?.await()
+            // The reference can be large. Reuse the immutable audio object and style.
+            JSONObject().apply {
+                for (key in payload.keys()) if (key != "messages") put(key, payload.get(key))
+                put("messages", JSONArray().put(messages.getJSONObject(0))
+                    .put(JSONObject().put("role", "assistant").put("content", text)))
+            }
+        }
+        val bytes = send(body)
+        val result = try {
+            parseEngineObject(bytes.decodeToString(), 24)
+        } catch (_: Exception) {
+            error("MiMo 返回格式异常，未保存本句音频")
+        }
+        val failure = result.optJSONObject("error")
+        if (failure != null) {
+            // Do not display server text. It may echo credentials or book contents.
+            val code = failure.optString("code").ifEmpty { failure.optString("type") }
+            error(when (code.lowercase()) {
+                "401", "403", "invalid_api_key", "authentication_error" -> "MiMo 鉴权失败，请检查密钥和模型权限"
+                "429", "insufficient_quota", "rate_limit_exceeded" -> "MiMo 已限流或额度不足"
+                "content_filter" -> "MiMo 内容审核未通过，请检查本句和音色描述"
+                else -> "MiMo 服务返回错误，未保存本句音频"
+            })
+        }
+        val choice = result.optJSONArray("choices")?.optJSONObject(0)
+            ?: error("MiMo 未返回合成结果，请检查模型权限和服务状态")
+        when (choice.optString("finish_reason", "stop").trim().lowercase()) {
+            "stop" -> Unit
+            "length" -> {
+                val split = if (depth < 3) mimoBoundary(text) else null
+                if (split == null) error("MiMo 达到生成长度上限，未保存残缺音频，请缩短本句后重试")
+                val left = hubPcm(render(text.substring(0, split), depth + 1))
+                val right = hubPcm(render(text.substring(split), depth + 1))
+                require(left.bytes.size + right.bytes.size <= 8 * 1024 * 1024 - 44) {
+                    "MiMo 单句音频超过 8 MB，请缩短本句"
+                }
+                return Pcm(left.rate, left.bytes + right.bytes, -1).wav()
+            }
+            "content_filter" -> error("MiMo 内容审核未通过，请检查本句和音色描述")
+            else -> error("MiMo 提前结束合成，未保存本句音频")
+        }
+        val encoded = choice.optJSONObject("message")?.optJSONObject("audio")?.optString("data")
+        require(!encoded.isNullOrBlank()) { "MiMo 未返回音频数据，请检查本句和音色设置" }
+        return try {
+            val wav = Base64.getDecoder().decode(encoded.substringAfter(";base64,").replace("\n", "").replace("\r", ""))
+            require(wav.size in 12..8 * 1024 * 1024)
+            validateHubWave(wav)
+            wav
+        } catch (_: IllegalArgumentException) {
+            error("MiMo 返回的 WAV 音频无效，未保存本句音频")
+        }
+    }
+    return render(source, 0)
+}
+
+private fun mimoBoundary(text: String): Int? {
+    if (text.length < 16) return null
+    val middle = text.length / 2
+    val margin = text.length / 4
+    val start = maxOf(margin, text.indexOfFirst(Char::isLetterOrDigit) + 1)
+    val end = minOf(text.length - margin, text.indexOfLast(Char::isLetterOrDigit))
+    return (start..end).asSequence()
+        .filter { !text[it].isLowSurrogate() && text[it] !in "，。！？；：、,.!?;:」』”" }
+        .minByOrNull { i ->
+            val cost = when (text[i - 1]) {
+                in "。！？；.!?;" -> 0
+                in "，、：,: \n" -> 1
+                else -> 2
+            }
+            cost * text.length + kotlin.math.abs(middle - i)
+        }
 }
 
 internal fun MiMoSettings.pickVoice(a: Actor, language: String, available: List<String>): String? {

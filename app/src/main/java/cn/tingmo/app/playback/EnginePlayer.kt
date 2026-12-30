@@ -166,17 +166,19 @@ class EnginePlayer(private val app: TingMo, private val scope: CoroutineScope) {
                 app.listening.collect { if (it?.playing == true && current === plan) pause() }
             }
             var player: ExoPlayer? = null
+            var scenes: ScenePlayback? = null
             var system: TextToSpeech? = null
             val files = mutableListOf<File>()
             try {
                 val cfg = plan.config
+                val timeout = app.vault.ttsTimeoutSeconds
                 val token =
                     withContext(Dispatchers.IO) {
                         val store = EngineStore(app)
                         check(!cfg.http || store.load() == cfg) { "接口配置已修改，请重新开始朗读" }
                         store.token(cfg).also { cfg.validate(credential = it) }
                     }
-                if (!cfg.http) system = initSystem(app, cfg)
+                if (!cfg.http) system = initSystem(app, cfg, timeout)
                 val audio =
                     ExoPlayer.Builder(app)
                         .setAudioAttributes(
@@ -191,6 +193,10 @@ class EnginePlayer(private val app: TingMo, private val scope: CoroutineScope) {
                         .build()
                 player = audio
                 output = audio
+                if (plan.book > 0L) {
+                    scenes = ScenePlayback(app, audio, scope)
+                    scenes.open(SceneChapter(chunks = plan.parts))
+                }
                 // The renderer survives a seek. Reuse the previous file and the in-flight
                 // prefetch instead of billing the same HTTP request again on every tap.
                 coroutineScope {
@@ -203,7 +209,7 @@ class EnginePlayer(private val app: TingMo, private val scope: CoroutineScope) {
                             files.add(file)
                             val text = plan.parts[index].text
                             if (cfg.http) {
-                                val (bytes, at) = EngineHttp.synthesize(cfg, text, token)
+                                val (bytes, at) = EngineHttp.synthesize(cfg, text, token, timeout)
                                 withContext(Dispatchers.IO) {
                                     file.writeBytes(bytes)
                                     if (plan.book > 0L)
@@ -213,7 +219,7 @@ class EnginePlayer(private val app: TingMo, private val scope: CoroutineScope) {
                                             }
                                             ?.let { app.db.spend(plan.book, it) }
                                 }
-                            } else systemSynthesis(checkNotNull(system), text, file)
+                            } else systemSynthesis(checkNotNull(system), text, file, timeout)
                             Result.success(file)
                         } catch (e: CancellationException) {
                             system?.stop()
@@ -243,7 +249,7 @@ class EnginePlayer(private val app: TingMo, private val scope: CoroutineScope) {
                             paused.first { !it }
                             status = at(cursor).copy(loading = false)
                             if (index < plan.parts.lastIndex) render(index + 1)
-                            playFile(audio, file, plan, plan.parts[index], cursor.step)
+                            playFile(audio, file, plan, cursor, scenes)
                             if (index < plan.parts.lastIndex) requested = SpeechCursor(index + 1)
                         }
                         playback = active
@@ -272,6 +278,7 @@ class EnginePlayer(private val app: TingMo, private val scope: CoroutineScope) {
                 monitor.cancel()
                 if (current === plan) jump = null
                 if (player === output) output = null
+                scenes?.close()
                 player?.release()
                 system?.stop()
                 system?.shutdown()
@@ -284,9 +291,12 @@ class EnginePlayer(private val app: TingMo, private val scope: CoroutineScope) {
         player: ExoPlayer,
         file: File,
         plan: EnginePlan,
-        chunk: EngineChunk,
-        step: Int,
+        cursor: SpeechCursor,
+        scenes: ScenePlayback?,
     ) {
+        val chunk = plan.parts[cursor.index]
+        val step = cursor.step
+        scenes?.point(emptyList(), cursor.index, step)
         val ended = CompletableDeferred<Unit>()
         var positionPending = step > 0
         var clock: Job? = null
@@ -336,6 +346,7 @@ class EnginePlayer(private val app: TingMo, private val scope: CoroutineScope) {
                         if (player.isPlaying && player.duration > 0) {
                             val ms = player.currentPosition
                             val stepNow = chunk.stepAt(ms, player.duration)
+                            scenes?.point(emptyList(), cursor.index, stepNow)
                             val spoken = chunk.steps[stepNow].span
                             val fraction = (ms.toFloat() / player.duration).coerceIn(0f, 1f)
                             val old = status ?: return@launch

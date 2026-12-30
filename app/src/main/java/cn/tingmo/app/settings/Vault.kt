@@ -61,6 +61,11 @@ class Vault internal constructor(context: Context, private val secret: () -> Sec
         return obj to a.copy(key = decrypt(name + "Key", name + a.scope()))
     }
 
+    private fun timeout(key: String) =
+        prefs.getInt(key, 0).takeIf { it in 0..MAX_MODEL_TIMEOUT_SECONDS } ?: 0
+
+    internal val ttsTimeoutSeconds get() = timeout("ttsTimeoutSeconds")
+
     @Synchronized
     fun read() =
         Options(
@@ -119,6 +124,8 @@ class Vault internal constructor(context: Context, private val secret: () -> Sec
             merge = prefs.getBoolean("mergeShortV2", true),
             streaming = prefs.getBoolean("streaming", false),
             autoMp3 = prefs.getBoolean("autoMp3", false),
+            llmTimeoutSeconds = timeout("llmTimeoutSeconds"),
+            ttsTimeoutSeconds = ttsTimeoutSeconds,
             parallelism = prefs.getInt("parallelism", 2).coerceIn(1, 4),
             prices = PriceBook.decode(value("prices")),
             casting =
@@ -182,6 +189,8 @@ class Vault internal constructor(context: Context, private val secret: () -> Sec
 
     @Synchronized
     fun save(o: Options) {
+        require(o.llmTimeoutSeconds in 0..MAX_MODEL_TIMEOUT_SECONDS &&
+            o.ttsTimeoutSeconds in 0..MAX_MODEL_TIMEOUT_SECONDS) { "请求超时时间无效" }
         Script.dictionary(o.dict)
         o.fish.validate()
         o.mimo.validate(o.usesMimo || o.textApi == TextApi.MIMO)
@@ -243,6 +252,8 @@ class Vault internal constructor(context: Context, private val secret: () -> Sec
                 .putBoolean("mergeShortV2", o.merge)
                 .putBoolean("streaming", o.streaming)
                 .putBoolean("autoMp3", o.autoMp3)
+                .putInt("llmTimeoutSeconds", o.llmTimeoutSeconds)
+                .putInt("ttsTimeoutSeconds", o.ttsTimeoutSeconds)
                 .putBoolean("voiceDesign", o.casting.enabled)
                 .putBoolean("publicWhenOff", o.casting.publicWhenOff)
                 .putString("narratorVoice", o.casting.narrator.name)

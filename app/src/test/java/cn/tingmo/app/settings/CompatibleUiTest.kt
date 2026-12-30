@@ -11,7 +11,6 @@ import androidx.compose.ui.platform.PlatformTextInputInterceptor
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
-import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.lifecycle.ViewModelProvider
 import org.junit.*
 import org.junit.runner.RunWith
@@ -22,7 +21,7 @@ import org.robolectric.annotation.*
 @Config(sdk = [35], qualifiers = "zh-rCN-w360dp-h760dp-normal-long-port-420dpi")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class CompatibleUiTest {
-    @get:Rule val ui = createAndroidComposeRule<MainActivity>()
+    @get:Rule val ui = returningReaderRule()
 
     private fun show(label: String) {
         ui.onNode(hasScrollToIndexAction()).performScrollToNode(hasText(label))
@@ -46,6 +45,41 @@ class CompatibleUiTest {
         }
         file.outputStream().use {
             bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)
+        }
+    }
+
+    @Test
+    fun languageAndSpeechTimeoutPickersUseTheServiceDraft() {
+        ui.waitUntil(10000) { ui.onAllNodesWithText("导入第一本书").fetchSemanticsNodes().isNotEmpty() }
+        val reader = ViewModelProvider(ui.activity)[Reader::class.java]
+        fun choose(label: String, duration: String) {
+            show(label)
+            ui.onNodeWithText(label).performClick()
+            show("请求超时")
+            ui.onNodeWithText("请求超时").performClick()
+            ui.onNodeWithText(duration).performScrollTo().performClick()
+        }
+        try {
+            ui.runOnIdle { reader.go(Screen.Settings) }
+            choose("语言模型", "10 分钟")
+            ui.onNodeWithText("撤销").performClick()
+            ui.runOnIdle { Assert.assertEquals(0, reader.draft.llmTimeoutSeconds) }
+            ui.onNodeWithText("请求超时").performScrollTo().performClick()
+            ui.onNodeWithText("10 分钟").performClick()
+            choose("语音合成", "30 分钟")
+            ui.runOnIdle {
+                Assert.assertEquals(600, reader.draft.llmTimeoutSeconds)
+                Assert.assertEquals(1800, reader.draft.ttsTimeoutSeconds)
+                Assert.assertEquals(0, reader.options.llmTimeoutSeconds)
+                Assert.assertEquals(0, reader.options.ttsTimeoutSeconds)
+            }
+            ui.onNodeWithText("保存").assertIsEnabled().performClick()
+            ui.waitUntil(10000) { ui.onAllNodesWithText("撤销").fetchSemanticsNodes().isEmpty() }
+            Assert.assertEquals(1800, reader.options.ttsTimeoutSeconds)
+            Assert.assertEquals(600, reader.app.vault.read().llmTimeoutSeconds)
+            Assert.assertEquals(1800, reader.app.vault.read().ttsTimeoutSeconds)
+        } finally {
+            ui.activityRule.scenario.close()
         }
     }
 

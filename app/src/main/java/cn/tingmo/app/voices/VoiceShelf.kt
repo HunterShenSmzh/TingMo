@@ -117,7 +117,7 @@ internal class VoiceShelf(private val context: Context) {
         locks[(key.hashCode() and Int.MAX_VALUE) % locks.size].withLock {
             prefs.getString(key, null) ?: run {
                 val voice = vm.app.api.register(cfg.moss, v.name,
-                    VoiceSample(wav, "wav", (wav.size - 44L) / 48))
+                    VoiceSample(wav, "wav", (wav.size - 44L) / 48), cfg.ttsTimeoutSeconds)
                 check(prefs.edit().putString(key, voice.id).commit())
                 vm.db.rememberVoices(cfg.moss, listOf(voice), label = v.name)
                 voice.id
@@ -229,7 +229,8 @@ internal class VoiceShelf(private val context: Context) {
                 val request = MossSpeech.render(line, v.id, Options())
                 val cost = MossSpeech.charge(request.characters, prices = cfg.prices)
                 val sample = cfg.meterSample(cost) {
-                    api.stream(MossSpeech.streaming(request, listOf(v.words)).body, cfg.moss)
+                    api.stream(MossSpeech.streaming(request, listOf(v.words)).body, cfg.moss,
+                        timeoutSeconds = cfg.ttsTimeoutSeconds)
                 }
                 hubPcm(sample.wav())
             }
@@ -240,7 +241,7 @@ internal class VoiceShelf(private val context: Context) {
                 val body = JSONObject().put("text", v.words).put("reference_id", v.id)
                     .put("format", "pcm").put("sample_rate", 24000)
                 val bytes = cfg.meterSample(source.charge(v.words.toByteArray().size)) {
-                    api.fish.synthesize(source, body)
+                    api.fish.synthesize(source, body, timeoutSeconds = cfg.ttsTimeoutSeconds)
                 }
                 Pcm(24000, bytes, -1)
             }
@@ -249,7 +250,7 @@ internal class VoiceShelf(private val context: Context) {
                     "MiMo" -> Options(provider = MiMoSpeech, mimo = cfg.mimo.copy(mode = MiMoMode.PRESET))
                     "自定义" -> Options(provider = CustomSpeech, custom = cfg.custom)
                     else -> Options(provider = CustomSpeech, custom = cfg.samples.custom)
-                }.copy(prices = cfg.prices)
+                }.copy(prices = cfg.prices, ttsTimeoutSeconds = cfg.ttsTimeoutSeconds)
                 val tts = source.tts
                 require(tts.scope == v.owner && !tts.requiresAudio && v.id in tts.availableIds) { changed }
                 tts.validate()

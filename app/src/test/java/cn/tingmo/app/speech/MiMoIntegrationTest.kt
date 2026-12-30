@@ -397,6 +397,39 @@ class MiMoIntegrationTest {
         assertTrue(CustomReferences(app).available(cfg.voiceScope, v.ref))
     }
 
+    @Test fun lengthRetriesOnlyTheAffectedTextAndDiscardsPartialAudio() = runBlocking {
+        val cfg = options(MiMoMode.PRESET)
+        val text = "清晨的天边露出第一缕阳光，屋后的树梢上落着两只小鸟。"
+        val request = cfg.provider.render(Cue(1, text), "compare", cfg)
+        answer(3, finish = "length")
+        answer(1)
+        answer(2)
+        val result = cfg.provider.synthesize(api, request, cfg)
+        assertArrayEquals(hubPcm(wave(1)).bytes + hubPcm(wave(2)).bytes, hubPcm(result).bytes)
+        val posts = List(3) { JSONObject(server.takeRequest().body.readUtf8()) }
+        val texts = posts.map { it.getJSONArray("messages").getJSONObject(1).getString("content") }
+        assertEquals(texts.first(), texts.drop(1).joinToString(""))
+        assertTrue(texts[1].endsWith("，"))
+        assertEquals(1, posts.map { it.getJSONObject("audio").toString() }.distinct().size)
+        assertEquals(texts.first(), request.body.getJSONArray("messages").getJSONObject(1).getString("content"))
+    }
+
+    @Test fun refusalAndQuotaErrorsDoNotTriggerSplitsOrExposeTheResponse() = runBlocking {
+        val cfg = options(MiMoMode.PRESET)
+        val request = cfg.provider.render(Cue(1, "一个很长的测试句子，不应该因审核失败而分成两个请求。"), "compare", cfg)
+        answer(1, finish = "content_filter")
+        suspend fun failure() = runCatching { cfg.provider.synthesize(api, request, cfg) }.exceptionOrNull()!!.message!!
+        assertTrue("内容审核" in failure())
+        replies.add(MockResponse().setBody("""{"error":{"code":"invalid_api_key","message":"secret"}}"""))
+        val key = failure()
+        assertTrue("鉴权" in key && "secret" !in key)
+        replies.add(MockResponse().setBody("""{"error":{"code":429}}"""))
+        assertTrue("限流" in failure())
+        replies.add(MockResponse().setBody("""{"choices":[]}"""))
+        assertTrue("未返回合成结果" in failure())
+        assertEquals(4, server.requestCount)
+    }
+
     @Test fun malformedOrTruncatedAudioRequiresExplicitResume() = runBlocking {
         val text = "雨停了。"
         val ch = scripted(db.add(Importer.text("河边", text)))

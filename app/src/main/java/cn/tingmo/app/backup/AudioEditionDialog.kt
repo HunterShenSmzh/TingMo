@@ -20,11 +20,15 @@ internal fun AudioEditionDialog(vm: Reader, book: Book) {
     val active by vm.app.active.collectAsStateWithLifecycle()
     val label = "导出有声书"
     var signature by rememberSaveable(book.id) { mutableStateOf("") }
+    var confirming by rememberSaveable(book.id) { mutableStateOf(false) }
+    var exportMask by rememberSaveable(book.id) { mutableIntStateOf(0) }
     val launcher =
         rememberLauncherForActivityResult(
             ActivityResultContracts.CreateDocument("application/zip")
         ) { uri ->
             val selected = signature
+            val mask = exportMask
+            exportMask = 0
             signature = ""
             if (uri != null && !vm.working && selected.isNotBlank()) {
                 show = false
@@ -32,7 +36,8 @@ internal fun AudioEditionDialog(vm: Reader, book: Book) {
                 val target = format
                 vm.run(label) {
                     task.start()
-                    vm.io {
+                    val message = vm.io {
+                        val mix = vm.app.immersion.exportMix(mask)
                         val live = vm.db.editionVolumes(book.id, series)
                         check(live.signature() == selected) { "卷序或录音已变化，请重新选择" }
                         val prefs = vm.app.getSharedPreferences("listen", 0)
@@ -45,11 +50,13 @@ internal fun AudioEditionDialog(vm: Reader, book: Book) {
                                 it,
                                 prefs.getInt("pacing", Pacing.NORMAL),
                                 prefs.getBoolean("align", true),
+                                mix,
                                 task::update,
                             )
                         } ?: error("无法写入所选文件")
+                        mix.result("有声书和字幕已导出")
                     }
-                    vm.say("有声书和字幕已导出")
+                    vm.say(message)
                 }
             }
         }
@@ -85,10 +92,10 @@ internal fun AudioEditionDialog(vm: Reader, book: Book) {
             when (format) {
                 EditionFormat.M4B -> "带章节、作者与封面的有声书。按卷导出，超过 255 章或约 12 小时自动分册。"
                 EditionFormat.AAC -> "逐章输出 AAC，使用手机编码器，48 kHz 单声道。"
-                EditionFormat.MP3 -> "每章一个 MP3，保留原有停顿与响度。优先复用兼容录音，WAV 和混合格式在本机转码。"
+                EditionFormat.MP3 -> "每章一个 MP3。纯人声优先复用原录音，混音在本机转码。"
             }
         )
-        Hint("ZIP 包含音频、逐句 SRT 字幕、章节时间表和书籍资料。仅导出有权使用的内容。")
+        Hint("含逐句 SRT 字幕、章节时间表和书籍资料。")
         if (format != EditionFormat.MP3) {
             val chapters = all.flatMap { it.chapters }
             val wav = (chapters.maxOfOrNull { it.duration } ?: 0L) * 96L
@@ -99,10 +106,15 @@ internal fun AudioEditionDialog(vm: Reader, book: Book) {
         }
         val allowed = total > 0 && ready == total && all.none { it.chapters.isEmpty() }
         if (!allowed && volumes != null) Hint("请先完成所选范围的全部可朗读章节。", tint = colors.primary)
-        MainButton("保存 ZIP", Modifier.fillMaxWidth(), allowed && !vm.working) {
-            signature = all.signature()
-            val title = if (whole && series != null) series.title else book.name
-            launcher.launch(ArchiveAudio.title(title) + " - " + format.name + ".zip")
+        MainButton("保存 ZIP", Modifier.fillMaxWidth(), allowed && !vm.working) { confirming = true }
+        if (confirming) ExportConsent("导出", vm.app.immersion, cancel = { confirming = false }) { mask ->
+            confirming = false
+            if (allowed && !vm.working) {
+                signature = all.signature()
+                exportMask = mask
+                val title = if (whole && series != null) series.title else book.name
+                launcher.launch(ArchiveAudio.title(title) + " - " + format.name + ".zip")
+            } else vm.say("请重新选择导出范围")
         }
     }
 }

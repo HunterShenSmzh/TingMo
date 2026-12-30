@@ -58,6 +58,9 @@ jobs:
             --tests cn.tingmo.app.TranslationTest \
             --tests cn.tingmo.app.RevoiceTest \
             --tests cn.tingmo.app.ArchiveTest \
+            --tests cn.tingmo.app.AgreementTest \
+            --tests cn.tingmo.app.ExportMixTest \
+            --tests cn.tingmo.app.SoundPacksTest \
             --tests cn.tingmo.app.BookToolsUiTest \
             --tests cn.tingmo.app.SourceTest \
             --tests cn.tingmo.app.SpeechTextFilterTest

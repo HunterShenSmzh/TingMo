@@ -13,11 +13,22 @@ internal class ChapterMarking(
     private val units: List<Segment>,
     private val lines: MutableList<Cue>,
     private val reportStep: (String, Int) -> Unit,
+    private val immersion: () -> ImmersionSettings = { db.sampleContext.immersion.settings.value },
 ) {
     private var actors = db.analysisCast(ch.book)
     private val needsBatches = units.size > Script.WHOLE_UNITS || ch.chars > 8500
     private var memory = db.continuity(ch).let { it.copy(title = rules.clean(it.title, TITLE)) }
     private val prior = if (lines.size < 8) db.previous(ch) else emptyList()
+
+    // A scene can outlive the eight lines retained for speaker context, including across restarts.
+    private var background: SceneMix? = null
+    private var batchLimit = Int.MAX_VALUE
+
+    private fun SceneMix.after(cues: List<Cue>) =
+        SceneMix(
+            cues.lastOrNull { it.scene.isNotEmpty() }?.scene ?: scene,
+            cues.lastOrNull { it.score.isNotEmpty() }?.score ?: score,
+        )
 
     private fun analysis(u: Segment): Segment {
         val text = rules.clean(u.text, ANALYSIS)
@@ -62,29 +73,46 @@ internal class ChapterMarking(
             reportStep(if (needsBatches) "分段标记" else "通读全章与标记", lines.size)
             val rest = units.subList(lines.size, units.size)
             val group = if (needsBatches) Script.batch(rest) else rest
-            append(markWithRetry(group))
+            append(markWithRetry(if (group.size > batchLimit) group.take(batchLimit) else group))
         }
     }
 
     private suspend fun markWithRetry(group: List<Segment>): Page {
-        return try {
-            ask(group)
-        } catch (e: MarkError) {
-            reportStep("复核标记", lines.size)
-            ask(group.take(maxOf(1, group.size / 2)))
+        var block = group
+        var retries = 0
+        while (true) {
+            currentCoroutineContext().ensureActive()
+            try {
+                return ask(block)
+            } catch (e: MarkError) {
+                // Keep subsequent batches small after a real truncation. Persist each
+                // validated page in finish(), so a failed retry never advances the cursor.
+                if (retries > 0 && (e !is IncompleteBatch || retries >= 3 || block.size <= 8)) throw e
+                reportStep("复核标记", lines.size)
+                block = block.take(maxOf(1, block.size / 2))
+                if (e is IncompleteBatch) batchLimit = block.size
+                retries++
+            }
         }
     }
 
     private suspend fun ask(block: List<Segment>): Page {
         val end = lines.size + block.size
+        val settings = immersion()
+        if ((settings.sceneHints || settings.scoreHints) && background == null)
+            background = db.previousScene(ch.id).after(lines)
         val window =
-            memory.copy(following = units.subList(end, minOf(units.size, end + 4)).map(::analysis))
+            memory.copy(
+                following = units.subList(end, minOf(units.size, end + 4)).map(::analysis),
+                previousScene = background?.scene.orEmpty(),
+                previousScore = background?.score.orEmpty(),
+            )
         val marked =
             api.mark(
                 block.map(::analysis),
                 actors,
                 context(),
-                cfg,
+                cfg.copy(sceneHints = settings.sceneHints, scoreHints = settings.scoreHints),
                 window,
                 onReview = { reportStep("复核对话说话人", lines.size) },
                 onRepair = { reportStep("补标 ${it} 处引语", lines.size) },
@@ -98,7 +126,12 @@ internal class ChapterMarking(
                     else
                         line.copy(
                             text = block[i].text,
-                            hints = LineHints(checkSpeaker = line.hints.checkSpeaker),
+                            hints =
+                                line.hints.copy(
+                                    pauses = emptyList(),
+                                    readings = emptyList(),
+                                    rate = 100,
+                                ),
                         )
                 }
         )
@@ -111,6 +144,7 @@ internal class ChapterMarking(
             page.cast.map { it.copy(appearances = it.appearances + (frequency[it.name] ?: 0)) }
         actors = profiles
         db.append(ch, page.copy(cast = actors), units.size)
+        background = background?.after(page.lines)
         lines += page.lines
     }
 }

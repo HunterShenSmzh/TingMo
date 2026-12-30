@@ -26,21 +26,24 @@ internal class FishApi(client: OkHttpClient) {
         .retryOnConnectionFailure(false)
         .build()
 
-    private suspend fun send(builder: Request.Builder, key: String, format: String = ""): ByteArray {
+    private suspend fun send(
+        builder: Request.Builder, key: String, format: String = "", timeoutSeconds: Int = 0,
+    ): ByteArray {
         val token = key.trim()
         require(token.isNotBlank() && token.all { it.code in 33..126 }) { "请填写 Fish Audio API Key" }
         val request = builder.header("Authorization", "Bearer $token").build()
+        val client = http.withModelTimeout(timeoutSeconds)
         val network = currentCoroutineContext()[ProductionNetwork]
         return retryTemporaryLimit {
             waitingToSubmit { network?.awaitReady() }
-            if (network == null) attempt(request, format)
-            else network.textOrLookup(request.method == "GET") { attempt(request, format) }
+            if (network == null) attempt(client, request, format)
+            else network.textOrLookup(request.method == "GET") { attempt(client, request, format) }
         }
     }
 
-    private suspend fun attempt(request: Request, format: String): ByteArray {
+    private suspend fun attempt(client: OkHttpClient, request: Request, format: String): ByteArray {
         return suspendCancellableCoroutine { continuation ->
-            val call = http.newCall(request)
+            val call = client.newCall(request)
             continuation.invokeOnCancellation { call.cancel() }
             call.enqueue(object : Callback {
                 override fun onFailure(call: Call, e: IOException) {
@@ -191,14 +194,16 @@ internal class FishApi(client: OkHttpClient) {
         }
     }
 
-    suspend fun design(key: String, brief: String, sample: String, lang: String, count: Int): List<VoiceSample> {
+    suspend fun design(
+        key: String, brief: String, sample: String, lang: String, count: Int, timeoutSeconds: Int = 0,
+    ): List<VoiceSample> {
         validateFishDesign(brief, sample, count)
         val body = JSONObject().put("instruction", brief.trim()).put("reference_text", sample.trim()).put("n", count)
         if (lang.isNotBlank()) body.put("language", lang)
         val request = Request.Builder().url("https://api.fish.audio/v1/voice-design")
             .header("model", FISH_DESIGN_MODEL)
             .post(SubmitOnce(body.toString().toRequestBody("application/json; charset=utf-8".toMediaType())))
-        val bytes = send(request, key)
+        val bytes = send(request, key, timeoutSeconds = timeoutSeconds)
         return withContext(Dispatchers.Default) {
             val rows = JSONObject(bytes.decodeToString()).optJSONArray("candidates")
             require(rows != null && rows.length() in 1..count) { "Fish Audio 没有返回可用样音" }
@@ -212,7 +217,9 @@ internal class FishApi(client: OkHttpClient) {
         }
     }
 
-    suspend fun createPrivate(key: String, name: String, clips: List<VoiceSample>, receipt: String): String {
+    suspend fun createPrivate(
+        key: String, name: String, clips: List<VoiceSample>, receipt: String, timeoutSeconds: Int = 0,
+    ): String {
         require(name.isNotBlank() && name.length <= 80 && name.none(Char::isISOControl)) { "请检查音色名称" }
         require(clips.size in 1..20 && clips.sumOf { it.bytes.size.toLong() } <= FISH_CLONE_BYTES) {
             "请选择 1–20 段录音，合计不超过 32 MB"
@@ -237,7 +244,8 @@ internal class FishApi(client: OkHttpClient) {
                 }
             }
             .build()
-        val bytes = send(Request.Builder().url("https://api.fish.audio/model").post(SubmitOnce(form)), key)
+        val bytes = send(Request.Builder().url("https://api.fish.audio/model").post(SubmitOnce(form)),
+            key, timeoutSeconds = timeoutSeconds)
         return privateId(JSONObject(bytes.decodeToString()))
     }
 
@@ -293,6 +301,7 @@ internal class FishApi(client: OkHttpClient) {
 
     suspend fun synthesize(
         cfg: FishSettings, body: JSONObject, reference: ByteArray? = null, words: String = "",
+        timeoutSeconds: Int = 0,
     ): ByteArray {
         cfg.validate()
         if (reference == null) require(fishId.matches(body.getString("reference_id"))) { "请先选择 Fish Audio 音色" }
@@ -307,6 +316,6 @@ internal class FishApi(client: OkHttpClient) {
             .header("model", cfg.model.id)
             .header("Accept", if (format == "mp3") "audio/mpeg" else "audio/pcm")
             .post(SubmitOnce(payload))
-        return send(request, cfg.key, format)
+        return send(request, cfg.key, format, timeoutSeconds)
     }
 }

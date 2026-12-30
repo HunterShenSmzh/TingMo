@@ -1,7 +1,7 @@
 package cn.tingmo.app
 
 import java.io.IOException
-import java.net.SocketTimeoutException
+import java.io.InterruptedIOException
 import java.util.Base64
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
@@ -190,14 +190,15 @@ internal object EngineHttp {
         cfg: EngineConfig,
         text: String,
         credential: String,
+        timeoutSeconds: Int = 0,
     ): Pair<ByteArray, Long> = suspendCancellableCoroutine { continuation ->
-        val call = client.newCall(engineRequest(cfg, text, credential))
+        val call = client.withModelTimeout(timeoutSeconds).newCall(engineRequest(cfg, text, credential))
         continuation.invokeOnCancellation { call.cancel() }
         call.enqueue(
             object : Callback {
                 override fun onFailure(call: Call, e: IOException) {
                     val message =
-                        if (e is SocketTimeoutException) "接口响应超时，请检查网络或调短分段"
+                        if (e is InterruptedIOException) "接口响应超时，可在「服务 → 语音合成」延长请求超时"
                         else "无法连接语音接口，请检查网络、证书和地址"
                     continuation.resumeWithException(IllegalStateException(message))
                 }
@@ -228,6 +229,7 @@ internal object EngineHttp {
                         } catch (e: Exception) {
                             val safe =
                                 when (e) {
+                                    is InterruptedIOException -> "音频接收超时，可在「服务 → 语音合成」延长请求超时"
                                     is IllegalStateException,
                                     is IllegalArgumentException -> e.message
                                     else -> null

@@ -2,7 +2,6 @@ package cn.tingmo.app
 
 import android.graphics.Bitmap
 import androidx.compose.ui.test.*
-import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import java.io.File
 import org.junit.*
 import org.junit.runner.RunWith
@@ -13,7 +12,7 @@ import org.robolectric.annotation.*
 @Config(sdk = [35], qualifiers = "zh-rCN-w412dp-h860dp-normal-long-port-420dpi")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class ScreenTest {
-    @get:Rule val ui = createAndroidComposeRule<MainActivity>()
+    @get:Rule val ui = returningReaderRule()
 
     private fun waitFor(text: String) {
         try {
@@ -76,6 +75,84 @@ class ScreenTest {
         Assert.assertEquals(6, ReadingSettings(vm.app).theme)
         ui.onNodeWithText("跟随系统").performClick()
         Assert.assertEquals(0, ReadingSettings(vm.app).mode)
+    }
+
+    @Test
+    @Config(qualifiers = "zh-rCN-w320dp-h680dp-normal-long-port-240dpi")
+    fun playerKeepsOneToolbarAndRevealsPausedOrTappedControls() {
+        waitFor("导入第一本书")
+        val vm = androidx.lifecycle.ViewModelProvider(ui.activity)[Reader::class.java]
+        val app = vm.app
+        val words = "她在街角停了下来，回头看了看远处的小巷。"
+        val id = app.db.add(Importer.text("晚风过海", words))
+        val lines = listOf(Cue(1, words, duration = 60000))
+        val state = Listening(
+            app.db.books().single(), app.db.chapters(id).first(), lines, starts(lines), playing = true
+        )
+        ui.runOnIdle {
+            app.immersion.select(SoundPack.MUSIC, "auto")
+            app.immersion.select(SoundPack.AMBIENCE, "auto")
+            app.immersion.nowPlaying.value = SceneMix("rain", "tense")
+            app.listening.value = state
+            vm.go(Screen.Play)
+        }
+        waitFor("正在收听")
+        val title = ui.onNodeWithText("正在收听").getUnclippedBoundsInRoot()
+        for (button in listOf("收听记录", "播放队列", "声音混合", "播放设置")) {
+            val bounds = ui.onNodeWithContentDescription(button).getUnclippedBoundsInRoot()
+            Assert.assertTrue(button, bounds.top < title.bottom && bounds.bottom > title.top)
+        }
+        ui.onNodeWithText("悬念", useUnmergedTree = true).assertIsDisplayed()
+        ui.onNodeWithText("雨夜", useUnmergedTree = true).assertIsDisplayed()
+        capture("player-narrow")
+        fun waitForHide() {
+            ui.mainClock.advanceTimeBy(PLAYER_HIDE_MS + 600)
+            ui.waitForIdle()
+            ui.onNodeWithText("正在收听").assertDoesNotExist()
+            ui.onNodeWithContentDescription("播放或暂停").assertDoesNotExist()
+            ui.onNodeWithText(words, useUnmergedTree = true).assertIsDisplayed()
+        }
+        waitForHide()
+        capture("player-immersive")
+        ui.onNodeWithText(words, useUnmergedTree = true).performTouchInput { click() }
+        waitFor("正在收听")
+        ui.onNodeWithContentDescription("播放或暂停").assertIsDisplayed()
+        waitForHide()
+        ui.runOnIdle { app.listening.value = state.copy(playing = false) }
+        waitFor("正在收听")
+        ui.mainClock.advanceTimeBy(PLAYER_HIDE_MS + 600)
+        ui.onNodeWithContentDescription("播放或暂停").assertIsDisplayed()
+        ui.onNodeWithText("悬念", useUnmergedTree = true).assertDoesNotExist()
+    }
+
+    @Test
+    fun immersionUsesTheSavedLanguageModelFromServices() {
+        waitFor("导入第一本书")
+        val vm = androidx.lifecycle.ViewModelProvider(ui.activity)[Reader::class.java]
+        val saved = Options(textApi = TextApi.MIMO, mimo = MiMoSettings(key = "fixture"))
+        ui.runOnIdle {
+            vm.options = saved
+            vm.go(Screen.Settings)
+            vm.draft = saved.copy(textApi = TextApi.OPENAI)
+        }
+        waitFor("语言模型")
+        ui.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("沉浸音效"))
+        val entry = ui.onNodeWithText("沉浸音效")
+        entry.assert(hasText("已关闭")).performClick()
+        waitFor(saved.soundModelLabel)
+        ui.onNodeWithText("AI 编排").assertIsOff().performClick()
+        ui.onNodeWithText("AI 编排").assertIsOn()
+        Assert.assertTrue(vm.app.immersion.settings.value.directed)
+        Assert.assertFalse(vm.app.immersion.settings.value.enabled)
+        entry.performClick()
+        entry.assert(hasText("已开启")).performClick()
+        ui.onNodeWithText("AI 编排").performClick()
+        ui.runOnIdle { vm.app.immersion.select(SoundPack.EFFECTS, "auto") }
+        Assert.assertTrue(vm.app.immersion.settings.value.enabled)
+        entry.performClick()
+        entry.assert(hasText("已关闭"))
+        ui.onNodeWithText("本机").performClick()
+        ui.onNodeWithText("沉浸音效").assertDoesNotExist()
     }
 
     @Test
@@ -209,6 +286,8 @@ class ScreenTest {
         ui.onNodeWithText("自动配音").performClick()
         ui.onNodeWithText("生成离线音频").performScrollTo().performClick()
         waitFor("生成离线音频 · 1 章")
+        // The estimate and the finished confirmation share the same title.
+        ui.waitUntil(8000) { ui.onAllNodesWithText("正在估算费用…").fetchSemanticsNodes().isEmpty() }
         ui.onNodeWithText("本次最多新增 5 个", substring = true).assertExists()
         ui.onNodeWithText("取消").performClick()
         ui.onNodeWithText("角色与音色").performClick()

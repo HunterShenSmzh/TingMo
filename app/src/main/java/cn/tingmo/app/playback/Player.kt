@@ -1,6 +1,8 @@
 package cn.tingmo.app
 
 import androidx.activity.compose.*
+import androidx.compose.animation.*
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
@@ -93,7 +95,7 @@ private fun AudioCatalog(vm: Reader, state: Listening, close: () -> Unit) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun ColumnScope.Player(vm: Reader, s: Listening?) {
+internal fun ColumnScope.Player(vm: Reader, s: Listening?, onImmersive: (Boolean) -> Unit = {}) {
     val deck = vm.app.deck
     var repair by remember { mutableStateOf<RepairPoint?>(null) }
     repair?.let { point -> PlayerRepair(vm, point) { repair = null } }
@@ -102,16 +104,8 @@ internal fun ColumnScope.Player(vm: Reader, s: Listening?) {
     val short =
         LocalWindowInfo.current.containerSize.height <
             with(LocalDensity.current) { 540.dp.roundToPx() }
-    val compact = short || largeFont
-    Bar("正在收听", vm::back) {
-        if (short && s != null) Act(Icons.Rounded.AutoStories, "读原文", click = vm::readAlong)
-        if (!compact) ThemeButton(vm)
-        if (s != null) Act(Icons.Rounded.History, "收听记录") { popup = 5 }
-        if (s != null) TextButton({ popup = 3 }) { Text("队列") }
-        Act(Icons.Rounded.Tune, "播放设置") { popup = 1 }
-    }
-    if (popup == 3 && s != null) PlayQueue(vm, s.book.id) { popup = 0 }
     if (s == null) {
+        Bar("正在收听", vm::back) { ThemeButton(vm) }
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             val active by vm.app.active.collectAsState()
             if (repair != null) Text("正在处理这句录音")
@@ -133,6 +127,9 @@ internal fun ColumnScope.Player(vm: Reader, s: Listening?) {
         }
         return
     }
+    val offeringSound = ChapterSoundOffer(vm, s, popup == 0 && repair == null)
+    if (popup == 3) PlayQueue(vm, s.book.id) { popup = 0 }
+    if (popup == 7) PlayerMix(vm.app.immersion, s, vm.options) { popup = 0 }
     if (popup == 4) AudioCatalog(vm, s) { popup = 0 }
     if (popup == 5) ListeningLog(vm, s.book.id) { popup = 0 }
     var following by remember(s.ch.id) { mutableStateOf(true) }
@@ -155,6 +152,18 @@ internal fun ColumnScope.Player(vm: Reader, s: Listening?) {
         ) { popup = 0 }
     if (popup == 2) SleepTimer(deck, prefs) { popup = 0 }
     var seek by remember(s.ch.id) { mutableStateOf<Float?>(null) }
+    val panels = remember(s.ch.id) { PlayerPanels() }
+    // A short decoder handoff between two sentences is not a user pause.
+    var playing by remember(s.ch.id) { mutableStateOf(s.playing) }
+    LaunchedEffect(s.playing) {
+        if (!s.playing) delay(350)
+        playing = s.playing
+    }
+    val immersive = panels.immersive(
+        playing && !s.waiting && popup == 0 && repair == null && seek == null &&
+            !offeringSound && following && !vm.showJobs,
+        onImmersive,
+    )
     val time = seek?.toLong() ?: s.time
     val controls: @Composable () -> Unit = {
         Surface(
@@ -248,54 +257,69 @@ internal fun ColumnScope.Player(vm: Reader, s: Listening?) {
             }
         }
     }
-    if (compact && !short) {
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 18.dp),
-            verticalAlignment = Alignment.CenterVertically,
+    Column(Modifier.fillMaxSize().then(panels.observe)) {
+        AnimatedVisibility(
+            visible = !immersive,
+            enter = expandVertically(tween(190), expandFrom = Alignment.Top) + fadeIn(tween(150)),
+            exit = shrinkVertically(tween(190), shrinkTowards = Alignment.Top) + fadeOut(tween(150)),
         ) {
-            Column(Modifier.weight(1f)) {
-                ListeningTitle(s.book)
-                Heading(s.ch.title, size = 16, limit = 1)
-                if (s.sampleEnd > 0) Hint("配音样片", tint = colors.primary) else NextAudio(vm, s) { popup = 6 }
-            }
-            TextButton(vm::readAlong) { Text("读原文") }
-        }
-    } else if (!compact) {
-        Row(
-            Modifier.padding(horizontal = 22.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Cover(s.book, 56)
-            Column(
-                Modifier.weight(1f).padding(start = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(3.dp),
-            ) {
-                ListeningTitle(s.book)
-                Heading(s.ch.title, size = 21)
-                val status =
-                    when {
-                        s.sampleEnd > 0 -> "配音样片 · 第 ${s.lines.first().id}–${s.sampleEnd} 句"
-                        s.waiting -> "等待下一句…"
-                        s.ch.done -> s.ch.recordedLanguage.title + " · 离线播放"
-                        s.ch.makingAudio -> "边配边听 · 已就绪 ${s.ch.ready}/${s.ch.total}"
-                        else -> "试听已合成片段"
-                    }
-                Hint(status)
-                if (s.sampleEnd == 0) NextAudio(vm, s) { popup = 6 }
-            }
-            TextButton(vm::readAlong, contentPadding = PaddingValues(horizontal = 6.dp)) {
-                Icon(Icons.Rounded.AutoStories, null, Modifier.size(17.dp))
-                Spacer(Modifier.width(4.dp))
-                Text("读原文")
+            Column {
+                PlayerBar(vm, s, short) { popup = it }
+                if (!short) PlayingBook(vm, s, largeFont) { popup = 6 }
             }
         }
+        PlayerTranscript(s, deck, vm.app.immersion, immersive, panels::reveal,
+            following, seek == null, { following = it }) { line ->
+            deck?.pause()
+            repair = RepairPoint(s.book, s.ch, line)
+        }
+        AnimatedVisibility(
+            visible = !immersive,
+            enter = expandVertically(tween(190), expandFrom = Alignment.Bottom) + fadeIn(tween(150)),
+            exit = shrinkVertically(tween(190), shrinkTowards = Alignment.Bottom) + fadeOut(tween(150)),
+        ) { controls() }
     }
+}
 
-    PlayerTranscript(s, deck, following, seek == null, { following = it }) { line ->
-        deck?.pause()
-        repair = RepairPoint(s.book, s.ch, line)
+@Composable
+private fun PlayingBook(vm: Reader, s: Listening, largeFont: Boolean, continuous: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (!largeFont) {
+            Cover(s.book, 52)
+            Spacer(Modifier.width(14.dp))
+        }
+        Column(Modifier.weight(1f)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.weight(1f)) { ListeningTitle(s.book) }
+                TextButton(vm::readAlong, Modifier.heightIn(min = 32.dp),
+                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)) {
+                    Icon(Icons.Rounded.AutoStories, null, Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("读原文")
+                }
+            }
+            Heading(s.ch.title, size = if (largeFont) 16 else 19, limit = if (largeFont) 1 else 2)
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                val status = when {
+                    s.sampleEnd > 0 -> "配音样片 · 第 ${s.lines.first().id}–${s.sampleEnd} 句"
+                    s.waiting -> "等待下一句…"
+                    s.ch.done -> s.ch.recordedLanguage.title + " · 离线播放"
+                    s.ch.makingAudio -> "边配边听 ${s.ch.ready}/${s.ch.total}"
+                    else -> "试听已合成片段"
+                }
+                if (s.sampleEnd > 0) Hint(status, limit = 1, tint = colors.primary)
+                else {
+                    Hint(status, Modifier.weight(.43f, fill = false), limit = 1)
+                    Box(Modifier.weight(.57f, fill = false)) { NextAudio(vm, s, continuous) }
+                }
+            }
+        }
     }
-    controls()
 }
 
 @Composable
@@ -311,6 +335,9 @@ private fun ListeningTitle(book: Book) {
 private fun ColumnScope.PlayerTranscript(
     s: Listening,
     deck: ListenService?,
+    manager: Immersion,
+    immersive: Boolean,
+    reveal: () -> Unit,
     following: Boolean,
     canFollow: Boolean,
     setFollowing: (Boolean) -> Unit,
@@ -332,13 +359,19 @@ private fun ColumnScope.PlayerTranscript(
             Modifier.fillMaxSize(),
             state = list,
             contentPadding = PaddingValues(horizontal = 20.dp, vertical = 20.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            // The alignment is used only when the entire transcript fits in the viewport.
+            verticalArrangement = Arrangement.spacedBy(8.dp, BiasAlignment.Vertical(-.34f)),
         ) {
             itemsIndexed(blocks) { idx, block ->
                 val active = idx == current
                 val l = s.lines[block.first]
                 var measured by remember(block) { mutableStateOf<TextLayoutResult?>(null) }
                 fun seekTo(index: Int) {
+                    // The first tap on the current line simply brings the controls back.
+                    if (immersive) {
+                        reveal()
+                        if (index == s.index) return
+                    }
                     setFollowing(true)
                     deck?.seek(s.starts[index])
                 }
@@ -354,17 +387,7 @@ private fun ColumnScope.PlayerTranscript(
                     shape = regular,
                 ) {
                     Column(Modifier.fillMaxWidth().padding(12.dp)) {
-                        if (active)
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(
-                                    Icons.Rounded.GraphicEq,
-                                    null,
-                                    Modifier.size(18.dp),
-                                    tint = colors.primary,
-                                )
-                                Spacer(Modifier.width(6.dp))
-                                Hint("${l.role} · ${moods[l.mood]}", tint = colors.primary)
-                            }
+                        if (active) PlayingLineHeader(manager, l, s.playing && s.sampleEnd == 0)
                         val layout = if (active) activeText else null
                         val accent = colors.primary
                         val highlight = colors.primaryContainer.copy(alpha = .34f)
@@ -386,7 +409,7 @@ private fun ColumnScope.PlayerTranscript(
                             modifier =
                                 if (block.first == block.last) Modifier
                                 else
-                                    Modifier.pointerInput(block, deck, s.starts) {
+                                    Modifier.pointerInput(block, deck, s.starts, immersive, s.index) {
                                         detectTapGestures(onLongPress = { point ->
                                             val offset = measured?.getOffsetForPosition(point) ?: 0
                                             if (s.sampleEnd == 0) edit(s.lines[block.indexAt(offset)])
@@ -465,6 +488,7 @@ private fun PlaybackSettings(
     Modal("播放设置", { close() }) {
         if (s.sampleEnd == 0) {
             OutlinedButton(continuous, Modifier.fillMaxWidth()) { Text("连续收听与自动合成") }
+            ImmersionEntry(vm.app.immersion, vm.options)
             Heading("切换按钮与耳机按键", size = 15)
             Chips(listOf("按句", "按章"), if (byChapter) 1 else 0) { setChapter(it == 1) }
             Hint("长按播放器的切换按钮可临时使用另一种方式")

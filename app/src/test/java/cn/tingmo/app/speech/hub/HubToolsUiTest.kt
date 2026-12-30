@@ -1,7 +1,6 @@
 package cn.tingmo.app
 
 import androidx.compose.ui.test.*
-import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.lifecycle.ViewModelProvider
 import java.net.InetAddress
 import java.util.Base64
@@ -20,7 +19,7 @@ import org.robolectric.annotation.GraphicsMode
 @Config(sdk = [35], qualifiers = "zh-rCN-w360dp-h760dp-normal-long-port-420dpi")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class HubToolsUiTest {
-    @get:Rule val ui = createAndroidComposeRule<MainActivity>()
+    @get:Rule val ui = returningReaderRule()
     private val server = MockWebServer()
     private val instances =
         """[
@@ -107,6 +106,9 @@ class HubToolsUiTest {
             ui.onNodeWithText("确认任务").performScrollTo().performClick()
             ui.onNodeWithText("发送并处理").performClick()
             waitFor("保存 WAV")
+            ui.onNodeWithText("保存 WAV").performScrollTo().performClick()
+            waitFor("同意并导出")
+            ui.onNodeWithText("取消").performClick()
             assertEquals("GET", take("instances").method)
             val payload = JSONObject(take("tasks").body.readUtf8())
             assertEquals("b", payload.getString("instanceId"))

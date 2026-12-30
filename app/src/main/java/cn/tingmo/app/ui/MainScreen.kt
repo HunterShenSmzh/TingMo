@@ -81,6 +81,7 @@ fun MainScreen(vm: Reader) {
             }
         }
         val reading = page == Screen.Read
+        var immersivePlayer by remember(page, listen?.book?.id) { mutableStateOf(false) }
         val useCutout =
             reading &&
                 vm.preferences.flag("cutout") &&
@@ -97,7 +98,7 @@ fun MainScreen(vm: Reader) {
                     Modifier.padding(
                         bottom =
                             when (page) {
-                                Screen.Play -> 210.dp
+                                Screen.Play -> if (immersivePlayer) 0.dp else 210.dp
                                 Screen.Read -> 166.dp
                                 else -> 0.dp
                             }
@@ -105,7 +106,7 @@ fun MainScreen(vm: Reader) {
                 )
             },
             bottomBar = {
-                if (page != Screen.Read)
+                if (page != Screen.Read && !immersivePlayer)
                     Column(Modifier.navigationBarsPadding().imePadding()) {
                         EngineMini(vm)
                         work?.let { p ->
@@ -222,7 +223,7 @@ fun MainScreen(vm: Reader) {
                                 Screen.Chapter -> ChapterScreen(vm)
                                 Screen.Cast -> CastScreen(vm)
                                 Screen.Settings -> Settings(vm)
-                                Screen.Play -> Player(vm, listen)
+                                Screen.Play -> Player(vm, listen) { immersivePlayer = it }
                                 Screen.Stats -> Stats(vm)
                             }
                         }

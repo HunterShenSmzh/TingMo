@@ -39,6 +39,7 @@ data class Listening(
     val sampleEnd: Int = 0,
     val textOnly: Boolean = false,
     val minimumGap: Int = -1,
+    val autoAdvanced: Boolean = false,
 ) {
     // A direct read is scoped to the confirmed range. An older multi-role plan must not run here.
     internal val canPrefetch get() = sampleEnd == 0 && !textOnly
@@ -109,6 +110,7 @@ class ListenService : MediaSessionService() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val disk = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
     private lateinit var player: ExoPlayer
+    private lateinit var scenes: ScenePlayback
     private lateinit var session: MediaSession
     internal val transportPlayer: Player
         get() = session.player
@@ -261,7 +263,13 @@ class ListenService : MediaSessionService() {
                 if (automatic && !partial && chapterLimit > 1) chapterLimit--
                 boundary = null
                 pendingNext = false
-                load(next.id, first, continued = true, textOnly = now.textOnly)
+                load(
+                    next.id,
+                    first,
+                    continued = true,
+                    textOnly = now.textOnly,
+                    carryScene = automatic,
+                )
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -381,6 +389,7 @@ class ListenService : MediaSessionService() {
         session = MediaSession.Builder(this, transport).setSessionActivity(open).build()
         addSession(session)
         app.deck = this
+        scenes = ScenePlayback(app, player, scope)
         player.addListener(
             object : Player.Listener {
                 override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -419,7 +428,7 @@ class ListenService : MediaSessionService() {
                     tick(false)
                     timerTick()
                 }
-                delay(350)
+                delay(if (scenes.hasEvents && player.isPlaying) 150 else 350)
             }
         }
     }
@@ -452,6 +461,8 @@ class ListenService : MediaSessionService() {
         val local = player.currentPosition.coerceIn(0, old.lines[i].duration + old.lead(i))
         val ms = (local - old.lead(i)).coerceAtLeast(0)
         val highlight = if (local < old.lead(i)) i - 1 else i
+        scenes.point(old.lines, highlight, elapsed =
+            if (highlight == i) ms else old.lines.getOrNull(highlight)?.duration ?: 0L)
         val now = SystemClock.elapsedRealtime()
         val time =
             when (deadline) {
@@ -602,6 +613,7 @@ class ListenService : MediaSessionService() {
         continued: Boolean = false,
         autoStart: Boolean = false,
         textOnly: Boolean = false,
+        carryScene: Boolean = false,
     ) {
         check(!autoStart || !textOnly)
         stopWaiting()
@@ -619,6 +631,7 @@ class ListenService : MediaSessionService() {
             try {
                 if (waitForFirst || autoStart) {
                     changing = true
+                    scenes.open(null)
                     player.stop()
                     player.clearMediaItems()
                     app.listening.value = null
@@ -632,7 +645,7 @@ class ListenService : MediaSessionService() {
                         }
                     } else withContext(Dispatchers.IO) { app.db.awaitPlayable(id, line) }
                 }
-                val s =
+                val (s, sceneChapter) =
                     withContext(Dispatchers.IO) {
                         val db = app.db
                         lease = db.autoMp3.loading(id)
@@ -667,19 +680,26 @@ class ListenService : MediaSessionService() {
                         val timeline = timeline(play, edges, mode)
                         val at = if (ended) 0 else index - first
                         val ms = if (ended) 0L else seek.coerceIn(0L, play[at].duration)
-                        Listening(
-                            book,
-                            ch,
-                            play,
-                            timeline,
-                            at,
-                            timeline[at] + ms,
-                            edges = edges,
-                            pacing = mode,
-                            minimumGap = minimumGap(),
-                            sampleEnd = sampleEnd,
-                            textOnly = textOnly,
-                        )
+                        val listening =
+                            Listening(
+                                book,
+                                ch,
+                                play,
+                                timeline,
+                                at,
+                                timeline[at] + ms,
+                                edges = edges,
+                                pacing = mode,
+                                minimumGap = minimumGap(),
+                                sampleEnd = sampleEnd,
+                                textOnly = textOnly,
+                                autoAdvanced = continued,
+                            )
+                        val scene =
+                            if (sampleEnd == 0) SceneChapter(ch, carryScene, lines.take(first),
+                                script = lines, allowModel = !textOnly)
+                            else null
+                        listening to scene
                     }
                 check(app.active.value?.revoiceBook != s.book.id) { "请先暂停本书的重配" }
                 if (!continued && app.listening.value?.book?.id != s.book.id) stopTimer()
@@ -689,6 +709,7 @@ class ListenService : MediaSessionService() {
                 val (startIndex, startPos) = s.seekPoint(resume)
                 changing = true
                 player.setMediaSources(items, startIndex, startPos)
+                scenes.open(sceneChapter)
                 app.listening.value = s.copy(speed = baseSpeed)
                 applySpeed()
                 player.prepare()
@@ -733,6 +754,7 @@ class ListenService : MediaSessionService() {
         val now = app.listening.value ?: return
         rememberPosition()
         val (i, position) = now.seekPoint(time)
+        scenes.beginSeek()
         player.seekTo(i, position)
         tick(true)
     }
@@ -871,6 +893,7 @@ class ListenService : MediaSessionService() {
         tick(true)
         rememberPosition()
         changing = true
+        scenes.open(null)
         player.stop()
         player.clearMediaItems()
         app.listening.value = null
@@ -882,6 +905,7 @@ class ListenService : MediaSessionService() {
         buffer.cancel()
         tick(true)
         changing = true
+        scenes.close()
         scope.cancel()
         app.listening.value = null
         app.db.autoMp3.wake()

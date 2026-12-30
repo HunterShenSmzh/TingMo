@@ -66,6 +66,7 @@ internal fun cleanSharedChapters(context: Context) {
 
 internal fun shareChapter(
     context: Context, db: Library, chapter: Chapter, mp3: Boolean, mode: Int, align: Boolean,
+    mix: ExportMix? = null,
     report: (String) -> Unit = {},
 ): Intent {
     cleanSharedChapters(context)
@@ -74,7 +75,7 @@ internal fun shareChapter(
     val temp = File(folder, UUID.randomUUID().toString() + if (mp3) ".mp3" else ".wav")
     try {
         temp.outputStream().buffered(65536).use { out ->
-            ArchiveAudio.export(context, db, listOf(chapter), mode, out, align, mp3, report)
+            ArchiveAudio.export(context, db, listOf(chapter), mode, out, align, mp3, mix, report)
         }
         val uri = Uri.Builder().scheme("content").authority(context.packageName + ".chapters")
             .appendPath(temp.name).appendQueryParameter("name", name).build()

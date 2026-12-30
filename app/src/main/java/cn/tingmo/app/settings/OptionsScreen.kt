@@ -335,6 +335,7 @@ private const val REPOSITORY = "https://github.com/HunterShenSmzh/TingMo"
 @Composable
 private fun AboutTingMo() {
     val handler = LocalUriHandler.current
+    var agreement by rememberSaveable { mutableStateOf(false) }
     var failed by remember { mutableStateOf<String?>(null) }
     fun open(link: String) {
         try {
@@ -350,7 +351,10 @@ private fun AboutTingMo() {
         ProjectLink("软件更新", "在 GitHub 查看最新正式版") { open("$REPOSITORY/releases/latest") }
         HorizontalDivider()
         ProjectLink("GitHub 仓库", REPOSITORY.substringAfter("github.com/")) { open(REPOSITORY) }
+        HorizontalDivider()
+        TextButton({ agreement = true }) { Text("用户协议") }
     }
+    if (agreement) AgreementText { agreement = false }
     failed?.let { link ->
         Modal("无法打开链接", { failed = null }) {
             Hint("长按复制下面的地址，在浏览器中打开。")

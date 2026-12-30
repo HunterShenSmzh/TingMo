@@ -11,6 +11,8 @@ data class Continuity(
     val following: List<Segment> = emptyList(),
     val survey: Boolean = false,
     val earlier: List<String> = emptyList(),
+    val previousScene: String = "",
+    val previousScore: String = "",
 )
 
 data class Survey(val actors: List<Actor>, val synopsis: String)
@@ -18,17 +20,24 @@ data class Survey(val actors: List<Actor>, val synopsis: String)
 internal class MissingQuotes(val ids: Set<Int>, val people: List<Actor>) :
     MarkError("缺少引语标记 ${ids.first()}")
 
+internal class IncompleteBatch(expected: Int, actual: Int) :
+    MarkError("模型应标至第 ${expected} 段，返回的末段编号为 $actual")
+
 data class LineHints(
     val pauses: List<Pair<Int, Int>> = emptyList(),
     val readings: List<Pair<String, String>> = emptyList(),
     val rate: Int = 100,
     val checkSpeaker: String = "",
+    val scene: String = "",
+    val score: String = "",
+    val keepScene: Boolean = false,
+    val keepScore: Boolean = false,
 ) {
     init {
         require(rate in 80..120)
     }
 
-    // Existing proof stamps include the text representation of hints.
+    // Existing proof stamps include this representation. Playback tracks never change the speech.
     override fun toString(): String {
         val check = if (checkSpeaker.isEmpty()) "" else ", checkSpeaker=$checkSpeaker"
         return "LineHints(pauses=$pauses, readings=$readings, rate=$rate$check)"
@@ -38,6 +47,12 @@ data class LineHints(
         JSONObject()
             .put("rate", rate)
             .apply { if (checkSpeaker.isNotEmpty()) put("checkSpeaker", checkSpeaker) }
+            .apply {
+                if (scene.isNotEmpty()) put("scene", scene)
+                if (score.isNotEmpty()) put("score", score)
+                if (keepScene) put("keepScene", true)
+                if (keepScore) put("keepScore", true)
+            }
             .put("p", JSONArray(pauses.map { listOf(it.first, it.second) }))
             .put("d", JSONArray(readings.map { listOf(it.first, it.second) }))
             .toString()
@@ -51,6 +66,10 @@ data class LineHints(
                 o.getJSONArray("d").items().map { it.getString(0) to it.getString(1) },
                 o.optInt("rate", 100),
                 o.optString("checkSpeaker").take(32),
+                if (o.has("scene")) trackId(o.opt("scene"), sceneIds) else "",
+                if (o.has("score")) trackId(o.opt("score"), scoreIds) else "",
+                o.opt("keepScene") == true,
+                o.opt("keepScore") == true,
             )
         }
     }
@@ -156,6 +175,7 @@ object ChapterDirector {
                 """通读 chapter。仅返回 {"r":[["林夏","female","adult","温柔",["小夏"]]],"s":"角色身份、关键话轮和人物关系"}。s 用不超过 300 字概括全章谁对谁说什么、称谓关系及场景切换。无需逐句标记。"""
             } else {
                 val targets = if (only == null) batch else batch.filter { it.id in only }
+                val exampleId = targets.firstOrNull { it.quoted }?.id ?: targets.first().id
                 if (only != null) {
                     val nearby = batch.filter { u ->
                         u.id !in only && (u.id - 3..u.id + 3).any { it in only }
@@ -163,6 +183,7 @@ object ChapterDirector {
                     input.put("nearby", JSONArray(nearby.map { listOf(it.id, it.text) }))
                 }
                 input
+                    .put("expected_last", targets.last().id)
                     .put(
                         "units",
                         JSONArray(targets.map { listOf(it.id, if (it.quoted) 1 else 0, it.text) }),
@@ -173,7 +194,8 @@ object ChapterDirector {
                 units 是本批唯一待标记的[编号,是否引语,原文]。先读完整批次，根据引语前后的动作、称谓、回应和场景判断说话人。说话人的动作、提示语、神态描写永远归旁白。术语、标签、标题、假想发问、转述的观点、文字解释、歌词翻译、内心叙述全部归旁白。引号仅代表候选，需要判断是否真的有人发出声音。
                 在 m 之前用 s 概括谁问谁答。第一人称叙述中的“我”是谁，要由称呼和动作确认。“我”的叙述归旁白，实际说出的台词归这个人物。被当面叫名字的人通常是听者。某人想问后紧跟的问题通常由此人发问，留意抢话或插话。用回答的内容和称谓反查发问者。不要机械交替，同一个人也能连说几句。先确认说话人再标情绪，m 与 s 必须一致。
                 逐一检查 m 的说话人。除旁白外，每个名字必须与 cast 或本次 r 的规范名完全一致。只发出喊声、咆哮的生物也要登记，未知特征用 neutral、unknown 和空字符串。叙述中用引号标出的怪物、招式名称本身归旁白。
-                格式 {"last":4,"r":[["林夏","female","adult","温柔",["小夏"]]],"s":"视角人物是林夏，林夏向路人问路","m":[[2,"林夏",8,3,0]],"p":[],"d":[]}
+                格式示例 {"last":${targets.last().id},"r":[["林夏","female","adult","温柔",["小夏"]]],"s":"视角人物是林夏，林夏向路人问路","m":[[$exampleId,"林夏",8,3,0]],"p":[],"d":[]}
+                last 必须原样填写 expected_last 的值 ${targets.last().id}，包含末尾省略标记的旁白。不要填引语末号、片段数量或下批编号。所有编号沿用 units 原编号。
                 last 是 units 的最后编号。m 每项[编号,规范名,情绪码,句末额外停顿,语言码]。逐项核对 required，里面的编号在 m 中必须恰好出现一次。即使引语是术语、内心活动或其他非发言，也要写[编号,"旁白",0,0,0]。只有标志为0的普通旁白可以省略。${if(options.freeDialogue) "明确无引号的直接发言可标人物。" else "标志为0的片段全部按旁白读，不可标给人物。"}
                 ${if(only!=null) "本次只补漏标。nearby 为按原编号穿插的只读上下文，禁止为其中任何编号输出标记。不要重写已知人物。" else ""}
                 情绪码 ${moods.withIndex().joinToString { "${it.index}=${it.value}" }}。依据说话动作与上下文选择，克制处理，勿只凭感叹号判断愤怒。
@@ -186,6 +208,9 @@ object ChapterDirector {
             """
                     .trimIndent()
             }
+        val tracks =
+            if (ctx.survey || only != null) ""
+            else options.trackDirections(input, ctx)
         fun msg(role: String, text: String) = JSONObject().put("role", role).put("content", text)
         return JSONObject()
             .put("model", options.model)
@@ -204,7 +229,8 @@ object ChapterDirector {
                                 "\n" +
                                 rule +
                                 "\n" +
-                                leads,
+                                leads +
+                                tracks,
                         )
                     )
                     .put(msg("user", input.toString())),
@@ -343,7 +369,9 @@ object ChapterDirector {
     ): Page = verified {
         val root = JSONObject(original)
         val extra = JSONObject(patch)
-        checkMark(extra.getInt("last") == missing.ids.last(), "补标片段不完整")
+        val end = extra.getInt("last")
+        if (end != missing.ids.last() && end != missing.ids.size)
+            throw IncompleteBatch(missing.ids.last(), end)
         for (key in listOf("m", "p", "d", "r")) {
             val rows = extra.optJSONArray(key)?.items() ?: continue
             val dest = root.optJSONArray(key) ?: JSONArray().also { root.put(key, it) }
@@ -358,7 +386,8 @@ object ChapterDirector {
     fun decode(content: String, batch: List<Segment>, cast: List<Actor>, options: Options): Page =
         verified {
             val root = JSONObject(content)
-            checkMark(root.getInt("last") == batch.last().id, "返回片段不完整")
+            val last = root.getInt("last")
+            val expected = batch.last().id
             val roster =
                 Roster(
                     cast,
@@ -400,6 +429,14 @@ object ChapterDirector {
             }
             val missing =
                 batch.filter { it.quoted && it.id !in marks }.mapTo(linkedSetOf()) { it.id }
+            if (last != expected) {
+                // Only omitted narration may be reconstructed from the original segments.
+                // All explicit dialogue IDs must be present and validated independently.
+                val lastQuote = batch.lastOrNull { it.quoted }?.id
+                val counted = batch.first().id > 1 && last == batch.size
+                if (options.freeDialogue || lastQuote == null || missing.isNotEmpty() ||
+                    !(last == lastQuote || counted)) throw IncompleteBatch(expected, last)
+            }
             if (missing.isNotEmpty()) throw MissingQuotes(missing, roster.people.values.toList())
             val pauses = mutableMapOf<Int, MutableMap<Int, Int>>()
             val readings = mutableMapOf<Int, MutableMap<String, String>>()
@@ -441,6 +478,12 @@ object ChapterDirector {
                     val map = readings.getOrPut(unit.id) { linkedMapOf() }
                     if (map.size < 8) map[word] = pinyin
                 }
+            val scenes =
+                if (options.sceneHints) root.trackChanges("scene", sceneIds, byId, marks)
+                else null
+            val scores =
+                if (options.scoreHints) root.trackChanges("score", scoreIds, byId, marks)
+                else null
             val lines = batch.map { u ->
                 val c = marks[u.id] ?: Cue(u.id, u.text)
                 c.copy(
@@ -453,6 +496,10 @@ object ChapterDirector {
                             else emptyList(),
                             rates[u.id] ?: 100,
                             c.role.takeIf { it in roster.recovered }.orEmpty(),
+                            scene = scenes?.get(u.id).orEmpty(),
+                            score = scores?.get(u.id).orEmpty(),
+                            keepScene = scenes != null,
+                            keepScore = scores != null,
                         ),
                 )
             }

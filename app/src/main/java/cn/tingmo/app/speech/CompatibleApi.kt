@@ -1,6 +1,7 @@
 package cn.tingmo.app
 
 import java.io.IOException
+import java.io.InterruptedIOException
 import java.net.InetAddress
 import java.net.Proxy
 import java.util.concurrent.TimeUnit
@@ -363,6 +364,7 @@ internal object CompatibleHttp {
         label: String,
         version: String? = null,
         max: Int = 4 * 1024 * 1024,
+        timeoutSeconds: Int = 0,
     ): ApiReply {
         val endpoint = apiEndpoint(access.url)
         require(
@@ -396,15 +398,16 @@ internal object CompatibleHttp {
         if (version != null) builder.header("anthropic-version", version)
         val network = currentCoroutineContext()[ProductionNetwork]
         val request = builder.build()
+        val http = client(url).withModelTimeout(timeoutSeconds)
         return retryTemporaryLimit {
             waitingToSubmit { network?.awaitReady() }
-            if (network == null) send(request, url, label, max)
-            else network.textOrLookup(false) { send(request, url, label, max) }
+            if (network == null) send(request, http, label, max)
+            else network.textOrLookup(false) { send(request, http, label, max) }
         }
     }
 
-    private suspend fun send(request: Request, url: HttpUrl, label: String, max: Int): ApiReply {
-        val call = client(url).newCall(request)
+    private suspend fun send(request: Request, http: OkHttpClient, label: String, max: Int): ApiReply {
+        val call = http.newCall(request)
         return suspendCancellableCoroutine { cont ->
             cont.invokeOnCancellation { call.cancel() }
             call.enqueue(
@@ -444,7 +447,11 @@ internal object CompatibleHttp {
                             cont.resume(reply)
                         } catch (e: Exception) {
                             cont.resumeWithException(
-                                if (e is ServiceError) e else IOException("$label 响应过大或接收失败")
+                                when (e) {
+                                    is ServiceError -> e
+                                    is InterruptedIOException -> NetworkDrop(label, e)
+                                    else -> IOException("$label 响应过大或接收失败")
+                                }
                             )
                         }
                     }

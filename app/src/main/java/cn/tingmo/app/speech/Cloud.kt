@@ -86,6 +86,7 @@ class Cloud(
         retryRateLimit: Boolean = true,
         onSent: ((Long) -> Unit)? = null,
         retryBeforeSend: Boolean = false,
+        timeoutSeconds: Int = 0,
     ): ByteArray {
         require(key.isNotBlank()) { "请先在设置中填写 API Key" }
         val builder = Request.Builder().url(url).header("Authorization", "Bearer $key")
@@ -97,13 +98,14 @@ class Cloud(
         multipart?.let { builder.post(SubmitOnce(it)) }
         val request = builder.build()
         val provider = if (url.startsWith(moss)) "MOSS" else "DeepSeek"
+        val client = http.withModelTimeout(timeoutSeconds)
         val network = currentCoroutineContext()[ProductionNetwork]
         suspend fun attempt(): ByteArray {
             waitingToSubmit { network?.awaitReady() }
             try {
                 return suspendCancellableCoroutine { cont ->
                     val attemptAt = System.currentTimeMillis()
-                    val call = http.newCall(request)
+                    val call = client.newCall(request)
                     cont.invokeOnCancellation { call.cancel() }
                     call.enqueue(
                         object : Callback {
@@ -308,6 +310,7 @@ class Cloud(
         description: String,
         line: String,
         save: Boolean,
+        timeoutSeconds: Int = 0,
     ): DesignResult {
         require(description.trim().length in 1..800 && line.trim().length in 1..300) {
             "请填写声音描述和试听文本"
@@ -322,7 +325,8 @@ class Cloud(
                 .put("create_voice", save)
         val obj =
             JSONObject(
-                String(fetch("$moss/voice/generations", key, request, retryRateLimit = false, retryBeforeSend = true))
+                String(fetch("$moss/voice/generations", key, request, retryRateLimit = false,
+                    retryBeforeSend = true, timeoutSeconds = timeoutSeconds))
             )
         require(obj.optString("status") == "SUCCESS") { "没有收到设计结果，请先同步私有音色后再试" }
         val id = obj.optString("voice_id").takeUnless { it.isBlank() || it == "null" }
@@ -335,7 +339,7 @@ class Cloud(
         )
     }
 
-    suspend fun register(key: String, name: String, file: VoiceSample): Voice {
+    suspend fun register(key: String, name: String, file: VoiceSample, timeoutSeconds: Int = 0): Voice {
         val type =
             mapOf(
                 "wav" to "audio/wav",
@@ -356,7 +360,8 @@ class Cloud(
         if (name.isNotBlank()) form.addFormDataPart("name", name.trim().take(50))
         val obj =
             JSONObject(
-                String(fetch("$moss/voices", key, multipart = form.build(), retryRateLimit = false, retryBeforeSend = true))
+                String(fetch("$moss/voices", key, multipart = form.build(), retryRateLimit = false,
+                    retryBeforeSend = true, timeoutSeconds = timeoutSeconds))
             )
         val id = obj.getString("id")
         require(id.isNotBlank() && id != "null") { "请先同步私有音色，检查是否已注册" }
@@ -367,6 +372,7 @@ class Cloud(
         body: JSONObject,
         key: String,
         gate: RequestGate? = null,
+        timeoutSeconds: Int = 0,
         onFirst: () -> Unit = {},
     ): Pcm {
         var result: Pcm? = null
@@ -376,6 +382,7 @@ class Cloud(
             key,
             body,
             retryRateLimit = gate == null,
+            timeoutSeconds = timeoutSeconds,
             pipe = { response ->
                 result = SpeechStream.read(response.body!!.source(), onFirst)
                 byteArrayOf()
@@ -402,6 +409,7 @@ class Cloud(
                         request,
                         onSent = { sentAt = it },
                         retryBeforeSend = true,
+                        timeoutSeconds = cfg.llmTimeoutSeconds,
                     )
                 )
             )
@@ -482,6 +490,6 @@ class Cloud(
         return ChapterDirector.survey(complete(request, cfg, record), cast, cfg.identifyLeads)
     }
 
-    suspend fun audio(body: JSONObject, key: String, gate: RequestGate? = null) =
-        fetch("$moss/speech", key, body, true, retryRateLimit = gate == null)
+    suspend fun audio(body: JSONObject, key: String, gate: RequestGate? = null, timeoutSeconds: Int = 0) =
+        fetch("$moss/speech", key, body, true, retryRateLimit = gate == null, timeoutSeconds = timeoutSeconds)
 }

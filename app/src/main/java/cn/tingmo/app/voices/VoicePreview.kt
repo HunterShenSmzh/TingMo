@@ -216,7 +216,8 @@ internal class VoicePreview(private val vm: Reader, private val scope: Coroutine
         toggle(v.id) {
             message = "正在生成试听…"
             val data = vm.io {
-                vm.app.api.audio(request.body, key).also { vm.db.spend(book, cost) }
+                vm.app.api.audio(request.body, key, timeoutSeconds = vm.options.ttsTimeoutSeconds)
+                    .also { vm.db.spend(book, cost) }
             }
             samples.put(v.id, data)
             message = ""

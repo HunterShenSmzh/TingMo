@@ -144,7 +144,8 @@ internal object ArchiveSettings {
             return true
         return when (area) {
             "options" ->
-                key in strings || key in switches || key == "designLimit" || key == "parallelism"
+                key in strings || key in switches || key == "designLimit" || key == "parallelism" ||
+                    key == "llmTimeoutSeconds" || key == "ttsTimeoutSeconds"
             "listen" ->
                 key in
                     setOf(
@@ -215,6 +216,8 @@ internal object ArchiveSettings {
                             when (key) {
                                 in switches -> require(v is Boolean)
                                 "parallelism" -> require(v is Int && v in 1..4)
+                                "llmTimeoutSeconds", "ttsTimeoutSeconds" ->
+                                    require(v is Int && v in 0..MAX_MODEL_TIMEOUT_SECONDS)
                                 "designLimit" -> require(v is Int && v in 1..50)
                                 else -> {
                                     require(v is String)

@@ -60,7 +60,7 @@ object Takes {
         val takes = mutableListOf<Take>()
         val provider = cfg.provider
         val pcm = provider.pcm
-        val requests = cues.map { provider.render(it, voices.getValue(it.role), cfg) }
+        val requests = cues.map { provider.render(it.withoutSoundTracks(), voices.getValue(it.role), cfg) }
         var i = 0
         while (i < cues.size) {
             val first = cues[i]

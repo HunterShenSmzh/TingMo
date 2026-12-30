@@ -167,7 +167,9 @@ internal suspend fun Cloud.externalSample(
             val profile = (0 until voiceVariations).map { sampleProfile(actor, lang, it) }
                 .first { "moss:" + it.digest() !in used }
             val cost = MossSpeech.charge(sentence.characters(), design = true, prices = cfg.prices)
-            val result = cfg.meterSample(cost) { design(cfg.moss, profile, sentence, false) }
+            val result = cfg.meterSample(cost) {
+                design(cfg.moss, profile, sentence, false, cfg.ttsTimeoutSeconds)
+            }
             samplePcm(sampleAudio(result.sample)) to ("moss:" + profile.digest())
         }
         SampleSource.FISH -> {
@@ -183,14 +185,15 @@ internal suspend fun Cloud.externalSample(
             val body = JSONObject().put("text", sentence).put("reference_id", selected)
                 .put("format", "pcm").put("sample_rate", 24000)
             Pcm(24000, cfg.meterSample(cfg.fish.copy(model = s.fishModel).charge(sentence.toByteArray().size)) {
-                fish.synthesize(free, body)
+                fish.synthesize(free, body, timeoutSeconds = cfg.ttsTimeoutSeconds)
             }, -1) to ("fish:" + selected.lowercase())
         }
         SampleSource.CUSTOM, SampleSource.MIMO -> {
+            val sampleConfig = Options(ttsTimeoutSeconds = cfg.ttsTimeoutSeconds)
             val options = if (source == SampleSource.MIMO) {
                 cfg.mimo.validate(true)
-                Options(provider = MiMoSpeech, mimo = cfg.mimo.copy(mode = MiMoMode.DESIGN))
-            } else Options(provider = CustomSpeech, custom = s.custom)
+                sampleConfig.copy(provider = MiMoSpeech, mimo = cfg.mimo.copy(mode = MiMoMode.DESIGN))
+            } else sampleConfig.copy(provider = CustomSpeech, custom = s.custom)
             val c = options.tts
             require(rateValue(c.price) == 0.0 && !c.requiresAudio) { "请为制样选择免费接口" }
             c.validate()

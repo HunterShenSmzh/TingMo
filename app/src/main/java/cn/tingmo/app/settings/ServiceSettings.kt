@@ -22,7 +22,7 @@ import androidx.compose.ui.unit.*
 import kotlinx.coroutines.*
 
 internal enum class ServicePart(val label: String) {
-    TEXT("语言模型"), SPEECH("语音合成"), SAMPLE("角色样音来源"),
+    TEXT("语言模型"), SPEECH("语音合成"), SAMPLE("角色样音来源"), IMMERSION("沉浸音效"),
 }
 
 @Composable
@@ -47,9 +47,14 @@ private fun ServiceCard(
                 Heading(part.label, size = 17)
                 if (!expanded && note.isNotBlank()) Hint(note, limit = 2)
             }
-            if (expanded) rate() else
-                Text(value, Modifier.widthIn(max = 145.dp), fontSize = 14.sp, color = colors.primary,
+            if (expanded) rate() else BoxWithConstraints {
+                // Leave room for the title, the gap and the chevron. Balance long names on narrow screens.
+                val title = with(LocalDensity.current) { (part.label.length * 18).sp.toDp() }
+                val available = (maxWidth - title - 33.dp).coerceIn(90.dp, 168.dp)
+                Text(value, Modifier.widthIn(max = available), fontSize = 14.sp, color = colors.primary,
+                    style = LocalTextStyle.current.copy(lineBreak = LineBreak.Heading),
                     maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
             Icon(if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
                 null, Modifier.padding(start = 5.dp).size(20.dp), tint = colors.onSurfaceVariant)
         }
@@ -120,6 +125,11 @@ internal fun LazyListScope.serviceSettings(
             opened == ServicePart.TEXT, show, { RateButton(vm, cfg.textRates()) }) { LanguageModelPanel(vm, cfg, url) }
     }
     item {
+        // Count the same local, saved and preset choices as the voice picker. No cloud lookup.
+        val saved = vm.options
+        val voiceCount by produceState<Int?>(null, saved, vm.data.voices) {
+            value = vm.io { runCatching { VoiceShelf(vm.app).catalog(vm.db, saved).size }.getOrNull() }
+        }
         val service = when {
             cfg.usesMimo -> "小米 MiMo"
             cfg.usesFish -> "Fish Audio"
@@ -140,7 +150,8 @@ internal fun LazyListScope.serviceSettings(
             cfg.usesHub || cfg.provider === CustomSpeech -> "待配置"
             else -> "未填密钥"
         }
-        ServiceCard(ServicePart.SPEECH, service, listOf(model, status).filter(String::isNotBlank).joinToString(" · "),
+        val voiceInfo = voiceCount?.let { "音色库 $it 个" }.orEmpty()
+        ServiceCard(ServicePart.SPEECH, service, listOf(model, status, voiceInfo).filter(String::isNotBlank).joinToString(" · "),
             opened == ServicePart.SPEECH, show, { RateButton(vm, cfg.speechRates()) }) {
             SpeechServicePanel(vm, cfg, url, openLab, openTemplate)
         }
@@ -167,6 +178,53 @@ internal fun LazyListScope.serviceSettings(
         ServiceCard(ServicePart.SAMPLE, label, note, opened == ServicePart.SAMPLE, show,
             { cfg.activeSampleRates()?.let { RateButton(vm, it) } }) {
             SampleSourcePanel(vm, cfg)
+        }
+    }
+    item {
+        val manager = vm.app.immersion
+        val settings by manager.settings.collectAsState()
+        val packs by manager.status.collectAsState()
+        ServiceCard(
+            ServicePart.IMMERSION,
+            settings.arrangementLabel,
+            manager.packSummary(packs),
+            opened == ServicePart.IMMERSION,
+            show,
+            rate = {},
+        ) {
+            // The director uses the saved model, including while a service draft is open.
+            ImmersionControls(manager, vm.options)
+        }
+    }
+}
+
+@Composable
+private fun ModelTimeoutPicker(seconds: Int, change: (Int) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    fun label(value: Int) = when {
+        value == 0 -> "默认"
+        value % 60 == 0 -> "${value / 60} 分钟"
+        else -> "$value 秒"
+    }
+    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
+        OutlinedButton({ open = true }, Modifier.fillMaxWidth(), shape = small) {
+            Text("请求超时", Modifier.weight(1f), color = colors.onSurface)
+            Text(label(seconds))
+            Icon(Icons.Rounded.ExpandMore, null)
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            for (duration in listOf(0, 60, 180, 300, 600, 900, 1800, MAX_MODEL_TIMEOUT_SECONDS)) {
+                DropdownMenuItem(
+                    text = { Text(label(duration)) },
+                    trailingIcon = {
+                        if (duration == seconds) Icon(Icons.Rounded.Check, "已选中", tint = colors.primary)
+                    },
+                    onClick = {
+                        open = false
+                        change(duration)
+                    },
+                )
+            }
         }
     }
 }
@@ -203,6 +261,7 @@ private fun LanguageModelPanel(vm: Reader, cfg: Options, url: UriHandler) {
             Text("保存并检查余额")
         }
     }
+    ModelTimeoutPicker(cfg.llmTimeoutSeconds) { vm.draft = cfg.copy(llmTimeoutSeconds = it) }
 }
 
 @Composable
@@ -270,6 +329,7 @@ private fun SpeechServicePanel(
             Text(if (cfg.template.isBlank()) "请求体模板 · 默认" else "请求体模板 · 自定义")
         }
     }
+    ModelTimeoutPicker(cfg.ttsTimeoutSeconds) { vm.draft = cfg.copy(ttsTimeoutSeconds = it) }
 }
 
 @Composable

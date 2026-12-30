@@ -4,7 +4,8 @@ import android.app.Application
 import java.net.InetAddress
 import java.util.Base64
 import java.util.concurrent.TimeUnit
-import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.*
+import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okio.Buffer
@@ -96,6 +97,107 @@ class CompatibleTest {
     @After
     fun end() {
         server.shutdown()
+    }
+
+    @Test
+    fun timeoutOverridesAreIsolatedAndPreserveTransportDefaults() {
+        val base = OkHttpClient.Builder().readTimeout(30, TimeUnit.SECONDS)
+            .callTimeout(45, TimeUnit.SECONDS).build()
+        assertSame(base, base.withModelTimeout(0))
+        val slow = base.withModelTimeout(3600)
+        assertEquals(3600000, slow.callTimeoutMillis)
+        assertEquals(3600000, slow.readTimeoutMillis)
+        assertEquals(3600000, slow.writeTimeoutMillis)
+        assertEquals(base.connectTimeoutMillis, slow.connectTimeoutMillis)
+        assertSame(base.connectionPool, slow.connectionPool)
+        assertSame(base.dispatcher, slow.dispatcher)
+        assertEquals(30000, base.readTimeoutMillis)
+        assertEquals(45000, base.callTimeoutMillis)
+    }
+
+    @Test
+    fun nativeProvidersUseTheirOwnReadAndCallTimeoutWithoutChangingLookups() = runBlocking {
+        val limits = java.util.concurrent.ConcurrentLinkedQueue<Pair<Int, Long>>()
+        val api = Cloud(OkHttpClient.Builder().addInterceptor { chain ->
+            limits.add(chain.readTimeoutMillis() to
+                TimeUnit.NANOSECONDS.toMillis(chain.call().timeout().timeoutNanos()))
+            throw java.io.IOException("offline")
+        }.build())
+        val opts = Options(llm = "text", moss = "voice", llmTimeoutSeconds = 600, ttsTimeoutSeconds = 900)
+        val cue = Cue(1, "晚安。")
+        val req = MossSpeech.render(cue, "narrator", opts)
+        runCatching { api.mark(listOf(Segment(1, cue.text, false)), emptyList(), emptyList(), opts) {} }
+        runCatching { MossSpeech.synthesize(api, req, opts) }
+        runCatching { MossSpeech.stream(api, MossSpeech.streaming(req, listOf(cue.text)), opts, RequestGate(0)) {} }
+        val fish = opts.copy(provider = FishSpeech, fish = FishSettings("test", voice = "1".repeat(32)))
+        runCatching { FishSpeech.synthesize(api, FishSpeech.render(cue, fish.soloBinding(), fish), fish) }
+        runCatching { api.balance(opts.llm) }
+        assertEquals(
+            listOf(600000 to 600000L, 900000 to 900000L, 900000 to 900000L, 900000 to 900000L, 10000 to 0L),
+            limits.toList(),
+        )
+    }
+
+    @Test
+    fun delayedLocalScriptAndVoiceUseOnlyTheirOwnLimit() = runBlocking {
+        val shortText = cfg.copy(llmTimeoutSeconds = 1, ttsTimeoutSeconds = 5)
+        val shortVoice = cfg.copy(llmTimeoutSeconds = 5, ttsTimeoutSeconds = 1)
+        val req = CustomSpeech.render(Cue(1, "你好。"), tts.solo().encode(), shortVoice)
+        val page = JSONObject.quote("""{"last":1,"r":[],"m":[],"d":[]}""")
+        suspend fun script(options: Options) {
+            server.enqueue(MockResponse().setHeadersDelay(1400, TimeUnit.MILLISECONDS)
+                .setBody("""{"choices":[{"finish_reason":"stop","message":{"content":$page}}]}"""))
+            cloud.mark(listOf(Segment(1, "你好。", false)), emptyList(), emptyList(), options) {}
+        }
+        suspend fun speech(options: Options): ByteArray {
+            server.enqueue(MockResponse().setHeadersDelay(1400, TimeUnit.MILLISECONDS)
+                .setBody(Buffer().write(wave)))
+            return CustomSpeech.synthesize(cloud, req, options)
+        }
+        val textFailure = runCatching { script(shortText) }.exceptionOrNull()
+        assertTrue(textFailure is NetworkDrop && textFailure.uncertain && textFailure.timedOut)
+        assertEquals("请求超时", textFailure!!.productionReason())
+        assertArrayEquals(wave, speech(shortText))
+        script(shortVoice)
+        val voiceFailure = runCatching { speech(shortVoice) }.exceptionOrNull()
+        assertTrue(voiceFailure is NetworkDrop && voiceFailure.uncertain && voiceFailure.timedOut)
+        assertEquals("请求超时", java.io.IOException(voiceFailure).productionReason())
+        assertEquals(4, server.requestCount)
+    }
+
+    @Test
+    fun cancellingSlowSynthesisDoesNotWaitForTimeoutOrResubmit() = runBlocking {
+        val options = cfg.copy(ttsTimeoutSeconds = 3600)
+        val req = CustomSpeech.render(Cue(1, "你好。"), tts.solo().encode(), options)
+        server.enqueue(MockResponse().setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.NO_RESPONSE))
+        val job = launch(start = CoroutineStart.UNDISPATCHED) {
+            CustomSpeech.synthesize(cloud, req, options)
+        }
+        take("/speak")
+        withTimeout(2000) { job.cancelAndJoin() }
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test
+    fun timeoutPreferencesRoundTripWithoutKeysAndRejectCorruptBackup() {
+        val vault = Vault(app)
+        assertEquals(0, vault.read().llmTimeoutSeconds)
+        assertEquals(0, vault.read().ttsTimeoutSeconds)
+        val spec = ArchiveSpec(library = false, audio = false, keys = false)
+        val old = ArchiveSettings.collect(app, spec)
+        vault.save(Options(llmTimeoutSeconds = 600, ttsTimeoutSeconds = 1800))
+        val saved = ArchiveSettings.collect(app, spec)
+        ArchiveSettings.apply(app, spec, old)
+        assertEquals(0, vault.read().llmTimeoutSeconds)
+        assertEquals(0, vault.read().ttsTimeoutSeconds)
+        ArchiveSettings.apply(app, spec, saved)
+        assertEquals(600, vault.activeOptions().llmTimeoutSeconds)
+        assertEquals(1800, vault.activeOptions().ttsTimeoutSeconds)
+        for (bad in listOf(-1, 3601, "600")) {
+            saved.getJSONObject("options").put("ttsTimeoutSeconds", bad)
+            assertTrue(runCatching { ArchiveSettings.apply(app, spec, saved, dryRun = true) }.isFailure)
+        }
+        assertEquals(1800, vault.read().ttsTimeoutSeconds)
     }
 
     @Test

@@ -24,7 +24,7 @@ internal fun systemEngines(context: Context): List<EngineChoice> {
         .sortedBy { it.label }
 }
 
-private suspend fun openSystem(context: Context, pkg: String): TextToSpeech {
+private suspend fun openSystem(context: Context, pkg: String, timeoutSeconds: Int = 0): TextToSpeech {
     if (pkg.isNotEmpty())
         check(withContext(Dispatchers.IO) { systemEngines(context).any { it.id == pkg } }) {
             "选中的系统引擎已不可用，请重新选择"
@@ -34,7 +34,8 @@ private suspend fun openSystem(context: Context, pkg: String): TextToSpeech {
     val tts =
         if (pkg.isEmpty()) TextToSpeech(context, listener) else TextToSpeech(context, listener, pkg)
     try {
-        check(withTimeoutOrNull(15000) { ready.await() } == TextToSpeech.SUCCESS) {
+        val limit = timeoutSeconds.takeIf { it > 0 } ?: 15
+        check(withTimeoutOrNull(limit * 1000L) { ready.await() } == TextToSpeech.SUCCESS) {
             "未能连接系统朗读引擎，请确认手机已安装并启用文字转语音服务"
         }
         return tts
@@ -73,8 +74,8 @@ internal suspend fun systemVoices(
     }
 }
 
-internal suspend fun initSystem(context: Context, cfg: EngineConfig): TextToSpeech {
-    val tts = openSystem(context, cfg.engine)
+internal suspend fun initSystem(context: Context, cfg: EngineConfig, timeoutSeconds: Int = 0): TextToSpeech {
+    val tts = openSystem(context, cfg.engine, timeoutSeconds)
     try {
         withContext(Dispatchers.IO) {
             val language = Locale.forLanguageTag(cfg.language)
@@ -105,7 +106,7 @@ internal suspend fun initSystem(context: Context, cfg: EngineConfig): TextToSpee
  * A single in-flight utterance per instance. Rendering locally enables sample-accurate
  * pause/resume.
  */
-internal suspend fun systemSynthesis(tts: TextToSpeech, text: String, target: File) {
+internal suspend fun systemSynthesis(tts: TextToSpeech, text: String, target: File, timeoutSeconds: Int = 0) {
     val result = CompletableDeferred<Int>()
     val uid = target.name
     tts.setOnUtteranceProgressListener(
@@ -132,7 +133,9 @@ internal suspend fun systemSynthesis(tts: TextToSpeech, text: String, target: Fi
     )
     val start = tts.synthesizeToFile(text, Bundle(), target, uid)
     check(start == TextToSpeech.SUCCESS) { "系统引擎未接受朗读请求，请检查语音数据或尝试切换引擎" }
-    val outcome = withTimeoutOrNull(120000) { result.await() } ?: error("系统朗读超时，请尝试缩短分段")
+    val limit = timeoutSeconds.takeIf { it > 0 } ?: 120
+    val outcome = withTimeoutOrNull(limit * 1000L) { result.await() }
+        ?: error("系统朗读超时，可在「服务 → 语音合成」延长请求超时")
     check(outcome == TextToSpeech.SUCCESS && target.length() > 0) {
         when (outcome) {
             TextToSpeech.ERROR_NETWORK,

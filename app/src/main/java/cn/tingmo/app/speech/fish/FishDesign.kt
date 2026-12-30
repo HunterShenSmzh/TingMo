@@ -68,7 +68,7 @@ internal suspend fun Cloud.fishSamples(
         throw e
     }
     val result = try {
-        fish.design(cfg.fish.key, brief, sample, language, count)
+        fish.design(cfg.fish.key, brief, sample, language, count, cfg.ttsTimeoutSeconds)
     } catch (e: Exception) {
         if (e.notSubmitted()) {
             pending?.delete()
@@ -147,7 +147,7 @@ internal class FishDraft(
                 submitted = true
                 persist()
                 try {
-                    modelId = api.createPrivate(cfg.fish.key, name, clips, receipt)
+                    modelId = api.createPrivate(cfg.fish.key, name, clips, receipt, cfg.ttsTimeoutSeconds)
                 } catch (e: Exception) {
                     if (e.notSubmitted()) {
                         submitted = false

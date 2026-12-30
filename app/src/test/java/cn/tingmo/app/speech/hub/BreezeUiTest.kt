@@ -1,7 +1,6 @@
 package cn.tingmo.app
 
 import androidx.compose.ui.test.*
-import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.lifecycle.ViewModelProvider
 import java.net.InetAddress
 import okhttp3.mockwebserver.MockResponse
@@ -33,7 +32,7 @@ class BreezeUiTest {
         hub.shutdown()
     }
 
-    @get:Rule val ui = createAndroidComposeRule<MainActivity>()
+    @get:Rule val ui = returningReaderRule()
     private val vm
         get() = ViewModelProvider(ui.activity)[Reader::class.java]
 

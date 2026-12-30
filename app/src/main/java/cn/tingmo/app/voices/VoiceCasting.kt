@@ -50,7 +50,8 @@ class VoiceCasting(private val db: Library, private val api: Cloud, private val 
                     db.reserveVoice(ch.book, a.name, a.brief)
                 }
                 try {
-                    val voice = api.register(cfg.moss, a.name, VoiceSample(wav, "wav", (wav.size - 44L) / 48))
+                    val voice = api.register(cfg.moss, a.name,
+                        VoiceSample(wav, "wav", (wav.size - 44L) / 48), cfg.ttsTimeoutSeconds)
                     // Sample synthesis was already charged by its source.
                     db.bindDesigned(ch.book, a.name, cfg.moss, voice, null)
                 } catch (e: Exception) {

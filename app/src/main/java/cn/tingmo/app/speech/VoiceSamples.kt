@@ -69,7 +69,7 @@ internal suspend fun hubSample(
         val id = if (selected.isNotBlank()) "preset:$selected" else "hub:" + (modelId + "|" + body).digest()
         if (id in used) null else body to id
     } ?: error("没有可用的独立样音")
-    val session = HubSession(context, settings)
+    val session = HubSession(context, settings, timeoutSeconds = cfg.ttsTimeoutSeconds)
     val cost = HubSpeech.charge(words.characters(), modelId, design = selected.isBlank(), prices = cfg.prices)
     val pcm = cfg.meterSample(cost) {
         session.request(candidate.first, "sample|" + candidate.first.toString().digest()) {}

@@ -119,7 +119,11 @@ data class Cue(
     val hints: LineHints = LineHints(),
     val start: Int = -1,
     val dub: Dub? = null,
-)
+) {
+    /** Empty means continue the current track. "none" explicitly ends it. */
+    val scene get() = hints.scene
+    val score get() = hints.score
+}
 
 data class Page(val cast: List<Actor>, val lines: List<Cue>, val summary: String = "")
 
@@ -161,6 +165,10 @@ data class Options(
     val mimo: MiMoSettings = MiMoSettings(),
     val textOnly: Boolean = false,
     val autoMp3: Boolean = false,
+    val sceneHints: Boolean = false,
+    val scoreHints: Boolean = false,
+    val llmTimeoutSeconds: Int = 0,
+    val ttsTimeoutSeconds: Int = 0,
 ) {
     internal fun pronunciations() =
         (bookPronunciations + Script.dictionary(dict))

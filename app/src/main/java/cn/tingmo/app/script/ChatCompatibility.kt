@@ -28,7 +28,10 @@ internal object ChatCompatibility {
             .put(if (open && endpoint.modernLimit) "max_completion_tokens" else "max_tokens", max)
             .apply {
                 if (system.isNotEmpty()) put("system", system.joinToString("\n\n"))
-                if (type == TextApi.MIMO) put("thinking", JSONObject().put("type", "disabled"))
+                if (type == TextApi.MIMO) {
+                    val think = source.optJSONObject("thinking")?.optString("type") == "enabled"
+                    put("thinking", JSONObject().put("type", if (think) "enabled" else "disabled"))
+                }
                 if (open && endpoint.jsonMode)
                     put("response_format", JSONObject().put("type", "json_object"))
                 if (endpoint.temperature && source.has("temperature"))
@@ -109,6 +112,7 @@ internal object ChatCompatibility {
                     request,
                     cfg.llmName,
                     if (type == TextApi.ANTHROPIC) config.version else null,
+                    timeoutSeconds = cfg.llmTimeoutSeconds,
                 )
             } catch (e: Exception) {
                 if (reserved != null && e.notSubmitted()) cfg.allowance?.settle(reserved, 0.0)

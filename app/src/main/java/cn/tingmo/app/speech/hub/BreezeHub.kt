@@ -134,13 +134,14 @@ internal class AudioCppHub(address: String, private val pollMs: Long = 1200) {
         data: ByteArray? = null,
         wav: Boolean = false,
         limit: Int = 1024 * 1024,
+        timeoutSeconds: Int = 0,
     ): ByteArray = suspendCancellableCoroutine { cont ->
         val request =
             Request.Builder()
                 .url(base.newBuilder().addPathSegments("api/" + path).build())
                 .header("Host", origin.host + ":" + origin.port)
         if (data != null) request.post(HubPost(data, wav))
-        val call = client.newCall(request.build())
+        val call = client.withModelTimeout(timeoutSeconds).newCall(request.build())
         cont.invokeOnCancellation { call.cancel() }
         call.enqueue(
             object : Callback {
@@ -301,17 +302,26 @@ internal class AudioCppHub(address: String, private val pollMs: Long = 1200) {
         return (task.opt("id") as? String).orEmpty().also(::requireIdentifier)
     }
 
-    suspend fun awaitTask(id: String, modelId: String, report: (String) -> Unit = {}): JSONObject {
+    suspend fun awaitTask(
+        id: String, modelId: String, timeoutSeconds: Int = 0, report: (String) -> Unit = {},
+    ): JSONObject {
         requireIdentifier(id)
         requireIdentifier(modelId)
-        val started = System.nanoTime()
+        // The Hub acknowledges submissions immediately. Bound the whole queue + inference
+        // wait, including a stalled poll, and keep the ticket available for resume.
+        val limit = timeoutSeconds.takeIf { it in 1..MAX_MODEL_TIMEOUT_SECONDS } ?: 15 * 60
+        return withTimeoutOrNull(limit * 1000L) {
+            pollTask(id, modelId, report, timeoutSeconds)
+        } ?: error("等待 Hub 超时，可继续制作取回结果")
+    }
+
+    private suspend fun pollTask(
+        id: String, modelId: String, report: (String) -> Unit, timeoutSeconds: Int,
+    ): JSONObject {
         var state = ""
         while (true) {
             currentCoroutineContext().ensureActive()
-            check((System.nanoTime() - started) / 1_000_000 < 15 * 60_000) {
-                "等待 Hub 超过 15 分钟，可继续制作取回结果"
-            }
-            val task = JSONObject(fetch("tasks/" + id).decodeToString())
+            val task = JSONObject(fetch("tasks/$id", timeoutSeconds = timeoutSeconds).decodeToString())
             check(
                 task.opt("id") == id && (!task.has("modelId") || task.opt("modelId") == modelId)
             ) {
@@ -346,38 +356,40 @@ internal class AudioCppHub(address: String, private val pollMs: Long = 1200) {
         }
     }
 
-    suspend fun history(modelId: String, id: String, part: String): ByteArray {
+    suspend fun history(modelId: String, id: String, part: String, timeoutSeconds: Int = 0): ByteArray {
         requireIdentifier(modelId)
         requireIdentifier(id)
         requireIdentifier(part)
-        return fetch("history/$modelId/$id/$part", limit = MAX_HUB_FILE)
+        return fetch("history/$modelId/$id/$part", limit = MAX_HUB_FILE, timeoutSeconds = timeoutSeconds)
     }
 
-    suspend fun result(id: String): JSONObject {
+    suspend fun result(id: String, timeoutSeconds: Int = 0): JSONObject {
         requireIdentifier(id)
         // ASR, separation and gen results use JSON (possibly multiple base64 WAVs).
-        val raw = fetch("tasks/$id/result", limit = 48 * 1024 * 1024)
+        val raw = fetch("tasks/$id/result", limit = 48 * 1024 * 1024, timeoutSeconds = timeoutSeconds)
         return withContext(Dispatchers.Default) { JSONObject(raw.decodeToString()) }
     }
 
     suspend fun awaitAudio(id: String, report: (String) -> Unit = {}): Pcm =
-        awaitAudio(id, BREEZE_MODEL, report)
+        awaitAudio(id, BREEZE_MODEL, report = report)
 
-    suspend fun awaitAudio(id: String, modelId: String, report: (String) -> Unit = {}): Pcm {
-        awaitTask(id, modelId, report)
+    suspend fun awaitAudio(
+        id: String, modelId: String, timeoutSeconds: Int = 0, report: (String) -> Unit = {},
+    ): Pcm {
+        awaitTask(id, modelId, timeoutSeconds, report)
         report("下载 Hub 音频")
         // Vevo 2 provides a TTS route but the Hub classifies it as "other".
         // It never creates a TTS history entry, including on zero_shot_tts.
         val bytes =
             if (modelId == "vevo2") {
-                val obj = result(id)
+                val obj = result(id, timeoutSeconds)
                 val encoded =
                     (obj.opt("audio") as? String)?.takeIf { it.isNotBlank() }
                         ?: (obj.optJSONArray("named_audio_outputs")?.optJSONObject(0)?.opt("audio")
                             as? String)
                         ?: error("Hub 任务没有返回音频")
                 withContext(Dispatchers.Default) { hubDecodeAudio(encoded) }
-            } else history(modelId, id, "audio")
+            } else history(modelId, id, "audio", timeoutSeconds)
         return withContext(Dispatchers.Default) { hubPcm(bytes) }
     }
 }

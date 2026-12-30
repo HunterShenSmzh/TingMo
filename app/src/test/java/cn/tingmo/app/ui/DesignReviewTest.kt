@@ -3,7 +3,6 @@ package cn.tingmo.app
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import androidx.compose.ui.test.*
-import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.lifecycle.ViewModelProvider
 import java.io.File
 import org.junit.*
@@ -30,7 +29,7 @@ internal fun captureWithDialog(frame: android.view.View): Bitmap {
 @Config(sdk = [35], qualifiers = "zh-rCN-w392dp-h814dp-normal-long-port-240dpi")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class DesignReviewTest {
-    @get:Rule val ui = createAndroidComposeRule<MainActivity>()
+    @get:Rule val ui = returningReaderRule()
     private val vm
         get() = ViewModelProvider(ui.activity)[Reader::class.java]
 

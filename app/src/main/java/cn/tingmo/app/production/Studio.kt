@@ -266,6 +266,15 @@ class Studio(
         if (ch.queue == REVIEWED_AUDIO) db.ensureVoice(ch, cfg, false)
         else ChapterMarking(db, api, ch, cfg, rules, units, lines, ::reportStep).finish(complete)
         if (ch.queue == 1 && !ch.listeningLanguage.enabled) return
+        // A capped queue must reserve narration before spending any budget on an optional mix.
+        fun arrange() {
+            if (only == 0 && throughCue == 0 && ch.queue != 1 &&
+                !cfg.textOnly && cfg.singleVoice.isBlank()) {
+                (db.sampleContext as? TingMo)?.immersion?.director?.arrange(ch, cfg)
+            }
+        }
+        val capped = (cfg.allowance?.cap ?: 0.0) > 0.0
+        if (!capped) arrange()
         val retake =
             if (only == 0) null
             else {
@@ -322,7 +331,10 @@ class Studio(
             }
         }
         if (silent.isNotEmpty()) audio.silence(ch, silent, retake)
-        if (missing.isEmpty()) return
+        if (missing.isEmpty()) {
+            if (capped) arrange()
+            return
+        }
         val byReader = forCast.groupBy { routing[it.role] }
         val prepared = mutableMapOf<Options, Pair<Options, Map<String, Actor>>>()
         suspend fun resolveCast(cfg: Options, settings: Options, forCast: List<Cue>): Map<String, Actor> =
@@ -410,5 +422,6 @@ class Studio(
             }
             completed += part.size
         }
+        if (capped) arrange()
     }
 }

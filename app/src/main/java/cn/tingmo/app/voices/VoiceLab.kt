@@ -136,7 +136,7 @@ fun VoiceLab(
             val label = name.trim()
             job(title) {
                 result = vm.io {
-                    val d = vm.app.api.design(key, desc, words, save)
+                    val d = vm.app.api.design(key, desc, words, save, vm.options.ttsTimeoutSeconds)
                     val saved = d.voice?.let { it.copy(name = label.ifBlank { it.name }) }
                     if (saved != null) vm.db.rememberVoices(key, listOf(saved), label = label)
                     d.copy(voice = saved)
@@ -262,7 +262,7 @@ fun VoiceLab(
                         val label = registrationName.trim()
                         job("上传并注册到 MOSS") {
                             val voice = vm.io {
-                                vm.app.api.register(key, label, f).also {
+                                vm.app.api.register(key, label, f, vm.options.ttsTimeoutSeconds).also {
                                     vm.db.rememberVoices(key, listOf(it), label = label)
                                 }
                             }

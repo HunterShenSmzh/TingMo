@@ -269,9 +269,9 @@ object FishSpeech : SpeechProvider, StreamingSpeech {
             val key = id.removePrefix("shelf:")
             val words = checkNotNull(shelf.entry(key)) { "请重新选择本机音色" }.words
             val wav = shelf.resolve(key, options, api)
-            return api.fish.synthesize(options.fish, request.body, wav, words)
+            return api.fish.synthesize(options.fish, request.body, wav, words, options.ttsTimeoutSeconds)
         }
-        return api.fish.synthesize(options.fish, request.body)
+        return api.fish.synthesize(options.fish, request.body, timeoutSeconds = options.ttsTimeoutSeconds)
     }
 
     override suspend fun stream(api: Cloud, request: SpeechRequest, options: Options, gate: RequestGate,

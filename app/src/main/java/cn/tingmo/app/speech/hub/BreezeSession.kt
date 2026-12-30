@@ -159,12 +159,13 @@ internal constructor(
     private val context: Context,
     private val settings: HubSettings,
     private val hub: AudioCppHub = AudioCppHub(settings.address),
+    timeoutSeconds: Int = 0,
 ) {
     private val tickets = context.getSharedPreferences("breeze-tickets", 0)
     private val references = HubReferences(context)
     private val uploaded = mutableMapOf<String, Pair<String, String>>()
     private var instance: HubInstance? = null
-    private var options = Options(provider = HubSpeech, hub = settings)
+    private var options = Options(provider = HubSpeech, hub = settings, ttsTimeoutSeconds = timeoutSeconds)
     private var cloud: Cloud? = null
     internal var onDesign: (Charge) -> Unit = {}
     internal fun configureSources(api: Cloud, cfg: Options) {
@@ -179,7 +180,7 @@ internal constructor(
     ) { source, body, report ->
         // A design must have its own instance, ticket and history, even on the same Hub.
         val config = HubSettings(address = settings.address, instance = source.id, modelId = source.modelId)
-        val designer = HubSession(context, config, hub)
+        val designer = HubSession(context, config, hub, options.ttsTimeoutSeconds)
         designer.instance = source
         val cost = HubSpeech.charge(body.getString("text").characters(), source.modelId, true, prices = options.prices)
         options.copy(sampleReceipt = onDesign).meterSample(cost) {
@@ -232,7 +233,7 @@ internal constructor(
                 }
         currentCoroutineContext().ensureActive()
         try {
-            val wave = hub.awaitAudio(id, settings.modelId, report)
+            val wave = hub.awaitAudio(id, settings.modelId, options.ttsTimeoutSeconds, report)
             tickets.edit().remove(token).apply()
             return wave
         } catch (e: Exception) {

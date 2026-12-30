@@ -5,7 +5,11 @@
 
 听墨是一款轻量的 Android 阅读与听书应用，支持**全自动多角色配音**，能为旁白和每个角色选声，把整套小说变成可离线收听的有声书。你可以从当前页开始边听边配，听到下一卷，熟悉的角色依然是熟悉的声音。
 
-**[下载 Android 正式版](https://github.com/HunterShenSmzh/TingMo/releases/latest)**（Android 8.0 及以上） · [使用指南](docs/guide.md) · [配置服务](docs/guide.md#服务与阅读) · [角色选声](docs/automatic-casting.md)
+**沉浸音效系统**支持自动编排全书的音效与 BGM，配套资源包提供 2,000 条音效与配乐。点击下方试听即可听到效果。
+
+[![试听《两个铜子》 · 50 秒 · MossTTS 合成](docs/audio/two-coppers.svg)](docs/audio/two-coppers.mp3?raw=true)
+
+**[下载 APK](https://github.com/HunterShenSmzh/TingMo/releases/latest)**（Android 8.0+） · [安装音效包](docs/guide.md#安装沉浸音效包) · [使用指南](docs/guide.md) · [服务配置](docs/guide.md#服务与阅读)
 
 <p align="center">
   <a href="docs/screenshots/shelf.png"><img src="docs/screenshots/shelf.png" width="32%" alt="书架上有 7 本单书和一个系列文件夹，顶部可分别继续阅读和收听"></a>
@@ -33,8 +37,27 @@
 | 用一个声音读原文 | 粘贴文本或制作整书时选[原文直读](docs/guide.md#原文直读)，本机分句，不调用语言模型 | 语音合成服务 |
 | 让每个角色有自己的声音 | 在「制作有声书」选[自动配音](docs/guide.md#整书制作)，也可以先做台本 | 语言模型和语音合成服务 |
 
-- **边听边配**　在[连播设置](docs/guide.md#连续收听)里开启自动合成，设置提前准备的章数和累计费用上限。要自动制作下一卷，开启跨卷连续播放，把合成范围选为「全系列」。
+- **边听边配**　点播放器里的「[连播](docs/guide.md#连续收听)」开启自动合成，设置提前准备的章数和累计费用上限。要自动制作下一卷，开启跨卷连续播放，把合成范围选为「全系列」。
 - **按自己的节奏听**　点倍速按钮可单独调[句间停顿](docs/pacing.md#句间停顿)。如果 2 倍速时两句接得太紧，可以从 400 毫秒试起。睡前可以定时停止，或指定听完几章再停。
+
+## 让声音跟着剧情走
+
+听听[《两个铜子》](docs/audio/two-coppers.mp3?raw=true)里近在耳边的马蹄声，还有河对岸渐渐远去的马车。
+
+播放器会标出正在播放的曲目和刚触发的音效。点顶部的波形图标，可以分别调节音效、配乐和环境音的音量，也能一键切回纯人声。
+
+<p align="center">
+  <a href="docs/screenshots/immersive-player.png"><img src="docs/screenshots/immersive-player.png" width="32%" alt="当前台词旁显示配乐和触发的音效"></a>
+  <a href="docs/screenshots/immersive-mix.png"><img src="docs/screenshots/immersive-mix.png" width="32%" alt="在声音混合中分别调节音效、背景音乐和环境音"></a>
+  <a href="docs/screenshots/immersive-tracks.png"><img src="docs/screenshots/immersive-tracks.png" width="32%" alt="按句查看、试听和编辑章节音效"></a>
+</p>
+
+**[音效包](docs/guide.md#安装沉浸音效包)约 404 MB，按需安装。** 只听人声可以跳过。打开「设置 → 服务 → 沉浸音效」，任选一种方式安装。
+
+- **应用内下载**　点「下载」，听墨会自动校验并安装。
+- **手动导入**　从 [GitHub Releases](https://github.com/HunterShenSmzh/TingMo/releases) 找到与 APK 同一版本的附件（Assets），下载 `TingMo-Immersive-v2.zip`。点「导入」或「更换」，选择整个 ZIP 一次即可，**无需解压**。
+
+看到「资源包」旁显示 **v2** 后，打开想听的音轨。默认使用本地匹配。开启「AI 编排」后，听墨会用已保存的语言模型为整章安排声音，另计用量。在「制作有声书 → 音效」里可以[逐句调整](docs/immersion.md#生成和编辑音效)，无需重做配音。
 
 ## 给旁白和角色选声音
 
@@ -46,7 +69,7 @@
   <a href="docs/screenshots/narrator.png"><img src="docs/screenshots/narrator.png" width="32%" alt="单独为旁白指定 BreezeTTS 2 和样音来源"></a>
 </p>
 
-- **自动选声**　听墨先沿用已绑定的音色，再给新角色选声。角色卡片用橙色标出手动选择，青绿色表示自动分配，灰色表示未绑定。[系列角色档案](docs/guide.md#系列书架与角色库)可以跨卷复用音色、别名和读音。
+- **[自动选声](docs/automatic-casting.md)**　听墨先沿用已绑定的音色，再给新角色选声。角色卡片用橙色标出手动选择，青绿色表示自动分配，灰色表示未绑定。[系列角色档案](docs/guide.md#系列书架与角色库)可以跨卷复用音色、别名和读音。
 - **只换旁白**　例如全书默认用 MOSS，在旁白卡片上打开[独立朗读模型](docs/automatic-casting.md#给一个角色单独选朗读模型)，改用 BreezeTTS 2。这个选择只对本书的旁白生效，其他人物和新角色继续用 MOSS。已有录音保留到手动重配。
 - **单独选样音来源**　用 MiMo、Fish 免费接口或自定义接口制作样音，再交给[支持参考音的模型](docs/automatic-casting.md#分开选样音和正文模型)朗读。选用在线音色时，首次试听或配音会按需取得参考音，保存在本机，换模型也能复用。
 
@@ -62,6 +85,9 @@
 - **中断后继续**　在「制作队列」点「继续制作」，只补缺失的录音。整书制作和连续收听可自动跳过目录、版权页等非正文。
 - **节省空间**　在统计页查看音频占用、读听时长和费用，点「选书转 MP3」批量压缩。也可在「设置 → 制作」开启[每章完成后自动转 MP3](docs/guide.md#压缩录音)，默认关闭。两种方式都会在校验通过后删除不再使用的 WAV。
 - **带到其他播放器**　可按章分享 MP3 或 WAV，也可以把整本书或系列[导出为 M4B、AAC 或 MP3](docs/guide.md#导出有声书)，附带字幕和章节时间表。
+- **自己选导出音轨**　默认只导出人声。导入音效包后，可以分别加入动作音效、环境音和背景音乐。混音在本机完成，原始录音保持不变。
+
+首次启动时确认一次[用户协议](app/src/main/assets/user-agreement.txt)。每次导出或分享音频时，需再次确认**仅用于非商业用途**。
 
 ## 支持的格式和服务
 
@@ -71,6 +97,8 @@
 | [网络书源](docs/guide.md#书源与翻译听书) | 手动添加同站 HTTPS 静态文字规则，应用不预置书源 |
 | 台本与翻译 | DeepSeek、[小米 MiMo](docs/guide.md#小米-mimo)、兼容 OpenAI Chat Completions 或 Anthropic Messages 的接口。旁白和对白可以分别指定语言 |
 | 语音合成 | MOSS、[小米 MiMo](docs/guide.md#小米-mimo)、[Fish Audio](docs/guide.md#fish-audio)、[AudioCppHub](docs/AudioCppHub.md)（含 [BreezeTTS 2](docs/BreezeTTS.md)）和[自定义 HTTP 接口](docs/自定义接口.md) |
+
+本地模型响应慢时，可在「设置 → 服务」分别调整语言模型和语音合成的[请求超时](docs/guide.md#服务与阅读)，最长 60 分钟。
 
 **数据与费用**　书库、台本和录音保存在设备上。系统朗读是否联网取决于语音引擎。使用模型时，所选服务会收到必要的正文、角色资料或参考音，可能产生费用。请只使用有权处理的文字和声音，提交前核对服务地址。[用量估算](docs/计费.md) · [隐私与问题反馈](SECURITY.md)
 
@@ -92,8 +120,12 @@ Windows PowerShell 使用 `.\gradlew.bat :app:assembleDebug`。调试包位于 `
 
 ## 许可证
 
-听墨的原创代码和文档采用 [No Claude Copyleft 1.0](LICENSE)。[GPLv3 全文](LICENSE-GPLv3.txt) 是该许可第 2 条引用的基础条款。本版本不单独提供 GPLv3 授权。
+**用听墨制作的有声书仅限非商业用途，纯人声也一样。** 可以自己听，在取得相应授权后也可以免费分享。未经另行书面许可，不得售卖、设置付费章节或会员专享、收取广告分成或承接付费代制。
 
-本许可不向 Anthropic 及第 3 条列出的其他主体授权。独立使用 Claude 工具本身不会使你失去授权。分发项目时，请遵守第 4 条关于保留许可声明和转交材料的规定。
+- [用户协议](app/src/main/assets/user-agreement.txt)适用于使用听墨制作有声书。自备音色、使用本地模型或第三方接口都适用。自己支付合成费用不等于商用。
+- [音频资源非商业许可](AUDIO-LICENSE.md)单独覆盖沉浸音效包、《两个铜子》试听音频及使用这些声音的成品。即使用其他软件混音，也须遵守这份许可。
+- [软件许可](LICENSE)采用 No Claude Copyleft 1.1（听墨）。源码公开，允许按许可修改和再分发，修改版同样不得用于商业有声书制作。分发时须保留许可和协议并提示用途限制。[GPLv3 全文](LICENSE-GPLv3.txt)是第 2 条引用的基础条款，本版本不单独提供 GPLv3 授权。
 
-[第三方组件](THIRD_PARTY_NOTICES.md)保留各自的许可证。仓库不含模型权重、小说、参考人声或服务凭据。
+软件许可不向 Anthropic 及第 3 条列出的其他主体授权。独立使用 Claude 工具本身不会使你失去授权。
+
+[第三方组件](THIRD_PARTY_NOTICES.md)保留各自的许可证。参见[试听素材来源](THIRD_PARTY_NOTICES.md#readme-试听两个铜子)。仓库不含模型权重、私人书库、参考人声或服务凭据。

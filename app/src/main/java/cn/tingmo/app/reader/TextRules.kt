@@ -238,7 +238,14 @@ internal fun typesetFiltered(
         .getOrElse { typeset(title, body, style, dp, sp, highlight) }
 }
 
-internal fun List<TextRule>.forSpeech(cue: Cue): Cue {
+/** Keep all playback metadata outside the TTS model, including custom provider templates. */
+internal fun Cue.withoutSoundTracks(): Cue {
+    if (scene.isEmpty() && score.isEmpty() && !hints.keepScene && !hints.keepScore) return this
+    return copy(hints = hints.copy(scene = "", score = "", keepScene = false, keepScore = false))
+}
+
+internal fun List<TextRule>.forSpeech(source: Cue): Cue {
+    val cue = source.withoutSoundTracks()
     if (cue.speech.isNotBlank()) return cue
     cue.dub?.let { draft ->
         return cue.copy(

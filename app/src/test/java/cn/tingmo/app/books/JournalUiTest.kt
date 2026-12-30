@@ -1,7 +1,6 @@
 package cn.tingmo.app
 
 import androidx.compose.ui.test.*
-import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.lifecycle.ViewModelProvider
 import org.junit.*
 import org.junit.runner.RunWith
@@ -12,7 +11,7 @@ import org.robolectric.annotation.*
 @Config(sdk = [35], qualifiers = "zh-rCN-w412dp-h860dp-normal-long-port-420dpi")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class JournalUiTest {
-    @get:Rule val ui = createAndroidComposeRule<MainActivity>()
+    @get:Rule val ui = returningReaderRule()
     private val vm
         get() = ViewModelProvider(ui.activity)[Reader::class.java]
 

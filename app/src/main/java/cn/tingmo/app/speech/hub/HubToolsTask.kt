@@ -197,7 +197,7 @@ internal suspend fun receiveHubTool(
     id: String,
     report: (String) -> Unit = {},
 ): HubToolResult {
-    hub.awaitTask(id, model.id, report)
+    hub.awaitTask(id, model.id, report = report)
     report("读取结果")
     val data = hub.result(id)
     return withContext(Dispatchers.Default) { hubToolResult(model, data) }

@@ -1,6 +1,6 @@
 # 第三方组件与参考
 
-[项目许可证](LICENSE)适用于听墨原创部分。下列组件保留各自的声明。依赖版本以 [Android 构建文件](app/build.gradle.kts) 和 [根构建文件](build.gradle.kts) 为准。
+[项目许可证](LICENSE)适用于听墨的原创代码和文档。沉浸音效包和试听音频适用独立的[音频资源非商业许可](AUDIO-LICENSE.md)。下列组件保留各自的声明。依赖版本以 [Android 构建文件](app/build.gradle.kts) 和 [根构建文件](build.gradle.kts) 为准。
 
 ## 构建与运行
 
@@ -23,3 +23,7 @@ OkHttp 包内的 `publicsuffixes.gz` 根据 [Public Suffix List](https://publics
 - [AudioCppHub 协议](docs/hub-protocol.md)说明了测试用模型字段的来源。测试数据只包含接口字段和取值约束。外部服务和模型由用户自行配置，使用时遵守对应服务及模型的条款。
 - [播放间隔与响度](docs/pacing.md)记录了响度测量参考与听墨采用的参数。
 - `app/src/test/resources/silence.mp3` 是供单元测试使用的静音片段。
+
+## README 试听《两个铜子》
+
+[50 秒试听](docs/audio/two-coppers.mp3?raw=true)使用原创故事，旁白和角色人声由 MossTTS 合成。配乐[《越过千峰》](docs/music-credits.md)、雨声、马蹄、马车、近场爆炸和石块坍塌声均由 OpenAI Sound 生成。试听适用[音频资源非商业许可](AUDIO-LICENSE.md)，不打入 APK。
