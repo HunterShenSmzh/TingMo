@@ -7,7 +7,7 @@
 
 **沉浸音效系统**支持自动编排全书的音效与 BGM，配套资源包提供 2,000 条音效与配乐。点击下方试听即可听到效果。
 
-[![试听《两个铜子》 · 50 秒 · MossTTS 合成](docs/audio/two-coppers.svg)](https://cdn.jsdelivr.net/gh/HunterShenSmzh/TingMo@1.7.0/docs/audio/two-coppers.mp3)
+https://github.com/user-attachments/assets/27250634-8cbb-4659-9a3a-d46ccd726d37
 
 **[下载 APK](https://github.com/HunterShenSmzh/TingMo/releases/latest)**（Android 8.0+） · [安装音效包](docs/guide.md#安装沉浸音效包) · [使用指南](docs/guide.md) · [服务配置](docs/guide.md#服务与阅读)
 
