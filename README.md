@@ -7,7 +7,7 @@
 
 **沉浸音效系统**支持自动编排全书的音效与 BGM，配套资源包提供 2,000 条音效与配乐。点击下方试听即可听到效果。
 
-[![试听《两个铜子》 · 50 秒 · MossTTS 合成](docs/audio/two-coppers.svg)](docs/audio/two-coppers.mp3?raw=true)
+[![试听《两个铜子》 · 50 秒 · MossTTS 合成](docs/audio/two-coppers.svg)](https://cdn.jsdelivr.net/gh/HunterShenSmzh/TingMo@1.7.0/docs/audio/two-coppers.mp3)
 
 **[下载 APK](https://github.com/HunterShenSmzh/TingMo/releases/latest)**（Android 8.0+） · [安装音效包](docs/guide.md#安装沉浸音效包) · [使用指南](docs/guide.md) · [服务配置](docs/guide.md#服务与阅读)
 
@@ -42,7 +42,7 @@
 
 ## 让声音跟着剧情走
 
-听听[《两个铜子》](docs/audio/two-coppers.mp3?raw=true)里近在耳边的马蹄声，还有河对岸渐渐远去的马车。
+听听[《两个铜子》](https://cdn.jsdelivr.net/gh/HunterShenSmzh/TingMo@1.7.0/docs/audio/two-coppers.mp3)里近在耳边的马蹄声，还有河对岸渐渐远去的马车。
 
 播放器会标出正在播放的曲目和刚触发的音效。点顶部的波形图标，可以分别调节音效、配乐和环境音的音量，也能一键切回纯人声。
 

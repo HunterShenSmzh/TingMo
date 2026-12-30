@@ -26,4 +26,4 @@ OkHttp 包内的 `publicsuffixes.gz` 根据 [Public Suffix List](https://publics
 
 ## README 试听《两个铜子》
 
-[50 秒试听](docs/audio/two-coppers.mp3?raw=true)使用原创故事，旁白和角色人声由 MossTTS 合成。配乐[《越过千峰》](docs/music-credits.md)、雨声、马蹄、马车、近场爆炸和石块坍塌声均由 OpenAI Sound 生成。试听适用[音频资源非商业许可](AUDIO-LICENSE.md)，不打入 APK。
+[50 秒试听](https://cdn.jsdelivr.net/gh/HunterShenSmzh/TingMo@1.7.0/docs/audio/two-coppers.mp3)使用原创故事，旁白和角色人声由 MossTTS 合成。配乐[《越过千峰》](docs/music-credits.md)、雨声、马蹄、马车、近场爆炸和石块坍塌声均由 OpenAI Sound 生成。试听适用[音频资源非商业许可](AUDIO-LICENSE.md)，不打入 APK。
