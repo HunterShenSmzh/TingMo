@@ -37,6 +37,7 @@ globalThis.window = { tingmo: { call: (...args) => bridge(...args) } }
 const { production } = await import('../ui/production.mjs')
 
 function start(prefs, options = {}) {
+  const { restoredTasks, run = true, ...settings } = options
   const jobs = production({
     prefs,
     book: () => null,
@@ -48,11 +49,11 @@ function start(prefs, options = {}) {
     updated() {},
     flush: async () => true,
     savePrefs: async () => {},
-    ...options,
+    ...settings,
   })
-  jobs.restore()
+  jobs.restore(restoredTasks)
   element('.queueIndicator').onclick()
-  const task = element('.queueToggle').onclick()
+  const task = run ? element('.queueToggle').onclick() : undefined
   return { jobs, task }
 }
 const saved = () => ({
@@ -318,4 +319,219 @@ test('stopping while the online quote loads prevents both confirmation and dispa
   await closing
   assert.deepEqual(calls, [])
   assert.equal(prefs.production.chapter, 2)
+})
+
+for (const mode of [
+  'transport',
+  'provider',
+  'refusal',
+  'saved-response',
+  'parallel',
+  'group-fallback',
+]) {
+  test('online speech recovery: ' + mode, async () => {
+    const prefs = {
+      production: {
+        book: 4,
+        title: '第一卷',
+        first: 1,
+        last: 1,
+        chapter: 1,
+        directVoice: '在线 · 测试',
+        limit: 1,
+      },
+    }
+    const parallel = mode === 'parallel'
+    const data = {
+      book: { id: 4 },
+      chapter: 1,
+      cues: (parallel ? [1, 2, 3, 4] : [1, 2, 3]).map((id) => ({
+        id,
+        text: '句子' + id,
+        role: '旁白',
+      })),
+    }
+    const other = {
+      book: 5,
+      title: '第二卷',
+      first: 1,
+      last: 1,
+      chapter: 1,
+      directVoice: '在线 · 测试',
+    }
+    prefs.laterTasks = [other]
+    const calls = [],
+      reviews = []
+    let persisted,
+      lost = true,
+      approve = true
+    bridge = async (method, p) => {
+      assert.equal(method, 'open')
+      assert.equal(p.book, 4)
+      return structuredClone(data)
+    }
+    window.tingmo.metered = async (method, p) => {
+      if (method === 'speakGroup') {
+        assert.equal(mode, 'group-fallback')
+        calls.push('group')
+        assert.deepEqual(
+          persisted[0].pendingSpeech.at(-1).cues.map(({ id }) => id),
+          p.items.map(({ id }) => id),
+        )
+        return { value: null, costMicros: 0 }
+      }
+      assert.equal(method, 'speakCue')
+      assert.ok(
+        persisted[0].pendingSpeech.some((row) => row.cues.some((cue) => cue.id === p.id)),
+        'checkpoint before dispatch',
+      )
+      calls.push(p.id)
+      if (p.id === 2 && lost) {
+        if (mode === 'refusal') return { error: 'limit', status: 429, costMicros: 0 }
+        if (mode === 'provider')
+          return { error: 'timeout', outcomeUnknown: true, costMicros: 100000 }
+        if (mode === 'saved-response') data.cues[1].current = 'recorded-2'
+        throw Error('IPC response lost after provider accepted')
+      }
+      data.cues[p.id - 1].current = 'recorded-' + p.id
+      return { value: { current: 'recorded-' + p.id }, costMicros: 100000 }
+    }
+    const options = {
+      voices: () => ['在线 · 测试'],
+      services: {
+        refresh: async () => ({}),
+        estimate: (lines) => ({
+          revision: 1,
+          host: 'voice.invalid',
+          cost: lines.length * 0.1,
+          characters: lines.length * 3,
+        }),
+        speechPolicy: () =>
+          parallel
+            ? { protocol: 'moss', concurrency: 3 }
+            : mode === 'group-fallback'
+              ? { merge: true }
+              : {},
+      },
+      getSpeech: (line) => ({ voice: '在线 · 测试', text: line.text, pauseMs: 0 }),
+      ask: async (title, details) => {
+        reviews.push({ title, details })
+        return approve
+      },
+      saveTasks: async (tasks) => {
+        persisted = JSON.parse(JSON.stringify(tasks))
+      },
+    }
+    try {
+      await start(prefs, options).task
+      const before = parallel ? [1, 2, 3] : mode === 'group-fallback' ? ['group', 1, 2] : [1, 2]
+      assert.deepEqual(calls, before)
+      const spend =
+        parallel || mode === 'group-fallback' ? 300000 : mode === 'refusal' ? 100000 : 200000
+      assert.equal(persisted[0].spent, spend)
+      assert.equal(data.cues[0].current, 'recorded-1')
+      assert.deepEqual(persisted[1], other)
+      if (mode === 'refusal') assert.equal(persisted[0].pendingSpeech, undefined)
+      else
+        assert.deepEqual(
+          persisted[0].pendingSpeech.map((row) => row.cues.map((cue) => cue.id)),
+          [[2]],
+        )
+      lost = false
+      const reload = start({}, { ...options, restoredTasks: persisted, run: false })
+      assert.deepEqual(calls, before)
+      if (mode !== 'refusal') assert.match(element('.queueStatus').textContent, /第 2 句/)
+      reviews.length = 0
+      approve = false
+      await element('.queueToggle').onclick()
+      assert.deepEqual(calls, before)
+      if (['refusal', 'saved-response'].includes(mode)) {
+        assert.doesNotMatch(reviews[0].details, /上次请求结果未确认/)
+        assert.equal(persisted[0].pendingSpeech, undefined)
+      } else {
+        assert.match(reviews[0].details, /第 2 句/)
+        assert.match(reviews[0].details, /voice\.invalid/)
+        assert.doesNotMatch(reviews[0].details, /第 3 句|第 4 句/)
+      }
+      assert.equal(persisted[0].spent, spend)
+      approve = true
+      await element('.queueToggle').onclick()
+      assert.deepEqual(
+        calls,
+        parallel
+          ? [1, 2, 3, 2, 4]
+          : mode === 'saved-response'
+            ? [1, 2, 3]
+            : mode === 'group-fallback'
+              ? ['group', 1, 2, 'group', 2, 3]
+              : [1, 2, 2, 3],
+      )
+      assert.equal(data.cues[0].current, 'recorded-1')
+      if (parallel) assert.equal(data.cues[2].current, 'recorded-3')
+      assert.deepEqual(persisted, [other])
+      await reload.jobs.settle()
+    } finally {
+      delete window.tingmo.metered
+    }
+  })
+}
+
+test('pause while persisting a dispatch records neither a sent cue nor a charge', async () => {
+  const checkpoint = Promise.withResolvers(),
+    release = Promise.withResolvers()
+  const prefs = {
+    production: {
+      book: 4,
+      title: '测试',
+      first: 1,
+      last: 1,
+      chapter: 1,
+      directVoice: '在线 · 测试',
+      limit: 1,
+    },
+  }
+  let persisted,
+    sent = 0
+  bridge = async (method) => {
+    assert.equal(method, 'open')
+    return { book: { id: 4 }, chapter: 1, cues: [{ id: 1, text: '测试', role: '旁白' }] }
+  }
+  window.tingmo.metered = async () => {
+    sent++
+    return { costMicros: 100000, value: { current: 'new' } }
+  }
+  try {
+    const { jobs, task } = start(prefs, {
+      voices: () => ['在线 · 测试'],
+      getSpeech: (cue) => ({ voice: '在线 · 测试', text: cue.text }),
+      services: {
+        refresh: async () => ({}),
+        estimate: (lines) => ({
+          revision: 1,
+          host: 'voice.invalid',
+          cost: lines.length * 0.1,
+          characters: lines.length,
+        }),
+      },
+      saveTasks: async (tasks) => {
+        persisted = JSON.parse(JSON.stringify(tasks))
+        if (persisted[0]?.pendingSpeech?.length) {
+          checkpoint.resolve()
+          await release.promise
+        }
+      },
+    })
+    await Promise.race([
+      checkpoint.promise,
+      task.then(() => assert.fail('missing dispatch checkpoint')),
+    ])
+    const closing = jobs.settle()
+    release.resolve()
+    await closing
+    assert.equal(sent, 0)
+    assert.equal(persisted[0].pendingSpeech, undefined)
+    assert.equal(persisted[0].spent, 0)
+  } finally {
+    delete window.tingmo.metered
+  }
 })

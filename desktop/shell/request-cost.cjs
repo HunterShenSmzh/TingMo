@@ -7,14 +7,16 @@ const requests = new AsyncLocalStorage()
 async function measure(action) {
   const holds = new Map()
   const result = await requests.run(holds, action)
-  const cost = [...holds.values()].reduce((a, b) => a + b, 0)
-  return { ...result, costMicros: cost }
+  const cost = [...holds.values()].reduce((a, b) => a + b.cost, 0)
+  const outcomeUnknown = result.error && [...holds.values()].some((hold) => hold.pending)
+  return { ...result, costMicros: cost, ...(outcomeUnknown ? { outcomeUnknown: true } : {}) }
 }
 function held(receipt) {
-  requests.getStore()?.set(receipt, receipt.cost)
+  requests.getStore()?.set(receipt, { cost: receipt.cost, pending: true })
 }
 function settled(receipt, actual) {
   const holds = requests.getStore()
-  if (holds?.has(receipt)) holds.set(receipt, actual?.cost ?? receipt.cost)
+  if (holds?.has(receipt))
+    holds.set(receipt, { cost: actual?.cost ?? receipt.cost, pending: false })
 }
 module.exports = { measure, held, settled }

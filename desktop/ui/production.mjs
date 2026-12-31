@@ -33,6 +33,31 @@ const online = (line) => line.voice?.startsWith('在线 · ')
 const missing = (lines, source, getSpeech) =>
   lines.filter((c) => !c.current).map((c) => getSpeech(c, source))
 const amount = (n) => Number(n.toFixed(6)) + ' 元'
+// Keep only request identity, not the text, voice samples or credentials.
+const unresolvedSpeech = (task) => {
+  const rows = task.pendingSpeech || []
+  if (!rows.length) return ''
+  return rows
+    .map(
+      (row) =>
+        '第 ' +
+        row.chapter +
+        ' 章 · 第 ' +
+        row.cues.map((cue) => cue.id).join('、') +
+        ' 句（' +
+        row.host +
+        '）',
+    )
+    .join('；')
+}
+const retryNotice = (task) => {
+  const unknown = unresolvedSpeech(task)
+  return unknown
+    ? '上次请求结果未确认：' +
+        unknown +
+        '。请先核对服务商记录；重新提交可能重复计费，已预留费用保留。'
+    : ''
+}
 
 export function production({
   notify,
@@ -97,6 +122,7 @@ export function production({
       Math.max(0, currentOrder.indexOf(queue.chapter)) +
       (queue.total ? queue.index / queue.total : 0)
     view.get('.queueStatus').textContent =
+      (!active && retryNotice(queue)) ||
       queue.error ||
       '第 ' +
         queue.chapter +
@@ -240,6 +266,47 @@ export function production({
     }
     meter.begin(queue.spent - (prior || 0))
     sync()
+  }
+  async function sendSpeech(method, params, group, checked) {
+    if (!window.tingmo.metered || !online(group[0].speech)) return meter.send(method, params)
+    const entry = {
+      chapter: queue.chapter,
+      cues: group.map(({ cue }) => ({ id: cue.id, prior: cue.replaces || null })),
+      host: services.estimate(group.map((line) => line.speech)).host || '在线语音服务',
+    }
+    const ids = new Set(entry.cues.map((cue) => cue.id))
+    // Replace only this dispatch's reviewed IDs. Other in-flight siblings
+    // keep their own identity, including if a grouped request falls back.
+    const replaced = []
+    const remaining = (queue.pendingSpeech || []).flatMap((row) => {
+      if (row.chapter !== entry.chapter || !row.cues.some((cue) => ids.has(cue.id))) return [row]
+      replaced.push({ ...row, cues: row.cues.filter((cue) => ids.has(cue.id)) })
+      const cues = row.cues.filter((cue) => !ids.has(cue.id))
+      return cues.length ? [{ ...row, cues }] : []
+    })
+    queue.pendingSpeech = [...remaining, entry]
+    const clear = () => {
+      queue.pendingSpeech = (queue.pendingSpeech || []).filter((row) => row !== entry)
+      if (!queue.pendingSpeech.length) delete queue.pendingSpeech
+    }
+    try {
+      await checkpoint()
+      if (pausing) throw Error('已暂停制作。')
+      group.forEach(checked)
+    } catch (e) {
+      // No request was made. Restore prior unresolved entries, preserving siblings.
+      clear()
+      if (replaced.length) queue.pendingSpeech = [...(queue.pendingSpeech || []), ...replaced]
+      throw e
+    }
+    try {
+      const result = await meter.send(method, params)
+      clear()
+      return result
+    } catch (e) {
+      if (!e.outcomeUnknown) clear()
+      throw e
+    }
   }
   async function network() {
     if (!monitor) return !pausing
@@ -521,11 +588,16 @@ export function production({
             expectedScript: editFields(data.beforeDirect?.get(cue.id) || cue),
           }
         })
-        const merged = await meter.send('speakGroup', {
-          ...scope,
-          items,
-          mp3: prefs.compressAudio && !queue.fallback,
-        })
+        const merged = await sendSpeech(
+          'speakGroup',
+          {
+            ...scope,
+            items,
+            mp3: prefs.compressAudio && !queue.fallback,
+          },
+          group,
+          checked,
+        )
         if (merged !== null) {
           if (merged.warning) notify(merged.warning)
           group.forEach((line, i) => completed(line, merged.items[i]))
@@ -536,16 +608,21 @@ export function production({
         if (pausing) return false
         checked(line)
         const { cue, speech } = line
-        const result = await meter.send(cue.replaces ? 'retakeCue' : 'speakCue', {
-          ...scope,
-          id: cue.id,
-          expected: cue.replaces,
-          expectedRole: queue.recast?.role,
-          expectedScript: cue.originalScript || editFields(data.beforeDirect?.get(cue.id) || cue),
-          ...(cue.originalScript ? { draft: editFields(cue), localRetake: true } : {}),
-          mp3: prefs.compressAudio && !queue.fallback,
-          speech,
-        })
+        const result = await sendSpeech(
+          cue.replaces ? 'retakeCue' : 'speakCue',
+          {
+            ...scope,
+            id: cue.id,
+            expected: cue.replaces,
+            expectedRole: queue.recast?.role,
+            expectedScript: cue.originalScript || editFields(data.beforeDirect?.get(cue.id) || cue),
+            ...(cue.originalScript ? { draft: editFields(cue), localRetake: true } : {}),
+            mp3: prefs.compressAudio && !queue.fallback,
+            speech,
+          },
+          [line],
+          checked,
+        )
         completed(line, result)
       }
       return true
@@ -580,6 +657,33 @@ export function production({
     /语言模型返回空标注|译稿语种|台本无法解析|台词编号、数量|译稿不完整|语言模型未返回有效 JSON/
   async function reviewRemaining() {
     const order = remaining(queue)
+    if (queue.pendingSpeech?.length) {
+      const remainingRows = []
+      const chapters = new Map()
+      for (const row of queue.pendingSpeech) {
+        if (!order.includes(row.chapter)) continue
+        if (!chapters.has(row.chapter))
+          chapters.set(
+            row.chapter,
+            await call('open', {
+              book: queue.book,
+              chapter: row.chapter,
+              mode: 'peek',
+              compact: true,
+              readOnly: true,
+            }),
+          )
+        const data = chapters.get(row.chapter)
+        const cues = row.cues.filter(({ id, prior }) => {
+          const cue = data.cues.find((cue) => cue.id === id)
+          return cue && (!cue.current || cue.current === prior)
+        })
+        if (cues.length) remainingRows.push({ ...row, cues })
+      }
+      if (remainingRows.length) queue.pendingSpeech = remainingRows
+      else delete queue.pendingSpeech
+      await checkpoint()
+    }
     const task = { ...queue, ranges: intervals(order), skipped: [] }
     const state = await services.refresh()
     const proposed =
@@ -634,12 +738,19 @@ export function production({
         amount(plan.total) +
         '。' +
         budget +
+        (retryNotice(queue) ? '\n' + retryNotice(queue) : '') +
         (queue.limit && used + plan.total > queue.limit
           ? '预估超过上限，将在额度不足时暂停。'
           : '') +
         (plan.noVoice ? '仍有 ' + plan.noVoice + ' 句缺少音色。' : '') +
         (details || '选声和改稿可能改变实际费用，已保存的结果会保留。'),
-      proposed ? '确认本批用量' : queue.reviewed ? '立即配音' : '继续制作',
+      queue.pendingSpeech?.length
+        ? '已核对，继续制作'
+        : proposed
+          ? '确认本批用量'
+          : queue.reviewed
+            ? '立即配音'
+            : '继续制作',
     )
     if (!accepted || pausing) return false
     if (proposed) {
@@ -662,7 +773,9 @@ export function production({
       if (!(await flush())) return
       if (
         !approval &&
-        (queue.chapterAuto || queue.batchApproval || ((recheck || queue.reviewed) && services)) &&
+        (queue.chapterAuto ||
+          queue.batchApproval ||
+          ((recheck || queue.reviewed || queue.pendingSpeech?.length) && services)) &&
         !(await reviewRemaining())
       )
         return

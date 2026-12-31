@@ -31,7 +31,7 @@ test('a reported charge replaces only the corresponding reservation across overl
   ])
   assert.deepEqual(result, [
     { value: 3, costMicros: 17 },
-    { error: 'timeout', costMicros: 60 },
+    { error: 'timeout', costMicros: 60, outcomeUnknown: true },
     { error: 'not sent', costMicros: 0 },
   ])
 })

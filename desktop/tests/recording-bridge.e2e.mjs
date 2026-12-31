@@ -67,15 +67,30 @@ try {
   const changed = await studio.run(one, 'retake')
   assert.equal(changed.previous, original.current)
   assert.equal(waveInfo(changed.bytes).frames, 12000)
+  const tasks = [
+    {
+      book: one.book,
+      first: 1,
+      last: 1,
+      chapter: 1,
+      spent: 200000,
+      pendingSpeech: [
+        { chapter: 1, cues: [{ id: one.id, prior: changed.current }], host: 'voice.invalid' },
+      ],
+    },
+    { book: other.book, first: 1, last: 1, chapter: 1 },
+  ]
+  await api.request('workState', { name: 'production', data: { tasks } })
   await api.close()
   api = bridge()
+  assert.deepEqual(await api.request('workState', { name: 'production' }), { tasks })
   studio = new Recordings(directory, api.request, narrator)
   assert.equal((await studio.run(one, 'play')).current, changed.current)
   assert.equal((await studio.run(other, 'play')).current, original.current)
   assert.equal(waveInfo((await studio.run(one, 'restore')).bytes).frames, 24000)
   assert.equal(calls, 4)
   console.log(
-    'PASS real StudioBridge/SQLite recording scope, failure, restart, restore and frame count',
+    'PASS real StudioBridge/SQLite recording scope, failure, restart, queue state, restore and frame count',
   )
 } finally {
   await api.close()

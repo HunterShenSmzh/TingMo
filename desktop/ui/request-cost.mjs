@@ -17,12 +17,16 @@ export function allowance(call, metered, commit) {
       response = await metered(method, p)
     } catch (e) {
       current.unknown = true
-      throw e
+      throw Object.assign(Error(e.message, { cause: e }), { outcomeUnknown: true })
     }
-    const { value, error, status, costMicros } = response
+    const { value, error, status, costMicros, outcomeUnknown } = response
     if (!Number.isSafeInteger(costMicros) || costMicros < 0) current.unknown = true
     else current.cost += costMicros
-    if (error) throw Object.assign(Error(error), { httpStatus: status })
+    if (error)
+      throw Object.assign(Error(error), {
+        httpStatus: status,
+        outcomeUnknown: !!(outcomeUnknown || !Number.isSafeInteger(costMicros) || costMicros < 0),
+      })
     return value
   }
   async function finish() {
