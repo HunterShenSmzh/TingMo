@@ -42,6 +42,12 @@
 
 !/docs/
 /docs/**
+!/docs/README.md
+!/docs/code-map.md
+!/docs/engineering.md
+!/docs/sources.md
+!/docs/pacing.md
+!/docs/voice-design.md
 !/docs/guide.md
 !/docs/reader.md
 !/docs/automatic-casting.md
@@ -54,6 +60,17 @@
 !/docs/screenshots/shelf.png
 !/docs/screenshots/reader.png
 !/docs/screenshots/immersive-player.png
+!/docs/screenshots/book.png
+!/docs/screenshots/edit.png
+!/docs/screenshots/export.png
+!/docs/screenshots/folder.png
+!/docs/screenshots/immersive-mix.png
+!/docs/screenshots/listening.png
+!/docs/screenshots/narrator.png
+!/docs/screenshots/playback.png
+!/docs/screenshots/production.png
+!/docs/screenshots/roles.png
+!/docs/screenshots/stats.png
 !/docs/audio/
 
 # Android Studio, Gradle and IDE state

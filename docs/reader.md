@@ -15,14 +15,32 @@
 
 移出书架默认保留原文件。只有勾选「同时删除原文件」并确认，才会尝试删除内容未变且允许删除的独立文档。
 
+<p align="center">
+  <a href="screenshots/shelf.png"><img src="screenshots/shelf.png" width="32%" alt="书架上的阅读和听书进度"></a>
+  <a href="screenshots/folder.png"><img src="screenshots/folder.png" width="32%" alt="系列文件夹中的卷序"></a>
+  <a href="screenshots/book.png"><img src="screenshots/book.png" width="32%" alt="书籍详情与章节目录"></a>
+</p>
+
+## 书架与读听接续
+
+书架顶部可以分别继续阅读和收听。两项进度独立保存，所以可以在一本书里读到后面，再回去听之前的一章。打开书籍详情右上角的历史图标，查看「读听进度」和播放队列。
+
+同一系列中，把一卷拖到目标位置即可调整顺序。跨页时把封面停在左右边缘，或用另一根手指翻页。调整卷序会影响[跨卷连续收听](guide.md#连续收听)的先后顺序。角色音色和特殊读音可以通过[系列角色档案和词典](guide.md#系列书架与角色库)共享。
+
 ## 阅读与朗读
 
 - 轻点正文中间打开菜单，左右滑动或轻点两侧翻页。长按文字可复制或摘录。目录能按章名和序号查找，点搜索结果可跳到原句。
 - 在「排版」选择字体、字号和间距，在「主题」设置日夜配色或背景图。「翻页」支持覆盖、平移、仿真、滚动和无动画。滚动可连续跨章，其他模式可启用横屏双页。
 - 打开「朗读」可用系统语音临时听一章。系统语音是否联网取决于设备和引擎。想保留录音，可选「从本页开始听」或[制作有声书](guide.md#多角色配音)。
-- 播放时点「读原文」回到当前句。阅读和播放进度分别保存。点书籍详情右上角的历史图标，可查看「读听进度」和播放队列。
+- 播放时点「读原文」回到当前句。手动翻页后会退出跟随，方便保留正在查看的上下文。
 
 在「设置 → 本机 → 隐私保护」可开启应用锁。应用锁依赖系统锁屏，无法保护已导出的文件、后台声音或通知内容。
+
+<p align="center">
+  <a href="screenshots/reader.png"><img src="screenshots/reader.png" width="32%" alt="阅读页显示当前朗读句"></a>
+  <a href="screenshots/listening.png"><img src="screenshots/listening.png" width="32%" alt="播放器中的当前台词和读原文入口"></a>
+  <a href="screenshots/playback.png"><img src="screenshots/playback.png" width="32%" alt="调节倍速、响度和句间停顿"></a>
+</p>
 
 ## 备份与换机
 

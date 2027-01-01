@@ -52,3 +52,5 @@
 在「设置 → 服务 → AudioCppHub → 音频工具」选择任务。语音识别有 Citrinet、Higgs Audio、Hviske、Nemotron、Qwen3 和 VibeVoice 六项。另有 Qwen3 强制对齐、HTDemucs 和 Mel-Band RoFormer 音轨分离、MioCodec 换声和 Stable Audio 音频生成。Vevo 2 还提供多条转换、编辑和合成路由。
 
 选好任务后点「查找实例」，选择原音或参考 WAV、填写需要的文本或参数，再确认发送。输入 WAV 每份最多 32 MiB，保留原采样率和声道。含音频的 JSON 返回体上限为 48 MiB，多轨或长录音宜先切短。支持复制、导出文本与 JSON，音频可按轨试听及保存。停止等待后，在当前工具窗口里可以继续取回结果。
+
+开发时可从 [HubModels](../app/src/main/java/cn/tingmo/app/speech/hub/HubModels.kt) 查看模型能力，在 [HubRequests](../app/src/main/java/cn/tingmo/app/speech/hub/HubRequests.kt) 核对请求字段。

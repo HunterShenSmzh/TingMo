@@ -24,3 +24,9 @@
 ## 连接与数据
 
 只接受局域网 IPv4 或本机回环地址。默认使用 HTTP 明文传输，也支持证书有效的 HTTPS。请使用可信网络和服务器，服务端可能保存朗读文本、参考音和生成结果。
+
+## 合成参数与请求
+
+高级选项允许自定义 `seed`、`guidance_scale` 和部分 JSON 采样参数。示例为 `{"temperature":0.9,"top_p":1.0,"top_k":50}`。音色、朗读文本、参考音和接口地址由应用分别管理。
+
+固定样音的复用与重建见 [BreezeSession](../app/src/main/java/cn/tingmo/app/speech/hub/BreezeSession.kt)。
