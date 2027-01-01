@@ -1,4 +1,4 @@
-# Only the application, build configuration, licenses and listed documentation are public.
+# Only the app, build configuration, compile workflow, licenses and listed docs are public.
 /*
 !/.editorconfig
 !/.gitattributes
@@ -12,6 +12,12 @@
 !/README.md
 !/SECURITY.md
 !/THIRD_PARTY_NOTICES.md
+
+!/.github/
+/.github/*
+!/.github/workflows/
+/.github/workflows/*
+!/.github/workflows/android.yml
 
 !/licenses/
 /licenses/*
