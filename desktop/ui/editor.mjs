@@ -222,10 +222,23 @@ async function openFile(file, rate = audio.sampleRate) {
     URL.revokeObjectURL(url)
   }
 }
-export function editor({ notify, ask, guard, prefs, returnToCue, currentScreen }) {
+export function editor({
+  notify,
+  ask,
+  guard,
+  prefs,
+  returnToCue,
+  currentScreen,
+  authorizeExport = confirmAudio,
+}) {
+  let loadSerial = 0
   const pending = () =>
-    !dirty || ask('保留当前编辑？', '继续会丢弃尚未导出的编辑，源文件不受影响。', '放弃编辑')
+    !dirty ||
+    (context
+      ? ask('放弃书内编辑？', '继续会丢弃尚未应用到本书的编辑，原录音不受影响。', '放弃编辑')
+      : ask('保留当前编辑？', '继续会丢弃尚未导出的编辑，源文件不受影响。', '放弃编辑'))
   const load = (pcm, title, link) => {
+    loadSerial++
     stopEditor()
     context = link ? { ...link, screen: currentScreen() } : null
     current = original = pcm
@@ -256,16 +269,22 @@ export function editor({ notify, ask, guard, prefs, returnToCue, currentScreen }
     if (exporting) return
     exporting = true
     try {
-      const version = current
-      if (!(await confirmAudio('导出'))) return
+      const version = current,
+        title = name,
+        serial = loadSerial,
+        bookBound = !!context
+      if (!(await authorizeExport('导出'))) return
       const result = await window.tingmo.call('export', {
         bytes: encodeWave(version),
-        name: name.replace(/\.[^.]+$/, '') + '-剪辑',
+        name: title.replace(/\.[^.]+$/, '') + '-剪辑',
       })
       if (result) {
-        if (version === current) dirty = false
-        q('.trackinfo h3').textContent = (dirty ? '●  ' : '') + name
-        notify('已导出 ' + result.name)
+        // Export creates an independent file. Only Apply advances a book's saved
+        // version; a completion from an older load cannot clean the new editor.
+        const sameLoad = serial === loadSerial
+        if (sameLoad && version === current && !bookBound) dirty = false
+        if (sameLoad) q('.trackinfo h3').textContent = (dirty ? '●  ' : '') + name
+        notify('已导出 ' + result.name + (sameLoad && bookBound && dirty ? ' · 未应用到本书' : ''))
       }
     } finally {
       exporting = false
@@ -341,7 +360,7 @@ export function editor({ notify, ask, guard, prefs, returnToCue, currentScreen }
     }
     future = []
     current = next
-    dirty = true
+    dirty = context ? current !== original : true
     refresh()
   }
   for (const el of document.querySelectorAll('.audio-page [data-op]'))
@@ -352,7 +371,7 @@ export function editor({ notify, ask, guard, prefs, returnToCue, currentScreen }
     if (history.length) {
       future.push(current)
       current = history.pop()
-      dirty = true
+      dirty = context ? current !== original : true
       refresh()
     }
   }
@@ -360,7 +379,7 @@ export function editor({ notify, ask, guard, prefs, returnToCue, currentScreen }
     if (future.length) {
       history.push(current)
       current = future.pop()
-      dirty = true
+      dirty = context ? current !== original : true
       refresh()
     }
   }

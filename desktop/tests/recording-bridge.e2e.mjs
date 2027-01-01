@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import { spawn } from 'node:child_process'
 import { createInterface } from 'node:readline'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { once } from 'node:events'
 import { Recordings, waveInfo } from '../shell/recordings.cjs'
-import { encodeWave } from '../ui/pcm.mjs'
+import { edit, encodeWave } from '../ui/pcm.mjs'
 
 const project = fileURLToPath(new URL('../', import.meta.url))
 const directory = await mkdtemp(join(project, 'build', 'tingmo-bridge-'))
@@ -60,6 +60,38 @@ try {
   let studio = new Recordings(directory, api.request, narrator)
   const original = await studio.run(one, 'play')
   assert.equal((await studio.run(other, 'play')).current, original.current)
+  const trimmed = encodeWave(
+    edit({ sampleRate: 24000, channels: [new Float32Array(24000)] }, 'trim', 0, 12000),
+  )
+  const exported = join(directory, '另存的剪辑.wav')
+  await writeFile(exported, trimmed)
+  assert.equal(waveInfo(await readFile(exported)).frames, 12000)
+  const beforeApply = await studio.run(one, 'read')
+  assert.equal(beforeApply.current, original.current)
+  assert.equal(waveInfo(beforeApply.bytes).frames, 24000)
+  const edited = await studio.run({ ...one, version: original.current, bytes: trimmed }, 'apply')
+  assert.notEqual(edited.current, original.current)
+  assert.equal(edited.previous, original.current)
+  await api.close()
+  api = bridge()
+  studio = new Recordings(directory, api.request, narrator)
+  const afterApply = await studio.run(one, 'read')
+  assert.equal(afterApply.current, edited.current)
+  assert.equal(afterApply.previous, original.current)
+  assert.equal(waveInfo(afterApply.bytes).frames, 12000)
+  assert.equal(waveInfo((await studio.run(one, 'previous')).bytes).frames, 24000)
+  assert.equal((await studio.run(other, 'read')).current, original.current)
+  await assert.rejects(
+    studio.run({ ...one, version: original.current, bytes: trimmed }, 'apply'),
+    /录音已更改/,
+  )
+  assert.equal((await studio.run(one, 'read')).current, edited.current)
+  assert.equal((await studio.run(one, 'restore')).current, original.current)
+  assert.equal(waveInfo(await readFile(exported)).frames, 12000)
+  assert.equal(waveInfo((await studio.run(one, 'read')).bytes).frames, 24000)
+  console.log(
+    'PASS exported WAV is independent; Apply survives real SQLite reopen with previous recording',
+  )
   fail = true
   await assert.rejects(studio.run(one, 'retake'), /mock failure/)
   fail = false

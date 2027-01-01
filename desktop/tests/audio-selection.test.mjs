@@ -1,5 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { waveInfo } from '../shell/recordings.cjs'
 import { ruler, moveEdge, edgeKey } from '../ui/audio-selection.mjs'
 
 test('ruler places whole-second grid lines at regular intervals without rounding the last mark', () => {
@@ -68,7 +69,34 @@ test('editor accepts waveform drags, independent handle drags and keyboard undo 
     track.id = id
   }
   let keydown
+  const exported = [],
+    applied = [],
+    prompts = [],
+    returns = [],
+    notices = []
+  let allow = false,
+    failApply = false,
+    cancelExport = false,
+    holdExport
+  const clip = { channels: [new Float32Array(24000)], sampleRate: 24000 }
+  const link = { book: 1, chapter: 2, id: 3, index: 0, version: 'old' }
   const mocks = {
+    window: {
+      tingmo: {
+        async call(method, params) {
+          if (method === 'export') {
+            if (cancelExport) return null
+            exported.push(params)
+            if (holdExport) await holdExport
+            return { name: '输出.wav' }
+          }
+          assert.equal(method, 'applyCue')
+          if (failApply) throw Error('录音已更改')
+          applied.push(params)
+          return { current: 'new' }
+        },
+      },
+    },
     document: {
       querySelector: (selector) =>
         selector === 'dialog[open]' ? null : el(selector.replace(/^\.audio-page /, '')),
@@ -92,7 +120,17 @@ test('editor accepts waveform drags, independent handle drags and keyboard undo 
     )
   }
   const { editor } = await import('../ui/editor.mjs')
-  const api = editor({ guard: (fn) => fn, currentScreen: () => 'audio' })
+  const api = editor({
+    guard: (fn) => fn,
+    currentScreen: () => 'audio',
+    authorizeExport: async () => true,
+    notify: (message) => notices.push(message),
+    ask: async (...args) => {
+      prompts.push(args)
+      return allow
+    },
+    returnToCue: async (context, edited) => returns.push({ ...context, edited }),
+  })
   assert.equal(el('.emptyAudio').hidden, false)
   api.load({ channels: [new Float32Array(2000)], sampleRate: 1000 }, '短音频')
   assert.equal(cut.disabled, true)
@@ -124,6 +162,82 @@ test('editor accepts waveform drags, independent handle drags and keyboard undo 
   assert.equal(el('.end').value, '2.000')
   keydown({ ...event, shiftKey: true })
   assert.equal(el('.end').value, '0.601')
+  await t.test(
+    'book WAV export is not Apply; cancel, undo, redo and version conflict preserve edits',
+    async () => {
+      api.load(clip, '书内句子', link)
+      const trimHalf = () => {
+        el('.end').onchange({ target: { valueAsNumber: 0.5 } })
+        cut.click()
+      }
+      trimHalf()
+      assert.equal(api.dirty, true)
+      await el('.exportAudio').onclick()
+      assert.equal(waveInfo(exported.at(-1).bytes).frames, 12000)
+      assert.equal(applied.length, 0)
+      assert.equal(api.dirty, true, '另存不能标记书内编辑已应用')
+      assert.match(notices.at(-1), /未应用到本书/)
+      assert.equal(await api.pending(), false)
+      assert.match(prompts.at(-1)[1], /未应用到本书/)
+      await el('.backToCue').onclick()
+      assert.equal(returns.length, 0)
+      assert.equal(api.dirty, true)
+      assert.equal(el('.end').value, '0.500')
+
+      el('.undo').click()
+      assert.equal(api.dirty, false, '撤销回原音无待应用更改')
+      el('.redo').click()
+      assert.equal(api.dirty, true)
+      allow = true
+      failApply = true
+      await assert.rejects(el('.applyToBook').onclick(), /录音已更改/)
+      assert.equal(api.dirty, true)
+      assert.equal(returns.length, 0)
+      failApply = false
+      await el('.applyToBook').onclick()
+      assert.equal(applied.at(-1).version, 'old')
+      assert.equal(waveInfo(applied.at(-1).bytes).frames, 12000)
+      assert.equal(api.dirty, false)
+      assert.equal(returns.at(-1).version, 'new')
+      assert.equal(returns.at(-1).edited, true)
+      api.load(clip, '书内句子', link)
+      trimHalf()
+      await el('.exportAudio').onclick()
+      await el('.backToCue').onclick()
+      assert.equal(api.dirty, false)
+      assert.equal(returns.at(-1).edited, false)
+      assert.equal(el('.end').value, '1.000')
+    },
+  )
+  await t.test(
+    'standalone WAV cancellation and export keep the original clean-state semantics',
+    async () => {
+      api.load(clip, '独立文件')
+      el('.end').onchange({ target: { valueAsNumber: 0.5 } })
+      cut.click()
+      cancelExport = true
+      await el('.exportAudio').onclick()
+      assert.equal(api.dirty, true)
+      cancelExport = false
+      await el('.exportAudio').onclick()
+      assert.equal(api.dirty, false)
+      assert.doesNotMatch(notices.at(-1), /未应用到本书/)
+      assert.equal(await api.pending(), true)
+      // A save completion from a different load cannot clear an unsaved edit.
+      let resolve
+      holdExport = new Promise((r) => (resolve = r))
+      const pending = el('.exportAudio').onclick()
+      await Promise.resolve()
+      api.load(clip, '另一书内句子', link)
+      el('.end').onchange({ target: { valueAsNumber: 0.5 } })
+      cut.click()
+      resolve()
+      await pending
+      holdExport = null
+      assert.equal(api.dirty, true)
+      assert.equal(el('.end').value, '0.500')
+    },
+  )
   api.load(null, '')
   assert.equal(start.hidden, true)
   assert.equal(el('.timelineScale').children.length, 0)
