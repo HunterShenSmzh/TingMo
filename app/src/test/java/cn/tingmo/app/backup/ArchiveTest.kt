@@ -302,6 +302,80 @@ class ArchiveTest {
     }
 
     @Test
+    fun personalAudioIsOptionalAndCueEditsRestoreWithoutAuthorizingModels() {
+        Library(app).use { db ->
+            val ch = db.prepare()
+            val store = PersonalSounds(app)
+            val wav = Pcm(16000, ByteArray(32000) { 4 }, 0).wav()
+            val song = store.add(wav.inputStream(), "夜曲", true)
+            val shot = store.add(wav.inputStream(), "纸张", false)
+            val lib = DirectorLibrary(ScoreLibrary.Empty, EffectLibrary.Empty, false)
+            val files = ChapterSoundPlans(app.noBackupFilesDir)
+            val lines = db.lines(ch.id)
+            val edit = DirectorPlan(listOf(SoundEvent("music", song.id, 0, 0.0, 0, 0, 2),
+                SoundEvent("shots", shot.id, 1, .3, 50, 0, 3)))
+            for (source in PlanSource.entries) {
+                val plan = if (source == PlanSource.MANUAL) edit else DirectorPlan(emptyList())
+                files.write(ch.id, source, files.key(ch, lines, lib, source), plan)
+            }
+            val prefs = app.getSharedPreferences("immersive-sound", 0)
+            prefs.edit().putInt("duck", 2).putFloat("scoreLevel", .2f)
+                .putString("score", song.id).putBoolean("director", true).commit()
+            val light = db.backup(ArchiveSpec(audio = false, keys = false))
+            assertFalse(light.entries().keys.any { it.startsWith("$PERSONAL_FOLDER/") })
+            val copy = db.backup(ArchiveSpec(keys = false, personal = true))
+            val raw = copy.entries()
+            assertTrue(raw.keys.any { it.endsWith(song.id + ".wav") })
+            assertFalse(raw.getValue("preferences.json").decodeToString().contains("director"))
+            val changed = raw.toMutableMap()
+            changed["$PERSONAL_FOLDER/${song.id}.wav"] = wav
+            assertThrows(IllegalArgumentException::class.java) {
+                LocalArchive.restore(app, db, changed.pack().inputStream())
+            }
+            assertEquals(2, store.list().size)
+            store.remove(song.id)
+            store.remove(shot.id)
+            files.discardManual(ch.id)
+            prefs.edit().clear().commit()
+            LocalArchive.restore(app, db, copy.inputStream())
+            assertEquals(2, store.list().size)
+            assertEquals(edit.events, files.read(ch, lines, PlanSource.MANUAL, lib)?.events)
+            assertEquals(song.id, prefs.getString("score", null))
+            assertEquals(2, prefs.getInt("duck", 0))
+            assertEquals(.2f, prefs.getFloat("scoreLevel", 0f), .0001f)
+            assertFalse(prefs.getBoolean("director", false))
+            files.discardManual(ch.id)
+            LocalArchive.restore(app, db, light.inputStream())
+            assertEquals(2, store.list().size)
+            assertEquals(edit.events, files.read(ch, db.lines(ch.id), PlanSource.MANUAL, lib)?.events)
+            for (source in PlanSource.entries) assertTrue(files.available(ch.id, source))
+        }
+    }
+
+    @Test
+    fun legacySettingsKeepMixerAndInvalidAudioIndexCannotOverwriteFiles() {
+        Library(app).use { db ->
+            val ch = db.prepare()
+            val legacy = db.backup(ArchiveSpec(keys = false, plans = false)).entries().toMutableMap()
+            legacy["manifest.json"] = JSONObject(legacy.getValue("manifest.json").decodeToString())
+                .apply { remove("plans"); remove("personal") }.toString().toByteArray()
+            legacy["preferences.json"] = JSONObject(legacy.getValue("preferences.json").decodeToString())
+                .apply { remove("immersive-sound") }.toString().toByteArray()
+            val prefs = app.getSharedPreferences("immersive-sound", 0)
+            prefs.edit().putInt("duck", 3).commit()
+            LocalArchive.restore(app, db, legacy.pack().inputStream())
+            assertEquals(3, prefs.getInt("duck", 0))
+            val bad = db.backup(ArchiveSpec(keys = false, personal = true)).entries().toMutableMap()
+            bad["sound-index.json"] = JSONObject(bad.getValue("sound-index.json").decodeToString())
+                .put(PERSONAL_FOLDER, org.json.JSONArray().put("../audio/x")).toString().toByteArray()
+            assertThrows(IllegalArgumentException::class.java) {
+                LocalArchive.restore(app, db, bad.pack().inputStream())
+            }
+            assertTrue(db.lines(ch.id).all(db::hasClip))
+        }
+    }
+
+    @Test
     fun seriesOrderCastOverridesAndDictionariesRoundTrip() {
         Library(app).use { db ->
             val ch = db.prepare()

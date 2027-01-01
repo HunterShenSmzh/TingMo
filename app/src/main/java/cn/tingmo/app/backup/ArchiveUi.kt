@@ -70,6 +70,7 @@ fun ArchivePanel(vm: Reader) {
     var keys by rememberSaveable { mutableStateOf(true) }
     var library by rememberSaveable { mutableStateOf(true) }
     var audio by rememberSaveable { mutableStateOf(false) }
+    var personal by rememberSaveable { mutableStateOf(false) }
     var source by rememberSaveable { mutableStateOf("") }
     var preview by rememberSaveable { mutableStateOf("") }
     val task = remember { ArchiveTask() }
@@ -88,7 +89,7 @@ fun ArchivePanel(vm: Reader) {
                     vm.run("创建本地备份") {
                         task.start()
                         val spec =
-                            ArchiveSpec(settings, library, library && audio, settings && keys)
+                            ArchiveSpec(settings, library, library && audio, settings && keys, personal = library && personal)
                         val secrets = vm.apiSecrets
                         vm.io {
                             resolver.openOutputStream(uri, "wt")?.use { out ->
@@ -127,7 +128,9 @@ fun ArchivePanel(vm: Reader) {
                 append("将用备份中的 ${h.books} 本书覆盖整个书架、进度、笔记、角色、台本、文本规则和用量记录。")
                 append(if (h.spec.audio) "现有音频会被备份中的音频替换。" else "此备份不含音频。恢复会清空本机所有书籍的音频，之后需要重新合成。")
             }
-            if (h.spec.settings) append("\n阅读、播放、语音和模型设置会被替换。")
+            if (h.spec.plans) append("\n章节音效编排将被替换。官方资源包需单独安装。")
+            if (h.spec.personal) append("\n备份中的个人配乐与音效会替换本机的个人素材库。")
+            if (h.spec.settings) append("\n阅读、播放、混音、语音和模型设置会被替换。")
             if (h.spec.keys) append("\n备份中的 API 密钥和对应接口将覆盖本机同项，其他服务保留。")
             else append("\n此备份不含密钥，本机密钥保留。")
             append("\n\n将停止播放。请先备份当前数据，仅恢复本人信任的文件。")
@@ -167,7 +170,11 @@ fun ArchivePanel(vm: Reader) {
     Panel {
         Heading("本地备份与恢复")
         Toggle("书架、正文、插图和听读数据", library) { library = it }
-        if (library) Toggle("包含已合成的音频", audio) { audio = it }
+        if (library) {
+            Toggle("包含已合成的音频", audio) { audio = it }
+            Toggle("包含我的配乐与音效", personal) { personal = it }
+            Hint("保留章节编排。官方资源包需重新安装，个人素材未勾选时可另行导入。")
+        }
         Toggle("阅读样式、字体、背景和应用设置", settings) { settings = it }
         if (settings) Toggle("包含已保存的 API 密钥和对应接口", keys) { keys = it }
         if (settings && keys) Hint("换机恢复后无需重填。ZIP 内的密钥为明文，请勿分享。", tint = colors.error)
@@ -180,7 +187,7 @@ fun ArchivePanel(vm: Reader) {
                 Modifier.weight(1f),
                 idle && (settings || library) && vm.options == vm.draft,
             ) {
-                if (library && audio) confirmBackup = true else saveBackup()
+                if (library && (audio || personal)) confirmBackup = true else saveBackup()
             }
             OutlinedButton(
                 {

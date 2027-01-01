@@ -15,9 +15,11 @@ internal data class ArchiveSpec(
     val library: Boolean = true,
     val audio: Boolean = true,
     val keys: Boolean = settings,
+    val plans: Boolean = library,
+    val personal: Boolean = false,
 ) {
     init {
-        require((settings || library) && (library || !audio) && (settings || !keys)) { "请选择备份内容" }
+        require((settings || library) && (library || !audio && !plans && !personal) && (settings || !keys)) { "请选择备份内容" }
     }
 
     val paths
@@ -25,6 +27,8 @@ internal data class ArchiveSpec(
             if (library) {
                 add("art")
                 add("audio")
+                if (plans) addAll(PlanSource.entries.map { it.folder })
+                if (personal) add(PERSONAL_FOLDER)
             }
             if (settings) {
                 add("reading-font")
@@ -53,6 +57,8 @@ internal data class ArchiveHeader(
             .put("keys", spec.keys)
             .put("library", spec.library)
             .put("audio", spec.audio)
+            .put("plans", spec.plans)
+            .put("personal", spec.personal)
             .put("font", font)
             .put("paper", paper)
 
@@ -65,6 +71,8 @@ internal data class ArchiveHeader(
                     data.getBoolean("library"),
                     data.getBoolean("audio"),
                     data.has("keys") && data.getBoolean("keys"),
+                    data.optBoolean("plans"),
+                    data.optBoolean("personal"),
                 )
             return ArchiveHeader(
                     spec,
@@ -217,6 +225,14 @@ internal object LocalArchive {
                             }
                         }
                     }
+                if (spec.plans || spec.personal) {
+                    report("正在备份章节编排与所选素材")
+                    val sounds = SoundArchive.collect(context, library, spec)
+                    zip.json("sound-index.json", sounds)
+                    SoundArchive.entries(sounds, spec) { path, max ->
+                        asset(path, File(context.noBackupFilesDir, path), max)
+                    }
+                }
                 if (keys != null) {
                     report("正在备份服务配置和密钥")
                     zip.json("services.json", keys)
@@ -309,6 +325,15 @@ internal object LocalArchive {
                             if (size == 0L) asset("art/$key", 12 * MB)
                             else asset("audio/$key", 64 * MB, size, true)
                         }
+                    if (spec.plans || spec.personal) {
+                        report("正在验证章节编排与所选素材")
+                        val sounds = zip.json("sound-index.json", MAX_PREFS)
+                        for (folder in spec.paths.filter(SoundArchive::owns)) check(File(next, folder).mkdir())
+                        SoundArchive.entries(sounds, spec) { path, max ->
+                            asset(path, max)
+                            SoundArchive.verify(library, File(next, path))
+                        }
+                    }
                     val credentials =
                         if (spec.keys) services.prepare(zip.json("services.json", MAX_PREFS))
                         else emptyList()
@@ -327,7 +352,7 @@ internal object LocalArchive {
                     db.delete("archive_commit", null, null)
                     db.execSQL("INSERT INTO archive_commit VALUES(?)", arrayOf(token))
                     val before = JSONObject()
-                    for (path in spec.paths) before.put(path, File(root, path).exists())
+                    for (path in spec.paths) before.put(path, SoundArchive.live(context, path).exists())
                     val state =
                         JSONObject()
                             .put("token", token)
@@ -341,7 +366,7 @@ internal object LocalArchive {
                     }
                     check(temp.renameTo(File(stage, JOURNAL)))
                     for (path in spec.paths) {
-                        val live = File(root, path)
+                        val live = SoundArchive.live(context, path)
                         if (live.exists()) check(live.renameTo(File(old, path))) { "无法暂存原有资源" }
                         val pending = File(next, path)
                         if (pending.exists()) check(pending.renameTo(live)) { "无法应用资源" }
@@ -353,6 +378,7 @@ internal object LocalArchive {
         } finally {
             recover(context, library)
         }
+        (context.applicationContext as? TingMo)?.immersion?.reload()
         library.changed()
     }
 
@@ -383,7 +409,7 @@ internal object LocalArchive {
                 val spec = ArchiveHeader.parse(state.getJSONObject("header")).spec
                 for (path in spec.paths) {
                     val saved = File(stage, "old/$path")
-                    val live = File(root, path)
+                    val live = SoundArchive.live(context, path)
                     if (saved.exists() || !state.getJSONObject("before").getBoolean(path)) {
                         if (live.exists()) check(live.deleteRecursively())
                         if (saved.exists()) check(saved.renameTo(live))

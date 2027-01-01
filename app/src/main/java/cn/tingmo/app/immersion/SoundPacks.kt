@@ -23,15 +23,19 @@ internal enum class SoundPack(
     MUSIC("背景音乐", "music-v1", scoreNames, SCORE_INDEX,
         "TingMo-music-v5.zip", 224, "TingMo-music-v4.zip"),
     EFFECTS("场景与动作", "effects-v1", emptyMap(), EFFECT_INDEX,
-        "TingMo-effects-v6.zip", 256, "TingMo-effects-v5.zip");
+        "TingMo-effects-v7.zip", 256, "TingMo-effects-v5.zip");
 
     val maxBytes get() = maxMiB * 1024L * 1024
 }
 
 private const val MAX_INDEX = 512 * 1024L
 private const val MAX_TRACK = 10 * 1024 * 1024L
-internal const val SOUND_BUNDLE = "TingMo-Immersive-v2.zip"
-private const val BUNDLE_SHA = "0cd228a57541a36278fc2bf5bf7cf7d6b64c61851bc91582adf1740a47f2ba33"
+internal const val SOUND_BUNDLE = "TingMo-Immersive-v3.zip"
+private const val PREVIEW_BUNDLE_SHA = "83c56e9bb3509b77160228047f7a362236f264e2a2dfbce652a9cdacf58adee9"
+private const val PRE_REVIEW_BUNDLE_SHA = "be369984ecb7feafc32eac3ad3d6c0ddf91dde835bc9d5149666d104d6733888"
+private const val REVIEWED_BUNDLE_SHA = "e96321de4770b4e7334c3a81ba649de5f3d23f6605f239ee7d892aad5c6fbf9d"
+private const val BUNDLE_SHA = "64d84bcb2699f4e0cd5c6ec80c23d9d2cbbafce62b18c94a84e75ff69e868483"
+private const val V2_SHA = "0cd228a57541a36278fc2bf5bf7cf7d6b64c61851bc91582adf1740a47f2ba33"
 // Same v2 indexes and tracks, before the standalone notice clarified voice-only exports.
 private const val EARLY_V2_SHA = "28a2a5352bfc39b5b84ec4bb9ee0ca0457f56fe7b7ebd9e5d4360d2e76682eb4"
 private const val LEGACY_BUNDLE_SHA = "3c21baa74a662d832fd986e123fffddbb2118293f24173437d54ecbd137590d5"
@@ -57,7 +61,7 @@ private fun InputStream.receive(limit: Long, target: OutputStream? = null): Stri
 internal fun fetchPack(base: String, pack: SoundPack?, accept: (InputStream) -> Unit) {
     val url = (base.trimEnd('/') + "/" + (pack?.archive ?: SOUND_BUNDLE)).toHttpUrl()
     require((url.isHttps || url.host == "127.0.0.1") && url.username.isEmpty() && url.password.isEmpty())
-    // The full library is about 404 MB. Allow slow links while still failing stalled reads.
+    // Allow slow links for the full library while still failing stalled reads.
     val timeoutSeconds = when (pack) {
         null -> 3600L
         SoundPack.AMBIENCE -> 90L
@@ -135,11 +139,13 @@ internal class SoundFiles(
         val accepted = when (pack) {
             SoundPack.EFFECTS -> digest == effectDigest || (effectDigest == EFFECT_DIGEST &&
                 digest in setOf(LEGACY_EFFECT_DIGEST, STEREO_EFFECT_DIGEST, STING_EFFECT_DIGEST,
-                    EXPANDED_EFFECT_DIGEST, CURATED_EFFECT_DIGEST))
+                    EXPANDED_EFFECT_DIGEST, CURATED_EFFECT_DIGEST, V6_EFFECT_DIGEST, PREVIEW_EFFECT_DIGEST,
+                    PRE_REVIEW_EFFECT_DIGEST, REVIEWED_EFFECT_DIGEST))
             SoundPack.MUSIC -> digest == scoreDigest ||
                 (scoreDigest == SCORE_DIGEST && digest in setOf(LEGACY_SCORE_DIGEST, EXPANDED_SCORE_DIGEST))
             SoundPack.AMBIENCE -> digest == ambienceDigest ||
-                (ambienceDigest == AMBIENCE_DIGEST && digest == LEGACY_AMBIENCE_DIGEST)
+                (ambienceDigest == AMBIENCE_DIGEST &&
+                    digest in setOf(LEGACY_AMBIENCE_DIGEST, PRE_REVIEW_AMBIENCE_DIGEST))
         }
         require(accepted)
         return output.toString("UTF-8")
@@ -235,8 +241,10 @@ internal class SoundFiles(
             // A release download must match this APK. Only the file picker accepts older bundles.
             if (bundleOnly) require(digest == bundleDigest)
             val legacy = bundleDigest == BUNDLE_SHA && digest == LEGACY_BUNDLE_SHA
-            val priorNotice = bundleDigest == BUNDLE_SHA && digest == EARLY_V2_SHA
-            if (digest != bundleDigest && !legacy && !priorNotice) {
+            val version2 = bundleDigest == BUNDLE_SHA && (digest == V2_SHA || digest == EARLY_V2_SHA)
+            val previousV3 = bundleDigest == BUNDLE_SHA &&
+                digest in setOf(PREVIEW_BUNDLE_SHA, PRE_REVIEW_BUNDLE_SHA, REVIEWED_BUNDLE_SHA)
+            if (digest != bundleDigest && !legacy && !version2 && !previousV3) {
                 val first = ZipInputStream(archiveDownload.inputStream().buffered()).use { it.nextEntry?.name }
                 val pack = SoundPack.entries.singleOrNull { group ->
                     first == group.index || group.tracks.keys.any { first == "$it.mp3" }
@@ -250,7 +258,11 @@ internal class SoundFiles(
             val next = SoundFiles(incoming, hashes, effectDigest, scoreDigest, ambienceDigest)
             ZipInputStream(archiveDownload.inputStream().buffered()).use { archive ->
                 for (pack in SoundPack.entries) {
-                    val name = if (legacy) pack.legacyArchive else pack.archive
+                    val name = when {
+                        legacy -> pack.legacyArchive
+                        version2 && pack == SoundPack.EFFECTS -> "TingMo-effects-v6.zip"
+                        else -> pack.archive
+                    }
                     require(archive.nextEntry?.name == name)
                     next.install(pack, archive)
                 }

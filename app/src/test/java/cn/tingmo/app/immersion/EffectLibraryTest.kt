@@ -35,7 +35,7 @@ class EffectLibraryTest {
         assertEquals(500, parsed.names.size)
         assertEquals("ax_500", parsed.match("触发第500号", false))
         assertTrue(SoundPack.EFFECTS.maxBytes > SoundPack.AMBIENCE.maxBytes)
-        assertEquals("TingMo-effects-v6.zip", SoundPack.EFFECTS.archive)
+        assertEquals("TingMo-effects-v7.zip", SoundPack.EFFECTS.archive)
         val loop = EffectLibrary.parse("ax_army\t$hash\tloop\t行军\t军队入城\n")
         timeline.useEffects(loop)
         val lines = listOf(Cue(1, "军队入城。"), Cue(2, "脚步声渐远。"))

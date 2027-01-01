@@ -32,6 +32,7 @@ internal data class ImmersionSettings(
     val directed: Boolean = false,
     // Older packs grouped their looping scenes with actions until the first mixer change.
     val mixAmbience: Boolean? = null,
+    val duck: Int = 0,
 ) {
     val extraLoops get() = mixAmbience ?: effects
 
@@ -61,9 +62,9 @@ internal data class SceneMix(
     val upcoming: String = "",
 )
 
-private val quotes = Regex("""“[^”]*(?:”|$)|「[^」]*(?:」|$)|『[^』]*(?:』|$)|"[^"]*(?:"|$)""")
+internal val quotes = Regex("""“[^”]*(?:”|$)|「[^」]*(?:」|$)|『[^』]*(?:』|$)|"[^"]*(?:"|$)""")
 private val clauses = Regex("""[，。！？；\n,!?;]""")
-private val hypothetical =
+internal val hypothetical =
     Regex(
         "要是|如果|仿佛|犹如|好像|宛如|恍若|想起|回想|记得|回忆|梦见|梦到|那年|曾经|当年|小时候|昨天|明天|预报|但愿|似乎|说起|听说|想象|就像|希望|担心|据说|要下雨"
     )
@@ -91,7 +92,7 @@ private val resolve = Regex("松了(一)?口气|如释重负|危机解除|危险
 
 // Older scripts, system speech and direct reading have no director tags. Never call a model
 // to backfill them. Match only concrete changes in narration and leave character dialogue alone.
-private val uncertainAction =
+internal val uncertainAction =
     Regex(
         "没有|并未|未曾|没能|没敢|(?<![识特分告区别离个])别(?!人)|不要|不可|禁止|不能|不敢|不想|差点|差一点|打算|正要|准备|将要|想要|试图|还没|早已|回忆|那一次|命令|要求|不曾|从未|请你|愿意|要不要"
     )
@@ -218,7 +219,8 @@ private val themes = listOf(
 )
 private val featured = Regex(themes.joinToString("|") { it.first.pattern })
 
-internal class SceneTimeline {
+internal class SceneTimeline(private val rawActions: Boolean = false) {
+    var cast = ReactionCast.Empty
     var scores: Set<String> = scoreIds
     var expandedAmbience = false
         set(value) {
@@ -290,7 +292,10 @@ internal class SceneTimeline {
         }
         while (resolved.size <= index) {
             val next = (resolved.lastOrNull() ?: seed).advance(lines[resolved.size], effects, expandedAmbience)
-            val take = effects.rotate(next.shot, previousTake)
+            val take = if (!rawActions && next.shot in reactionActions) {
+                cast.group(next.shot, lines[resolved.size], effects)
+                    ?.let { effects.reaction(it, previousTake) }.orEmpty()
+            } else effects.rotate(next.shot, previousTake)
             resolved += if (take == next.shot) next else next.copy(shot = take)
         }
         current = resolved[index]
@@ -300,7 +305,7 @@ internal class SceneTimeline {
             if (settings.extraLoops && settings.scene !in sceneIds && current.scene in effects.names)
                 current.scene
             else pick(settings.scene, current.scene, sceneIds),
-            pick(settings.score, when {
+            if (settings.score.startsWith("usr_m_")) settings.score else pick(settings.score, when {
                 current.score in scores -> current.score
                 current.score in setOf("bg_depths", "bg_mb_siege", "bg_mb_tempest") -> "tense"
                 else -> ""

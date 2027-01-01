@@ -24,7 +24,10 @@ internal class SoundDirector(
     private val catalog: Immersion,
     private val scope: CoroutineScope,
     private val complete: suspend (TingMo, Long, JSONObject, Options) -> String =
-        { app, book, request, cfg -> app.api.complete(request, cfg) { app.db.spend(book, it) } },
+        { app, book, request, cfg -> app.api.complete(request, cfg) { charge ->
+            val label = charge.meter.model.take(144) + " · AI 音效编排"
+            app.db.spend(book, charge.copy(meter = charge.meter.copy(model = label)))
+        } },
 ) {
     private val queue = Mutex()
     private val plans = ChapterSoundPlans(context.noBackupFilesDir)
@@ -56,7 +59,7 @@ internal class SoundDirector(
         state(id, message)
     }
 
-    private fun library() = DirectorLibrary(catalog.music, catalog.effects, catalog.installedScenes())
+    private fun library() = DirectorLibrary(catalog.music, catalog.effects, catalog.installedScenes(), catalog.personal)
     fun currentLines(ch: Chapter) = (context as TingMo).db.lines(ch.id)
 
     // Count saved requests, never playback/seek events. Replacing a chapter replaces its votes.
@@ -84,20 +87,32 @@ internal class SoundDirector(
     fun cached(ch: Chapter, lines: List<Cue>, includeModel: Boolean = true) =
         cachedSource(ch, lines, includeModel)?.second
 
-    fun cachedSource(ch: Chapter, lines: List<Cue>, includeModel: Boolean = true): Pair<PlanSource, DirectorPlan>? {
+    fun cachedSource(ch: Chapter, lines: List<Cue>, includeModel: Boolean = true) =
+        findPlan(ch, lines, includeModel)?.also { (source, _) ->
+            if (ch.id !in pending) state(ch.id, source.label)
+        }
+
+    private fun findPlan(ch: Chapter, lines: List<Cue>, includeModel: Boolean): Pair<PlanSource, DirectorPlan>? {
         if (lines.isEmpty()) return null
-        val lib = library()
+        val lib by lazy(LazyThreadSafetyMode.NONE) { library() }
         for (source in PlanSource.entries) {
             if (source == PlanSource.MODEL && !includeModel) continue
+            if (!plans.available(ch.id, source)) continue
             val result = read(ch, lines, source, lib) ?: continue
-            if (ch.id !in pending) state(ch.id, source.label)
-            return source to result
+            // A manually chosen recording is always literal, including the original generic takes.
+            return source to if (source == PlanSource.MANUAL) result else resolveVoices(ch, lines, result)
         }
         return null
     }
 
+    fun reactionCast(book: Long) = (context as? TingMo)?.db?.reactionCast(book) ?: ReactionCast.Empty
+
+    private fun resolveVoices(ch: Chapter, lines: List<Cue>, plan: DirectorPlan) =
+        reactionCast(ch.book).resolve(plan, lines, catalog.effects)
+
+    // Rendering neighbouring pages must not announce a different arrangement to the player.
     fun editable(ch: Chapter, lines: List<Cue>, includeModel: Boolean = true) =
-        cached(ch, lines, includeModel) ?: catalog.localPlan(lines)
+        findPlan(ch, lines, includeModel)?.second ?: resolveVoices(ch, lines, catalog.localPlan(lines))
 
     private fun checkCurrent(ch: Chapter, lines: List<Cue>) {
         val db = (context as TingMo).db
@@ -114,7 +129,9 @@ internal class SoundDirector(
             checkCurrent(ch, lines)
             val lib = library()
             val source = PlanSource.MANUAL
-            plans.write(ch.id, source, plans.key(ch, lines, lib, source), plan.validated(lines, lib))
+            // A missing reference from a restored chapter must not block fixing the others.
+            val retained = read(ch, lines, source, lib)?.events.orEmpty().toSet()
+            plans.write(ch.id, source, plans.key(ch, lines, lib, source), plan.validated(lines, lib, retained))
             state(ch.id, source.label)
             version.update { it + 1 }
         }

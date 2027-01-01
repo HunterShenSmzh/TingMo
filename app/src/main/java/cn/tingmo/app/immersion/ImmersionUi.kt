@@ -52,19 +52,21 @@ internal fun PlayerMix(
     val settings by manager.settings.collectAsState()
     val packs by manager.status.collectAsState()
     val current by manager.nowPlaying.collectAsState()
+    val revision by manager.revision.collectAsState()
+    val personal = remember(revision) { manager.personal }
     val state by manager.director.status.collectAsState()
     Modal("声音混合", dismiss) {
         ListenSwitch("纯人声", settings.pureVoice, manager::pureVoice)
         if (!settings.pureVoice) {
             for (pack in listOf(SoundPack.EFFECTS, SoundPack.MUSIC, SoundPack.AMBIENCE)) {
                 val loops = pack == SoundPack.AMBIENCE && manager.effects.loops.isNotEmpty()
-                if (!loops && (packs[pack]?.bytes ?: 0L) == 0L) continue
+                if (!loops && (packs[pack]?.bytes ?: 0L) == 0L && personal.values.none { it.pack == pack }) continue
                 val enabled = manager.selected(pack).isNotEmpty() || (loops && settings.extraLoops)
                 val title = if (pack == SoundPack.EFFECTS) "音效" else pack.title
                 val name = when (pack) {
-                    SoundPack.MUSIC -> manager.music.names[current.score]
+                    SoundPack.MUSIC -> personal[current.score]?.name ?: manager.music.names[current.score]
                     SoundPack.AMBIENCE -> sceneNames[current.scene] ?: manager.effects.names[current.scene]
-                    SoundPack.EFFECTS -> manager.effects.names[current.shot]
+                    SoundPack.EFFECTS -> personal[current.shot]?.name ?: manager.effects.names[current.shot]
                 }
                 Column {
                     SoundSwitch(title, enabled, if (enabled) name else null) {
@@ -74,6 +76,7 @@ internal fun PlayerMix(
                 }
             }
         }
+        if (!settings.pureVoice) DuckControl(manager, settings)
         if (settings.arrange && listening.canPrefetch && listening.ch.scripted) {
             val label = state[listening.ch.id].orEmpty()
             val pending = label == "编排中"
@@ -121,6 +124,7 @@ internal fun ImmersionControls(manager: Immersion, cfg: Options) {
     val settings by manager.settings.collectAsState()
     val packs by manager.status.collectAsState()
     val archive by manager.archiveStatus.collectAsState()
+    val revision by manager.revision.collectAsState()
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) manager.importArchive(uri)
     }
@@ -142,6 +146,7 @@ internal fun ImmersionControls(manager: Immersion, cfg: Options) {
         }
     }
     if (archive.error.isNotEmpty()) Hint(archive.error, tint = colors.error)
+    PersonalEntry(manager)
     if (settings.pureVoice) ListenSwitch("纯人声", true, manager::pureVoice)
     Column {
         SoundSwitch(
@@ -153,8 +158,12 @@ internal fun ImmersionControls(manager: Immersion, cfg: Options) {
     }
     for (pack in SoundPack.entries) {
         HorizontalDivider()
-        SoundControls(manager, pack, settings, packs[pack] ?: PackStatus(), archive.busy)
+        key(revision, pack) {
+            SoundControls(manager, pack, settings, packs[pack] ?: PackStatus(), archive.busy)
+        }
     }
+    HorizontalDivider()
+    DuckControl(manager, settings)
     var showGaps by rememberSaveable { mutableStateOf(false) }
     TextButton({ showGaps = true }) { Text("音效缺口统计") }
     if (showGaps) SoundGaps(manager.director) { showGaps = false }
@@ -186,6 +195,15 @@ private fun SoundGaps(director: SoundDirector, close: () -> Unit) {
 }
 
 @Composable
+private fun DuckControl(manager: Immersion, settings: ImmersionSettings) {
+    Column {
+        Heading("背景音闪避", size = 16)
+        Sections(listOf("关闭", "轻", "中", "强"), settings.duck, compact = true) { manager.duck(it) }
+        Hint("有人声时平滑调低配乐和环境音，长停顿时渐恢复。动作音效保持原音量。")
+    }
+}
+
+@Composable
 private fun SoundSwitch(title: String, checked: Boolean, detail: String?, change: (Boolean) -> Unit) {
     Row(
         Modifier.fillMaxWidth().toggleable(checked, role = Role.Switch, onValueChange = change)
@@ -209,7 +227,7 @@ private fun SoundControls(
     val title = pack.title
     val id = manager.selected(pack)
     val enabled = id.isNotEmpty()
-    val installed = status.bytes > 0
+    val installed = status.bytes > 0 || manager.hasPersonal(pack)
     val choose = installed && enabled && !status.busy && pack != SoundPack.EFFECTS
     Column {
         BoxWithConstraints(Modifier.fillMaxWidth()) {
@@ -220,7 +238,7 @@ private fun SoundControls(
                         Heading(title, size = 16)
                         if (installed) {
                             val unit = if (pack == SoundPack.MUSIC) "首" else "种"
-                            Hint("${manager.count(pack)} $unit")
+                            Hint("${manager.count(pack) + manager.personal.values.count { it.pack == pack }} $unit")
                         }
                     }
                     when {
@@ -236,7 +254,7 @@ private fun SoundControls(
                                 },
                                 Modifier.semantics { contentDescription = "启用$title" },
                             )
-                            if (!importing && !status.busy) PackMenu(manager, pack, status.bytes)
+                            if (status.bytes > 0 && !importing && !status.busy) PackMenu(manager, pack, status.bytes)
                         }
                         else -> Hint(if (importing || status.busy) "校验中" else "未安装")
                     }
@@ -276,7 +294,7 @@ private fun PackMenu(manager: Immersion, pack: SoundPack, bytes: Long) {
 private fun TrackPicker(manager: Immersion, pack: SoundPack, id: String) {
     var expanded by remember { mutableStateOf(false) }
     val music = pack == SoundPack.MUSIC
-    val tracks = if (music) manager.music.names else manager.installedScenes()
+    val tracks = if (music) manager.songs() else manager.installedScenes()
     val label = if (music) "选择曲目" else "选择环境音"
     Box {
         TextButton(

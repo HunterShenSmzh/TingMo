@@ -251,6 +251,7 @@ internal fun TrackEventDialog(
             Text("强度", Modifier.padding(end = 10.dp))
             Sections(listOf("微弱", "轻", "中", "强"), 4 - depth, compact = true) { depth = 4 - it }
         }
+        if (kind == TrackLane.ACTION || kind == TrackLane.MUSIC) PersonalEntry(manager)
         if (error.isNotEmpty()) Hint(error, tint = colors.error)
         Row(verticalAlignment = Alignment.CenterVertically) {
             if (original != null) {

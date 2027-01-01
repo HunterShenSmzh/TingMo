@@ -103,6 +103,82 @@ class ScenePlaybackTest {
 
     @Test
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    fun tappingTheSameOrPreviousLineReplaysItsHitWithoutRetriggeringThePriorLine() {
+        val app = RuntimeEnvironment.getApplication() as TingMo
+        val manager = app.immersion
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        val main = shadowOf(Looper.getMainLooper())
+        val player = ExoPlayer.Builder(app).setUsePlatformDiagnostics(false).build()
+        val owner = object : ForwardingPlayer(player) {
+            override fun isPlaying() = true
+            override fun getPlayWhenReady() = true
+        }
+        val lines = listOf(
+            Cue(1, "他关上门。", duration = 3000),
+            Cue(2, "铃声响起。", duration = 3000),
+            Cue(3, "他走远了。", duration = 3000),
+        )
+        val chapter = Chapter(87, 9, 1, "听声", 15, 3, 3, 3, 9000, 0, "")
+        val plans = ChapterSoundPlans(app.noBackupFilesDir)
+        val library = DirectorLibrary(manager.music, manager.effects, manager.installedScenes())
+        val plan = DirectorPlan(listOf(
+            SoundEvent("shots", "door", 0, .8, 0, 0, 2),
+            SoundEvent("shots", "bell", 1, .35, 0, 0, 2),
+        ))
+        val key = plans.key(chapter, lines, library, PlanSource.MODEL)
+        plans.write(chapter.id, PlanSource.MODEL, key, plan)
+        val opened = mutableListOf<String>()
+        var preload = false
+        val scenes = ScenePlayback(app, owner, scope, resolve = { id ->
+            when {
+                // Observe the upcoming hit without opening a real background decoder.
+                id == "bell" && preload -> { preload = false; null }
+                id == "door" || id == "bell" -> File(id)
+                else -> null
+            }
+        }, openAction = { file, _, _ ->
+            opened += file.name
+            object : ActionClip {
+                override fun volume(level: Float) {}
+                override fun close() {}
+            }
+        })
+        fun await(condition: () -> Boolean) {
+            val until = System.nanoTime() + 5_000_000_000L
+            while (!condition() && System.nanoTime() < until) {
+                main.idle()
+                Thread.sleep(5)
+            }
+            assertTrue("Opened $opened", condition())
+        }
+        try {
+            manager.select(SoundPack.EFFECTS, "auto")
+            manager.direct(true)
+            scenes.open(SceneChapter(chapter, script = lines))
+            scenes.point(lines, 1, elapsed = 1050)
+            await { opened.size == 1 }
+            for (from in listOf(1, 2)) {
+                scenes.point(lines, from, elapsed = 2400)
+                scenes.beginSeek()
+                preload = true
+                scenes.point(lines, 1)
+                await { !preload }
+                assertEquals(List(from) { "bell" }, opened)
+                scenes.point(lines, 1, elapsed = 1050)
+                await { opened.size > from }
+                assertEquals(List(from + 1) { "bell" }, opened)
+            }
+        } finally {
+            scenes.close()
+            player.release()
+            scope.cancel()
+            manager.select(SoundPack.EFFECTS, "")
+            manager.direct(false)
+        }
+    }
+
+    @Test
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
     fun loopsFollowOwnerFocusVolumeBufferingAndSettings() {
         val app = RuntimeEnvironment.getApplication() as TingMo
         val manager = app.immersion
@@ -123,10 +199,11 @@ class ScenePlaybackTest {
                     if (focus) Player.PLAYBACK_SUPPRESSION_REASON_NONE
                     else Player.PLAYBACK_SUPPRESSION_REASON_TRANSIENT_AUDIO_FOCUS_LOSS
             }
+        val activity = VoiceActivity()
         val files = mapOf("rain" to File("rain"), "tense" to File("tense"))
         val opened = mutableListOf<Loop>()
         val scenes =
-            ScenePlayback(app, owner, scope, files::get) { file, fail ->
+            ScenePlayback(app, owner, scope, files::get, activity = activity) { file, fail ->
                 Loop(file, fail).also(opened::add)
             }
         fun await(condition: () -> Boolean) {
@@ -155,6 +232,24 @@ class ScenePlaybackTest {
             val rain = opened.single { it.file == files["rain"] }
             update(.5f)
             assertEquals(manager.settings.value.sceneVolume * .5f, rain.gain, .001f)
+            val song = opened.single { it.file == files["tense"] }
+            manager.duck(3)
+            await { activity.enabled }
+            val samples = java.nio.ByteBuffer.wrap(ByteArray(960) { 20 })
+            activity.scan(samples, 0, 48000, 1)
+            activity.position(0)
+            main.idleFor(Duration.ofMillis(350))
+            assertEquals(manager.settings.value.sceneVolume * .5f * .4f, rain.gain, .001f)
+            assertEquals(manager.settings.value.scoreVolume * .5f * .4f, song.gain, .001f)
+            activity.position(500000)
+            main.idleFor(Duration.ofMillis(250))
+            assertEquals(manager.settings.value.sceneVolume * .5f * .4f, rain.gain, .001f)
+            main.idleFor(Duration.ofSeconds(2))
+            assertEquals(manager.settings.value.sceneVolume * .5f, rain.gain, .001f)
+            manager.duck(0)
+            await { !activity.enabled }
+            assertEquals(2, opened.size)
+            assertTrue(rain.playing && song.playing)
             owner.focus = false
             update(.6f)
             assertFalse(rain.playing)
@@ -180,6 +275,14 @@ class ScenePlaybackTest {
             assertEquals(SceneMix("rain", "tense"), manager.nowPlaying.value)
             manager.select(SoundPack.AMBIENCE, "")
             await { manager.nowPlaying.value == SceneMix("", "tense") }
+            manager.select(SoundPack.EFFECTS, "auto")
+            manager.duck(2)
+            await { activity.enabled }
+            manager.select(SoundPack.MUSIC, "")
+            await { manager.nowPlaying.value == SceneMix() && !activity.enabled }
+            assertTrue(manager.settings.value.effects)
+            manager.duck(0)
+            manager.select(SoundPack.EFFECTS, "")
             scenes.open(null)
             assertEquals(SceneMix(), manager.nowPlaying.value)
             assertTrue(opened.all { it.closed })

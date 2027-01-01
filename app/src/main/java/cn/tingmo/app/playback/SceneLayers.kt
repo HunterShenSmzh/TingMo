@@ -72,6 +72,12 @@ internal class SceneLayer(
     private var target: File? = null
     private var animation: Job? = null
     private var gain = 0f
+    private var factor = 1f
+    fun duck(value: Float) {
+        if (value == factor) return
+        factor = value
+        adjust()
+    }
     private var fade = 0f
     private var generation = 0L
     val playing: Boolean
@@ -135,7 +141,7 @@ internal class SceneLayer(
 
     private fun adjust() {
         try {
-            loop?.volume(gain * fade)
+            loop?.volume(gain * fade * factor)
         } catch (_: Exception) {
             release()
         }

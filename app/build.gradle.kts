@@ -9,8 +9,8 @@ android {
         applicationId = "cn.tingmo.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 10700
-        versionName = "1.7.0"
+        versionCode = 10900
+        versionName = "1.9.0"
         // A local build can load the same signed-off packs through Android's file picker.
         val soundBase = providers.gradleProperty("tingmoSoundBase").orNull.orEmpty().trimEnd('/')
         require(soundBase.isEmpty() || soundBase.matches(Regex("https://[a-zA-Z0-9._~:/-]+"))) {

@@ -15,6 +15,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 internal fun AudioEditionDialog(vm: Reader, book: Book) {
     var show by rememberSaveable(book.id) { mutableStateOf(false) }
     var whole by rememberSaveable(book.id) { mutableStateOf(false) }
+    var skip by rememberSaveable(book.id) { mutableStateOf(vm.data.skipExtras) }
     var format by rememberSaveable(book.id) { mutableStateOf(EditionFormat.M4B) }
     val task = remember { ArchiveTask() }
     val active by vm.app.active.collectAsStateWithLifecycle()
@@ -38,7 +39,7 @@ internal fun AudioEditionDialog(vm: Reader, book: Book) {
                     task.start()
                     val message = vm.io {
                         val mix = vm.app.immersion.exportMix(mask)
-                        val live = vm.db.editionVolumes(book.id, series)
+                        val live = vm.db.editionVolumes(book.id, series, skip)
                         check(live.signature() == selected) { "卷序或录音已变化，请重新选择" }
                         val prefs = vm.app.getSharedPreferences("listen", 0)
                         vm.app.contentResolver.openOutputStream(uri, "wt")?.use {
@@ -62,7 +63,7 @@ internal fun AudioEditionDialog(vm: Reader, book: Book) {
         }
     if (vm.busy == label) task.Status(label)
     OutlinedButton(
-        { show = true },
+        { skip = vm.data.skipExtras; show = true },
         Modifier.fillMaxWidth(),
         enabled = active == null && vm.busy.isBlank(),
     ) {
@@ -73,7 +74,7 @@ internal fun AudioEditionDialog(vm: Reader, book: Book) {
     val volumes by
         key(whole, series, vm.data.chapters) {
             produceState<List<EditionVolume>?>(null) {
-                value = vm.io { vm.db.editionVolumes(book.id, whole && series != null) }
+                value = vm.io { vm.db.editionVolumes(book.id, whole && series != null, skip = false) }
             }
         }
     Modal(label, { show = false }) {
@@ -81,7 +82,15 @@ internal fun AudioEditionDialog(vm: Reader, book: Book) {
             Chips(listOf("本书", "整个系列"), if (whole) 1 else 0) { whole = it == 1 }
             if (whole) Hint(series.title + " · 按系列顺序分卷保存")
         }
-        val all = volumes.orEmpty()
+        val raw = volumes.orEmpty()
+        val excluded = raw.sumOf { v -> v.chapters.count { it.extraReason.isNotEmpty() } }
+        if (excluded > 0) {
+            Toggle("跳过非正文（$excluded 章）", skip) { skip = it }
+            Hint("仅影响本次导出。默认沿用整书制作范围。")
+        }
+        val all = remember(raw, skip) {
+            raw.map { v -> v.copy(chapters = v.chapters.automaticScope(skip)) }
+        }
         val total = all.sumOf { it.chapters.size }
         val ready = all.sumOf { it.chapters.count(Chapter::done) }
         Heading("已配音 $ready / $total 章", size = 16)
@@ -105,7 +114,12 @@ internal fun AudioEditionDialog(vm: Reader, book: Book) {
             Hint("沿用收听时的停顿与响度设置。临时空间约 ${(wav+temp*9)/1048576+1} MB。")
         }
         val allowed = total > 0 && ready == total && all.none { it.chapters.isEmpty() }
-        if (!allowed && volumes != null) Hint("请先完成所选范围的全部可朗读章节。", tint = colors.primary)
+        if (!allowed && volumes != null) {
+            val empty = all.firstOrNull { it.chapters.isEmpty() }
+            val first = all.firstOrNull { v -> v.chapters.any { !it.done } }
+            if (empty != null) Hint("《${empty.book.name}》没有可导出的章节，请核对范围。", tint = colors.primary)
+            else if (first != null) Hint("尚未配完《${first.book.name}》第 ${first.chapters.first { !it.done }.no} 章等 ${total-ready} 章。", tint = colors.primary)
+        }
         MainButton("保存 ZIP", Modifier.fillMaxWidth(), allowed && !vm.working) { confirming = true }
         if (confirming) ExportConsent("导出", vm.app.immersion, cancel = { confirming = false }) { mask ->
             confirming = false

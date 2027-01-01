@@ -153,15 +153,20 @@ internal fun ProductionConfirm(vm: Reader, start: () -> Unit) {
                 cfg.usesHub -> cfg.hub.describe && cfg.hub.model.allowsPrompt
                 else -> mossDesigns > 0
             }
+    val sound by vm.app.immersion.settings.collectAsState()
+    val arrange = sound.arrange && audio && !production.solo && !production.textOnly &&
+        only == 0 && (plan?.sampleEnd ?: 0) == 0 && cfg.llmReady
     val tasks = buildList {
         if (script) add(if (plan == null) "台本拆分" else "整章台本分析")
         if (translate) add("翻译")
         if (describe) add("音色描述")
+        if (arrange) add("按需 AI 音效编排")
     }
     val inputs = buildList {
         if (script) add("原文、相关角色和前文摘要（含前卷）")
         if (translate) add("待译句和相邻原文")
         if (describe) add("人物资料与片段")
+        if (arrange) add("需编排章节的整章台本和候选音效目录")
     }
     val defer = only == 0 && plan == null && !vm.follow
     AlertDialog(

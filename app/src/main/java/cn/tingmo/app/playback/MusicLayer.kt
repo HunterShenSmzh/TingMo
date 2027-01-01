@@ -17,6 +17,12 @@ internal class MusicLayer(
     private var transition: Job? = null
     private var repeat: Job? = null
     private var gain = 0f
+    private var factor = 1f
+    fun duck(value: Float) {
+        if (value == factor) return
+        factor = value
+        runCatching { adjust() }.onFailure { clear() }
+    }
     val playing get() = (current != null || incoming != null) && selected != null && gain > 0f
 
     fun refresh(file: File?) {
@@ -24,8 +30,8 @@ internal class MusicLayer(
     }
 
     private fun adjust() {
-        current?.let { it.audio.volume(gain * it.weight) }
-        incoming?.let { it.audio.volume(gain * it.weight) }
+        current?.let { it.audio.volume(gain * it.weight * factor) }
+        incoming?.let { it.audio.volume(gain * it.weight * factor) }
     }
 
     private fun discardIncoming() {

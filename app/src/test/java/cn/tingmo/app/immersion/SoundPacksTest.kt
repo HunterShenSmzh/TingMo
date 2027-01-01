@@ -107,7 +107,17 @@ class SoundPacksTest {
             SoundPack.MUSIC to PackStatus(1, indexDigest = SCORE_DIGEST),
             SoundPack.EFFECTS to PackStatus(1, indexDigest = EFFECT_DIGEST),
         )
-        assertEquals("v2", current.bundleVersion())
+        assertEquals("v3", current.bundleVersion())
+        val reviewed = current + (SoundPack.EFFECTS to PackStatus(1, indexDigest = REVIEWED_EFFECT_DIGEST))
+        assertEquals("v3 扩充前", reviewed.bundleVersion())
+        val prior = current + (SoundPack.AMBIENCE to PackStatus(1, indexDigest = PRE_REVIEW_AMBIENCE_DIGEST))
+        assertNull(prior.bundleVersion())
+        val unfiltered = prior + (SoundPack.EFFECTS to PackStatus(1, indexDigest = PRE_REVIEW_EFFECT_DIGEST))
+        assertEquals("v3 复听前", unfiltered.bundleVersion())
+        val preview = prior + (SoundPack.EFFECTS to PackStatus(1, indexDigest = PREVIEW_EFFECT_DIGEST))
+        assertEquals("v3 试听版", preview.bundleVersion())
+        val previous = prior + (SoundPack.EFFECTS to PackStatus(1, indexDigest = V6_EFFECT_DIGEST))
+        assertEquals("v2", previous.bundleVersion())
         for (pack in SoundPack.entries) assertNull((current - pack).bundleVersion())
         val mixed = current + (SoundPack.AMBIENCE to PackStatus(1, indexDigest = LEGACY_AMBIENCE_DIGEST))
         assertNull(mixed.bundleVersion())
@@ -127,7 +137,7 @@ class SoundPacksTest {
             assertThrows(IllegalArgumentException::class.java) {
                 fetchPack(base, null) { store.installArchive(it, bundleOnly = true) }
             }
-            for (path in listOf("/releases/download/test/TingMo-Immersive-v2.zip", "/assets/sound.zip")) {
+            for (path in listOf("/releases/download/test/TingMo-Immersive-v3.zip", "/assets/sound.zip")) {
                 val request = requireNotNull(server.takeRequest(2, TimeUnit.SECONDS))
                 assertEquals(path, request.path)
                 assertEquals("GET", request.method)

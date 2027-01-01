@@ -179,8 +179,9 @@ class EnginePlayer(private val app: TingMo, private val scope: CoroutineScope) {
                         store.token(cfg).also { cfg.validate(credential = it) }
                     }
                 if (!cfg.http) system = initSystem(app, cfg, timeout)
+                val voiceActivity = VoiceActivity()
                 val audio =
-                    ExoPlayer.Builder(app)
+                    ExoPlayer.Builder(app, ReadAloudRenderers(app, voiceActivity))
                         .setAudioAttributes(
                             AudioAttributes.Builder()
                                 .setUsage(C.USAGE_MEDIA)
@@ -194,7 +195,7 @@ class EnginePlayer(private val app: TingMo, private val scope: CoroutineScope) {
                 player = audio
                 output = audio
                 if (plan.book > 0L) {
-                    scenes = ScenePlayback(app, audio, scope)
+                    scenes = ScenePlayback(app, audio, scope, activity = voiceActivity)
                     scenes.open(SceneChapter(chunks = plan.parts))
                 }
                 // The renderer survives a seek. Reuse the previous file and the in-flight

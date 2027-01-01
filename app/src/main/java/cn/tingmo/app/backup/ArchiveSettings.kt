@@ -5,7 +5,7 @@ import org.json.JSONObject
 
 /** Portable keys travel separately. Device ciphertext is only used for local rollback. */
 internal object ArchiveSettings {
-    private val stores = listOf("options", "listen", "shelf-ui", "reading-v1", ThemeFile.STORE)
+    private val stores = listOf("options", "listen", "shelf-ui", "reading-v1", ThemeFile.STORE, "immersive-sound")
     private val serviceFields =
         setOf(
             "ds",
@@ -159,6 +159,9 @@ internal object ArchiveSettings {
                         "backSeconds",
                         "forwardSeconds",
                     )
+            "immersive-sound" -> key in setOf("scene", "score", "sceneLevel", "scoreLevel",
+                "effectsLevel", "pureVoice", "effectsEnabled", "mixAmbience", "duck", "last.music-v1",
+                "last.ambience-v1", "last.effects-v1")
             "shelf-ui" -> key in setOf("grid", "sort", "desc", "covers", "columns", "positions")
             ThemeFile.STORE -> key == ThemeFile.KEY
             "reading-v1" ->
@@ -202,7 +205,7 @@ internal object ArchiveSettings {
         val selected = areas(spec, trusted)
         require(data.keys().asSequence().all { it in selected })
         for (area in selected) {
-            if (area == ThemeFile.STORE && !data.has(area)) continue
+            if ((area == ThemeFile.STORE || area == "immersive-sound") && !data.has(area)) continue
             val prefs = context.getSharedPreferences(area, 0)
             val editor = prefs.edit()
             prefs.all.keys.filter { allowed(area, it, spec, trusted) }.forEach { editor.remove(it) }
@@ -241,6 +244,15 @@ internal object ArchiveSettings {
                                 "speed" -> require(v is Number && v.toFloat() in .1f..5f)
                                 else -> require(v is Boolean)
                             }
+                        "immersive-sound" -> when (key) {
+                            "sceneLevel", "scoreLevel", "effectsLevel" -> require(v is Number && v.toFloat() in 0f..1f)
+                            "duck" -> require(v is Int && v in 0..3)
+                            "scene", "last.ambience-v1" -> require(v is String && (v in sceneIds || v == "" || v == "auto"))
+                            "score", "last.music-v1" -> require(v is String &&
+                                (v in scoreIds || v == "" || v == "auto" || extraScore.matches(v) || v.personalMusic()))
+                            "last.effects-v1" -> require(v == "" || v == "auto")
+                            else -> require(v is Boolean)
+                        }
                         "shelf-ui" ->
                             when (key) {
                                 "sort" -> require(v is Int && v in ShelfOrder.entries.indices)
@@ -280,6 +292,7 @@ internal object ArchiveSettings {
                     is Number ->
                         if (
                             area == "listen" && key == "speed" ||
+                                area == "immersive-sound" && key.endsWith("Level") ||
                                 area == "speech-engine" && key in setOf("speed", "pitch")
                         )
                             editor.putFloat(key, v.toFloat())

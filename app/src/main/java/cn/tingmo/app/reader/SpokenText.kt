@@ -90,6 +90,10 @@ internal class ReadingTextView(context: Context) : TextView(context) {
             val label =
                 (chars as? Spanned)?.getSpans(a, a + 1, SpeakerSpan::class.java)?.firstOrNull()
             if (label != null && !rtl) x += label.advance(textSize)
+            if (label == null && !rtl && chars is Spanned) {
+                val hit = chars.getSpans(a, a + 1, SoundSpan::class.java).firstOrNull()
+                if (hit != null) x += hit.badge.width(textSize)
+            }
             val y =
                 min(
                     layout.getLineTop(i + 1) - thickness,

@@ -110,13 +110,21 @@
 - [资源包](immersion.md#维护资源包)独立于 APK。应用内下载与文件导入共用 [SoundFiles.installArchive](../app/src/main/java/cn/tingmo/app/immersion/SoundPacks.kt)。整包先校验 SHA-256，再逐项核对分包、索引和录音。新库全部通过才替换旧目录。切换目录时若中断，下次读取会恢复可用的版本。
 - [场景标记](../app/src/main/java/cn/tingmo/app/script/SceneDirections.kt)随常规台本请求返回，供未开启 AI 编排时的自动音轨使用。[语音稿](../app/src/main/java/cn/tingmo/app/reader/TextRules.kt)在拼装 TTS 请求前剥离这些标记，重配和转码仍保留纯人声。
 - [SoundDirector](../app/src/main/java/cn/tingmo/app/immersion/SoundDirector.kt) 使用独立请求编排整章。先在本机[筛选候选素材](../app/src/main/java/cn/tingmo/app/immersion/SoundSelection.kt)，再提交经净化的台本、候选编号和相关前情。DeepSeek 和 MiMo 的编排请求启用思考，其他兼容接口按各自协议构造请求。编排失败时仍可继续合成和播放。
-- [章节方案](../app/src/main/java/cn/tingmo/app/immersion/ChapterSoundPlans.kt)按来源分开保存。手动编辑优先，换音色不影响触发点。资源包、章节方案和音效开关留在本机，不随书库备份迁移。
+- [章节方案](../app/src/main/java/cn/tingmo/app/immersion/ChapterSoundPlans.kt)按来源分开保存。手动编辑优先，换音色不影响触发点。[音效备份](../app/src/main/java/cn/tingmo/app/backup/SoundArchive.kt)随书库迁移章节方案，可选个人素材，沿用暂存校验和还原日志。混音偏好随设置迁移，官方包和 AI 编排授权留在本机。
+- [个人素材](../app/src/main/java/cn/tingmo/app/immersion/PersonalSounds.kt)在后台解码为 48 kHz 单声道 PCM16 WAV，按类型和内容摘要引用。手动选声和导出可用，自动选材和模型目录排除个人素材。
+- [背景音闪避](../app/src/main/java/cn/tingmo/app/playback/VoiceDucking.kt)从人声播放器已解码的 PCM16 取样，按播放位置读取固定大小的活动记录。配乐和环境音在原有淡化增益上乘以平滑系数，保留解码器。离线混音按采样插值，分块读取长曲。
+
+## 录音质检
+
+- [录音读取与缓存](../app/src/main/java/cn/tingmo/app/production/RecordingScan.kt)按卷、章、句读取，兼容独立 WAV、MP3 和按偏移存放的 MP3 片段。复用导出解码流程，输出 48 kHz 单声道 PCM16 小块，不写临时音频。
+- [检测规则](../app/src/main/java/cn/tingmo/app/production/RecordingQuality.kt)结合短时能量、持续音量变化、句尾、时长和角色响度分布计算疑点。每卷分别统计角色和语言。缓存只存文件标识与数值，台本、前后句或基准变化时重新判断。
+- [质检界面](../app/src/main/java/cn/tingmo/app/production/RecordingCheck.kt)复用台词修订流程，试听独立于正式播放队列。确认记录按录音和台词版本保存，与手动标错和台本校对分开。
 
 ## 有声书导出
 
 - [用户协议](../app/src/main/assets/user-agreement.txt)在本机首次确认，记录不进入备份。每次音频导出或分享前都要通过[导出确认](../app/src/main/java/cn/tingmo/app/backup/ExportConsent.kt)，确认后才启动文件选择器或分享流程。
 - [导出音轨](../app/src/main/java/cn/tingmo/app/backup/ExportMix.kt)默认关闭，选中时按本次写入的台词起止时间重新定位音效。按手动、已缓存的模型编排、本地编排的顺序读取，没有方案时用本地时间线。[混音](../app/src/main/java/cn/tingmo/app/backup/MixWave.kt)以小块处理临时 WAV，曲目循环与切换时交叉淡化。不会改动原始录音或请求模型。
-- [整书导出](../app/src/main/java/cn/tingmo/app/backup/AudioEdition.kt)沿用逐句解码、48 kHz 单声道 PCM16、响度与停顿处理，按写入样本位置生成 SRT。[Android 平台编码器](https://developer.android.com/media/platform/supported-formats)提供 AAC-LC，逐章 ADTS 或按册连续编码为 M4B。M4B 使用 `chpl` 章节表，按[格式的 255 条标记上限](https://www.ffmpeg.org/doxygen/trunk/movenc_8c_source.html)和 12 小时估算分册，索引落盘。纯人声 MP3 优先走兼容帧直接拼接，移除原 ID3 和 Xing/Info 头，按帧累计时间。WAV 使用 jump3r 进行本地 MP3 编码。
+- [整书导出](../app/src/main/java/cn/tingmo/app/backup/AudioEdition.kt)默认沿用当前书籍或系列的非正文过滤选项，确认时可临时覆盖。使用逐句解码、48 kHz 单声道 PCM16、响度与停顿处理，按写入样本位置生成 SRT。[Android 平台编码器](https://developer.android.com/media/platform/supported-formats)提供 AAC-LC，逐章 ADTS 或按册连续编码为 M4B。M4B 使用 `chpl` 章节表，按[格式的 255 条标记上限](https://www.ffmpeg.org/doxygen/trunk/movenc_8c_source.html)和 12 小时估算分册，索引落盘。纯人声 MP3 优先走兼容帧直接拼接，移除原 ID3 和 Xing/Info 头，按帧累计时间。WAV 使用 jump3r 进行本地 MP3 编码。
 - 数据库版本 23 增加 `role_readers` 和 `role_origins`，分别按书与角色保存独立朗读模型和分模型的选声方式。角色记录只引用服务配置，不保存密钥。多角色制作仍按原台词顺序提交，同一批请求只使用一个模型，预算由整个队列共享。
 - 数据库版本 22 增加 `mp3_parts`。每章的 WAV 分句独立编码为 48 kHz、96 kbps 单声道帧，依次写入同一文件。索引记录每句的偏移、长度、校验值和首尾静音。重新读取文件核对帧与校验值后，按章原子提交，保留原音时不切换播放引用。删除原音前检查其他台词和重配历史的引用。
 - [自动压缩](../app/src/main/java/cn/tingmo/app/books/AutoMp3.kt)默认关闭。启用后，最后一批录音与 `auto_mp3` 待办在同一事务中写入。制作完成后，后台按章处理待办。应用重启时只继续未完成的待办。重新配音会替换该章的任务编号。

@@ -145,6 +145,27 @@ class SoundDirectorTest {
         assertEquals("md_door", timeline.at(1, 0, settings).shot)
     }
 
+    @Test fun replaySkipsEarlierHitsButKeepsTheSceneAndTheTargetLinesOpeningHit() {
+        val bed = SoundEvent("beds", "nt_city", 0, 0.0, 0, 12000, 2)
+        val score = SoundEvent("music", "bg_depths", 0, 0.0, 0, 0, 2)
+        val door = SoundEvent("shots", "md_door", 0, .95, 0, 0, 1)
+        val drum = SoundEvent("stings", "mx_drum", 1, 0.0, 1200, 0, 1)
+        val timeline = DirectorTimeline(DirectorPlan(listOf(bed, score, door, drum)), script)
+        // A normal poll can catch the previous sound 400 ms late. A seek must not.
+        assertEquals("md_door", timeline.at(1, 0, settings).shot)
+        for (ms in listOf(0L, 150L, 300L)) {
+            val replay = timeline.at(1, ms, settings, firstLine = 1)
+            assertEquals("", replay.shot)
+            assertEquals("mx_drum", replay.upcoming)
+            assertEquals("nt_city", replay.scene)
+            assertEquals("bg_depths", replay.score)
+        }
+        assertEquals("mx_drum", timeline.at(1, 1200, settings, firstLine = 1).shot)
+        val opening = DirectorTimeline(DirectorPlan(listOf(door, drum.copy(offset = -200))), script)
+        assertEquals("", opening.at(0, 8000, settings, firstLine = 1).shot)
+        assertEquals("mx_drum", opening.at(1, 0, settings, firstLine = 1).shot)
+    }
+
     @Test fun mixControlsOverrideAutomationWithoutRewritingPlan() {
         val plan = library.parse(answer, script)
         val timeline = DirectorTimeline(plan, script)

@@ -16,10 +16,10 @@ internal enum class EditionFormat {
 
 internal data class EditionVolume(val book: Book, val chapters: List<Chapter>)
 
-internal fun Library.editionVolumes(book: Long, series: Boolean): List<EditionVolume> {
+internal fun Library.editionVolumes(book: Long, series: Boolean, skip: Boolean = skipExtras(book)): List<EditionVolume> {
     val ids = if (series) checkNotNull(seriesFor(book)) { "系列已变化，请重新选择" }.books else listOf(book)
     val index = books().associateBy { it.id }
-    return ids.map { id -> EditionVolume(index.getValue(id), chapters(id).filter { it.chars > 0 }) }
+    return ids.map { id -> EditionVolume(index.getValue(id), chapters(id).automaticScope(skip).filter { it.chars > 0 }) }
 }
 
 internal fun List<EditionVolume>.signature() =

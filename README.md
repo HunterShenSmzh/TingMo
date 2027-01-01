@@ -5,7 +5,7 @@
 
 听墨是一款轻量的 Android 阅读与听书应用，支持**全自动多角色配音**，能为旁白和每个角色选声，把整套小说变成可离线收听的有声书。你可以从当前页开始边听边配，听到下一卷，熟悉的角色依然是熟悉的声音。
 
-**沉浸音效系统**支持自动编排全书的音效与 BGM，配套资源包提供 2,000 条音效与配乐。点击下方试听即可听到效果。
+**沉浸音效系统**支持自动编排全书的音效与 BGM，配套资源包提供 2,027 条音效与配乐。点击下方试听即可听到效果。
 
 https://github.com/user-attachments/assets/27250634-8cbb-4659-9a3a-d46ccd726d37
 
@@ -44,7 +44,9 @@ https://github.com/user-attachments/assets/27250634-8cbb-4659-9a3a-d46ccd726d37
 
 听听[《两个铜子》](https://cdn.jsdelivr.net/gh/HunterShenSmzh/TingMo@1.7.0/docs/audio/two-coppers.mp3)里近在耳边的马蹄声，还有河对岸渐渐远去的马车。
 
-播放器会标出正在播放的曲目和刚触发的音效。点顶部的波形图标，可以分别调节音效、配乐和环境音的音量，也能一键切回纯人声。
+打开动作音效后，听书和阅读时都能在文字里看到带波形的音效标签，暂停或回看时也能找到。播放器在当前句上方显示曲名和环境音。点顶部的波形图标，可以分别调节音效、配乐和环境音的音量，也能一键切回纯人声。打开「背景音闪避」，有人说话时配乐和环境音会平滑减弱，长停顿时再慢慢恢复。
+
+在「设置 → 服务 → 沉浸音效 → 我的配乐与音效」可[添加手机里的配乐和动作音效](docs/immersion.md#添加自己的配乐和音效)，无需安装官方包。
 
 <p align="center">
   <a href="docs/screenshots/immersive-player.png"><img src="docs/screenshots/immersive-player.png" width="32%" alt="当前台词旁显示配乐和触发的音效"></a>
@@ -52,12 +54,12 @@ https://github.com/user-attachments/assets/27250634-8cbb-4659-9a3a-d46ccd726d37
   <a href="docs/screenshots/immersive-tracks.png"><img src="docs/screenshots/immersive-tracks.png" width="32%" alt="按句查看、试听和编辑章节音效"></a>
 </p>
 
-**[音效包](docs/guide.md#安装沉浸音效包)约 404 MB，按需安装。** 只听人声可以跳过。打开「设置 → 服务 → 沉浸音效」，任选一种方式安装。
+**[音效包](docs/guide.md#安装沉浸音效包)约 379 MB，按需安装。** 只听人声可以跳过。打开「设置 → 服务 → 沉浸音效」，任选一种方式安装。
 
 - **应用内下载**　点「下载」，听墨会自动校验并安装。
-- **手动导入**　从 [GitHub Releases](https://github.com/HunterShenSmzh/TingMo/releases) 找到与 APK 同一版本的附件（Assets），下载 `TingMo-Immersive-v2.zip`。点「导入」或「更换」，选择整个 ZIP 一次即可，**无需解压**。
+- **手动导入**　首次安装和更新都下载同一个 [TingMo-Immersive-v3.zip](https://github.com/HunterShenSmzh/TingMo/releases/download/1.9.0/TingMo-Immersive-v3.zip)。首次点「导入」，已有资源包点「更换」，选中整个 ZIP 即可，无需解压。
 
-看到「资源包」旁显示 **v2** 后，打开想听的音轨。默认使用本地匹配。开启「AI 编排」后，听墨会用已保存的语言模型为整章安排声音，另计用量。在「制作有声书 → 音效」里可以[逐句调整](docs/immersion.md#生成和编辑音效)，无需重做配音。
+看到「资源包」旁显示 **v3** 后，打开想听的音轨。默认使用本地匹配。叹气、轻咳等[人物发声](docs/effects.md)按角色资料选用，缺少对应录音时留白。开启「AI 编排」后，听墨会用已保存的语言模型为整章安排声音，另计用量。在「制作有声书 → 音效」里可以[逐句调整](docs/immersion.md#生成和编辑音效)，无需重做配音。
 
 ## 给旁白和角色选声音
 
@@ -81,11 +83,12 @@ https://github.com/user-attachments/assets/27250634-8cbb-4659-9a3a-d46ccd726d37
   <a href="docs/screenshots/export.png"><img src="docs/screenshots/export.png" width="32%" alt="将有声书和字幕打包导出，支持 M4B、AAC 和 MP3"></a>
 </p>
 
+- **[录音质检](docs/guide.md#录音质检)**　在「制作有声书 → 校对台本」检查异常静音、音量突变和疑似截断。可带上前后句试听，检测全程在本机完成。
 - **只重配有问题的句子**　长按台词可标错、改说话人、调整读音和停顿。[按句重配](docs/guide.md#换声与重配)后可以对比试听，必要时恢复上一版。
-- **中断后继续**　在「制作队列」点「继续制作」，只补缺失的录音。整书制作和连续收听可自动跳过目录、版权页等非正文。
+- **中断后继续**　在「制作队列」点「继续制作」，只补缺失的录音。整书制作、连续收听和整书导出可自动跳过目录、版权页等非正文。
 - **节省空间**　在统计页查看音频占用、读听时长和费用，点「选书转 MP3」批量压缩。也可在「设置 → 制作」开启[每章完成后自动转 MP3](docs/guide.md#压缩录音)，默认关闭。两种方式都会在校验通过后删除不再使用的 WAV。
 - **带到其他播放器**　可按章分享 MP3 或 WAV，也可以把整本书或系列[导出为 M4B、AAC 或 MP3](docs/guide.md#导出有声书)，附带字幕和章节时间表。
-- **自己选导出音轨**　默认只导出人声。导入音效包后，可以分别加入动作音效、环境音和背景音乐。混音在本机完成，原始录音保持不变。
+- **自己选导出音轨**　默认只导出人声。可以分别混入可用的动作音效、环境音和背景音乐。混音在本机完成，原始录音保持不变。
 
 首次启动时确认一次[用户协议](app/src/main/assets/user-agreement.txt)。每次导出或分享音频时，需再次确认**仅用于非商业用途**。
 

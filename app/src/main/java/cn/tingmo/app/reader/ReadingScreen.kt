@@ -342,6 +342,8 @@ fun ReadingScreen(vm: Reader) {
             surfaceState,
             raw,
             lines,
+            dark,
+            playback.deck?.takeIf { it.textOnly }?.ch?.id,
         )
     val actions =
         ReadingActions(

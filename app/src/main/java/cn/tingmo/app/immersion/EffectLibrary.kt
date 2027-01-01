@@ -5,7 +5,11 @@ internal const val EFFECT_INDEX = "effects.tsv"
 internal const val EXPANDED_EFFECT_DIGEST =
     "b35fbf83b913fcfac58c22b93c8937fd23d275f19b91e4904318d13ef47f3927"
 internal const val CURATED_EFFECT_DIGEST = "340c44bf2fcde2375e8b5fd1c205a374da65d4c6854985dbea75f63dca4fac7e"
-internal const val EFFECT_DIGEST = "03623fab681c496390ff60a769af602eeaba54f73a2a8220cf9298dbc45f706e"
+internal const val V6_EFFECT_DIGEST = "03623fab681c496390ff60a769af602eeaba54f73a2a8220cf9298dbc45f706e"
+internal const val PREVIEW_EFFECT_DIGEST = "6b346d2d5b21732350ed365c5b8f85520959c8dd7cd82e3d8c8797c9e537ec88"
+internal const val PRE_REVIEW_EFFECT_DIGEST = "40fd6b4b8c0d2879fa64775a07c965c387378b2832d791556a3e2a78c0d0e3e3"
+internal const val REVIEWED_EFFECT_DIGEST = "1d07e3b09285ba9ad4f7e12fed9a0e6c26877703a089e480fa93cf012874a801"
+internal const val EFFECT_DIGEST = "37fc7ea6c47f954b9a81f3fa5952a245ba357d8e65fdbec56f56654424694639"
 internal const val STING_EFFECT_DIGEST =
     "5a0399c196ecb1d4d19cef06818d53776aa9990d67a1bd5ae81b14784cc48a40"
 internal const val STEREO_EFFECT_DIGEST =
@@ -32,6 +36,15 @@ private constructor(
     // Only interchangeable recordings share a family. Different surfaces and intensities
     // stay separate even if their names contain the same verb.
     private val variants = families.keys.groupBy { families.getValue(it) }
+    // Expose voice-specific recordings in the manual picker only. The director selects an action.
+    val automaticNames = names.filterKeys { !reactionTake.matches(it) } +
+        reactionLabels.filterKeys { it in tags && it !in names }
+    val hasReactions = names.keys.any(reactionTake::matches)
+
+    fun reaction(group: String, previous: MutableMap<String, String>): String? {
+        val first = variants[group]?.firstOrNull() ?: return null
+        return rotate(first, previous)
+    }
 
     fun alternatives(id: String): List<String> = variants[families[id]] ?: listOf(id)
 
@@ -97,6 +110,9 @@ private constructor(
                 if (kind == "loop") loops.add(id)
                 names[id] = name
                 hashes[id] = hash
+                if (reactionTake.matches(id)) {
+                    require(kind == "shot" && phrases.isEmpty() && families[id] == id.substringBeforeLast('_'))
+                }
                 val terms = if (phrases.isEmpty() && id in families) emptyList() else phrases.split('|')
                 tags[id] = terms
                 for (tag in terms) {
@@ -105,8 +121,17 @@ private constructor(
                 }
             }
             require(names.size in 1..2400)
+            // A cast-specific take can outlive the generic recording. Keep the verb in
+            // the automatic vocabulary, without a file, picker entry or generic fallback.
+            for ((id, terms) in reactionTerms) {
+                if (id in names) continue
+                val prefix = "qv_" + reactionActions.getValue(id) + "_"
+                if (names.keys.none { it.startsWith(prefix) && reactionTake.matches(it) }) continue
+                tags[id] = terms.filter { words.putIfAbsent(it, id) == null }
+            }
             require(families.keys.groupBy { families.getValue(it) }.values.all { group ->
-                group.any { !tags[it].isNullOrEmpty() }
+                if (group.any(reactionTake::matches)) group.all(reactionTake::matches)
+                else group.any { !tags[it].isNullOrEmpty() }
             })
             return EffectLibrary(
                 names,

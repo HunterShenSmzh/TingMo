@@ -2,7 +2,8 @@ package cn.tingmo.app
 
 internal const val AMBIENCE_INDEX = "ambience.tsv"
 internal const val LEGACY_AMBIENCE_DIGEST = "4d094b8d2df6b82b6e5f64161ff6f30d9db712b13c92ac16dc56230c8b849d5d"
-internal const val AMBIENCE_DIGEST = "9c18990d0fc4f71e53b8832956aa4f7bc0c7b2bce559be3a06fd759a8b928a4f"
+internal const val PRE_REVIEW_AMBIENCE_DIGEST = "9c18990d0fc4f71e53b8832956aa4f7bc0c7b2bce559be3a06fd759a8b928a4f"
+internal const val AMBIENCE_DIGEST = "894470e4f462dd5123f0dd2a6dc50fed9568d4918ad9646caf425a9e2ac81999"
 
 internal val ambienceTags = mapOf(
     "rain" to listOf("雨夜", "大雨", "雨幕", "细雨"),

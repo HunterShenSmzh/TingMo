@@ -88,6 +88,82 @@ class ExportMixTest {
         return chapter(ch.id)!!
     }
 
+    @Test fun personalMusicAndShotsWorkWithoutOfficialPacksOrDisclosureToModels() {
+        val store = PersonalSounds(app)
+        val input = sine(24000, 490, 340)
+        val song = store.add(input.inputStream(), "我的测试配乐", true)
+        val hit = store.add(input.inputStream(), "我的测试音效", false)
+        assertTrue(song.id.personalMusic())
+        assertTrue(hit.id.personalShot())
+        assertNotEquals(song.id, hit.id)
+        val again = store.add(input.inputStream(), "我的测试配乐", true)
+        assertEquals(song.id, again.id)
+        assertEquals(2, store.list().size)
+        assertThrows(Exception::class.java) { store.add(ByteArray(8).inputStream(), "无效", false) }
+        val manager = Immersion(app)
+        manager.reload()
+        manager.select(SoundPack.MUSIC, song.id)
+        manager.switchTrack(SoundPack.EFFECTS, true)
+        val available = manager.exportLayers()
+        assertEquals(SoundPack.MUSIC.exportBit or SoundPack.EFFECTS.exportBit, available)
+        assertEquals(song.id, SceneTimeline().at(lines, 0, manager.settings.value).score)
+        val library = DirectorLibrary(ScoreLibrary.Empty, EffectLibrary.Empty, emptyMap(), manager.personal)
+        val builtIn = DirectorLibrary(ScoreLibrary.Empty, EffectLibrary.Empty, false)
+        assertEquals(builtIn.fingerprint, library.fingerprint)
+        val request = library.request(FLASH, "test", lines).toString()
+        assertFalse(request.contains("我的测试") || request.contains(song.id) || request.contains(hit.id))
+        val events = listOf(SoundEvent("music", song.id, 1, 0.0, 0, 0, 1),
+            SoundEvent("shots", hit.id, 0, 0.0, 0, 0, 2))
+        val plan = DirectorPlan(events).validated(lines, library)
+        val timeline = DirectorTimeline(plan, lines)
+        val auto = ImmersionSettings(score = "auto", effects = true)
+        assertNotEquals(song.id, timeline.at(0, 0, auto).score)
+        assertEquals(song.id, timeline.at(1, 0, auto).score)
+        assertEquals(hit.id, timeline.at(0, 0, auto).shot)
+        Library(app).use { db ->
+            val ch = db.recorded()
+            val mix = ExportMix(auto, EffectLibrary.Empty, emptySet(), false, manager::file) { _, _ ->
+                PlanSource.MANUAL to plan
+            }
+            val out = ByteArrayOutputStream()
+            ArchiveAudio.export(app, db, listOf(ch), 0, out, false, false, mix)
+            assertTrue(mix.used)
+            val bytes = out.toByteArray()
+            assertTrue(bytes.sliceArray(44 until 20000).any { it.toInt() != 0 })
+            assertTrue(bytes.sliceArray(96044 until 120044).all { it.toInt() == 0 })
+            assertTrue(bytes.sliceArray(192044 until 210000).any { it.toInt() != 0 })
+        }
+        store.remove(song.id)
+        assertTrue(hit.file.isFile)
+        assertFalse(song.file.exists())
+    }
+
+    @Test fun personalStereoDownmixUsesBoundedPagesAndRejectsOversizedShots() {
+        val store = PersonalSounds(app)
+        val frames = 48000 * 5
+        val wav = Pcm(48000, ByteArray(4 * frames), 0).wav()
+        val stereo = ByteBuffer.wrap(wav).order(ByteOrder.LITTLE_ENDIAN)
+        stereo.putShort(22, 2).putInt(28, 48000 * 4).putShort(32, 4)
+        stereo.position(44)
+        repeat(frames) { i ->
+            val value = i % 14000
+            stereo.putShort((value + 300).toShort()).putShort((value - 300).toShort())
+        }
+        val song = store.add(wav.inputStream(), "立体声", true)
+        val track = TrackSamples(song.file)
+        assertEquals(frames, track.size)
+        assertTrue(track.storage <= 256 * 1024)
+        for (i in intArrayOf(0, 65535, 65536, 131071, 131072, frames - 1, 17, 65678))
+            assertEquals(i % 14000, track[i].toInt())
+        val tooLong = Pcm(8000, ByteArray(8000 * 2 * 60 + 2), 0).wav()
+        assertThrows(IllegalArgumentException::class.java) {
+            store.add(tooLong.inputStream(), "超长", false)
+        }
+        assertEquals(setOf(song.id), store.list().keys)
+        store.remove(song.id)
+        assertTrue(store.list().isEmpty())
+    }
+
     @Test fun aacAndM4bReceiveExactlyTheMixedSamplesBeforeEncoding() {
         // Robolectric has no hardware encoder. Capture its input, and supply a known AAC unit
         // to exercise the ADTS and M4B writers independently of the device codec.

@@ -210,6 +210,9 @@ internal fun ContinuousDialog(
             val needsTextModel = !solo || updated.across || chapters.any { it.listeningLanguage.enabled }
             val target = if (needsTextModel) "${cfg.llmName}、${cfg.engineName}" else cfg.engineName
             Hint("正文按需发给$target。按用量计费，不逐章确认。")
+            val sound by vm.app.immersion.settings.collectAsStateWithLifecycle()
+            if (!solo && sound.arrange && cfg.llmReady)
+                Hint("AI 音效编排按需发送整章台本和候选目录，另计用量。", tint = colors.primary)
             if (!solo && readers.isNotEmpty()) Hint(readers.readerSummary(cfg), tint = colors.primary)
             if (!plan.advance) Hint("同时开启自动播放下一章。")
             if (!solo || !cfg.importsSamples || cfg.autoFishSolo)

@@ -138,7 +138,7 @@ internal object ArchiveAudio {
         try {
             output(temp) { append(Recording(source), it, false) }
             val count = (temp.length() - 44) / 2
-            require(count in 1L..RATE * 180L) { "音效素材长度异常" }
+            require(count in 1L..RATE * 241L) { "音效素材长度异常" }
             val track = ShortArray(count.toInt())
             val data = ByteArray(65536)
             val pcm = ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
@@ -164,10 +164,17 @@ internal object ArchiveAudio {
     fun levelClip(clip: Recording, destination: File) = output(destination) { append(clip, it, true) }
 
     private fun append(clip: Recording, f: RandomAccessFile, align: Boolean) {
-        val file = clip.file
         val start = f.filePointer
         val meter = if (align) SpeechLevel() else null
-        val sink = Sink(f, meter)
+        decode(clip, Sink(f, meter))
+        if (meter != null) SpeechLevel.apply(f, start, f.filePointer, meter.gain())
+    }
+
+    /** Read the original take without playback gaps, normalization, overlays or a temporary WAV. */
+    fun inspect(clip: Recording, read: (ByteBuffer) -> Unit) = decode(clip, Sink(null, null, read))
+
+    private fun decode(clip: Recording, sink: Sink) {
+        val file = clip.file
         // System and HTTP read-aloud segments have no format suffix.
         val wave =
             file.extension == "wav" ||
@@ -175,7 +182,6 @@ internal object ArchiveAudio {
                     DataInputStream(file.inputStream()).use { it.readInt() == 0x52494646 }
         if (wave) wav(file, sink) else compressed(clip, sink)
         sink.finish()
-        if (meter != null) SpeechLevel.apply(f, start, f.filePointer, meter.gain())
     }
 
     private fun output(destination: File, write: (RandomAccessFile) -> Unit) {
@@ -195,7 +201,11 @@ internal object ArchiveAudio {
         }
     }
 
-    private class Sink(private val file: RandomAccessFile, private val meter: SpeechLevel?) {
+    private class Sink(
+        private val file: RandomAccessFile?,
+        private val meter: SpeechLevel?,
+        private val read: ((ByteBuffer) -> Unit)? = null,
+    ) {
         private val buffer = ByteBuffer.allocate(65536).order(ByteOrder.LITTLE_ENDIAN)
         private var rate = 0
         private var last = 0
@@ -203,8 +213,13 @@ internal object ArchiveAudio {
         private var cursor = 0L
 
         private fun flush() {
-            check(file.filePointer + buffer.position() <= MAX_BYTES + 44)
-            file.write(buffer.array(), 0, buffer.position())
+            if (file == null) {
+                buffer.flip()
+                checkNotNull(read)(buffer)
+            } else {
+                check(file.filePointer + buffer.position() <= MAX_BYTES + 44)
+                file.write(buffer.array(), 0, buffer.position())
+            }
             buffer.clear()
         }
 
@@ -243,7 +258,41 @@ internal object ArchiveAudio {
         }
     }
 
-    private fun wav(file: File, sink: Sink) {
+    /** Validate once on import. Keep a local PCM copy usable by playback and offline mixing. */
+    fun importSound(source: File, destination: File, seconds: Int) = output(destination) { file ->
+        val sink = Sink(file, null)
+        val header = ByteArray(44)
+        DataInputStream(source.inputStream()).use { it.readFully(header) }
+        val b = ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN)
+        val plain = b.getInt(0) == 0x46464952 && b.getInt(8) == 0x45564157 &&
+            b.getInt(12) == 0x20746d66 && b.getInt(36) == 0x61746164 &&
+            b.getShort(20).toInt() == 1 && b.getShort(34).toInt() == 16
+        if (plain) {
+            require(b.getInt(40).toLong() + 44 == source.length())
+            val rate = b.getInt(24)
+            val channels = b.getShort(22).toInt()
+            require(channels in 1..2 && source.length() - 44 <= rate.toLong() * seconds * channels * 2)
+            wav(source, sink, channels)
+        } else {
+            var frames = 0L
+            decodeCompressed(true, { extractor ->
+                source.inputStream().use { extractor.setDataSource(it.fd) }
+                require(extractor.trackCount == 1)
+                val format = extractor.getTrackFormat(0)
+                require(format.getString(MediaFormat.KEY_MIME) in
+                    setOf("audio/mpeg", "audio/mp4a-latm", "audio/raw", "audio/flac", "audio/opus", "audio/vorbis"))
+            }) { data, hz, channels ->
+                require(channels in 1..2)
+                frames += data.remaining() / (2 * channels)
+                require(frames <= hz.toLong() * seconds)
+                sink.accept(data, hz, channels)
+            }
+        }
+        sink.finish()
+        require(file.filePointer >= 44 + RATE / 10)
+    }
+
+    private fun wav(file: File, sink: Sink, channels: Int = 1) {
         DataInputStream(file.inputStream().buffered()).use { input ->
             val header = ByteArray(44)
             input.readFully(header)
@@ -254,7 +303,7 @@ internal object ArchiveAudio {
                 pcm > 0 &&
                     pcm + 44L == file.length() &&
                     b.getShort(20).toInt() == 1 &&
-                    b.getShort(22).toInt() == 1 &&
+                    b.getShort(22).toInt() == channels &&
                     b.getShort(34).toInt() == 16
             )
             val bytes = ByteArray(65536)
@@ -262,7 +311,7 @@ internal object ArchiveAudio {
             while (left > 0) {
                 val size = minOf(left, bytes.size)
                 input.readFully(bytes, 0, size)
-                sink.accept(ByteBuffer.wrap(bytes, 0, size), rate, 1)
+                sink.accept(ByteBuffer.wrap(bytes, 0, size), rate, channels)
                 left -= size
             }
         }

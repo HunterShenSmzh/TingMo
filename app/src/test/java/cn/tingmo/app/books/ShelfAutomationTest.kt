@@ -174,6 +174,12 @@ class ShelfAutomationTest {
         assertEquals(cover.id, db.bufferTarget(AutoCursor(cover.id), plan)!!.chapter.id)
         fun draft() = workshopPlan(db.chapters(b).automaticScope(db.skipExtras(b)), null, false).targets
         assertEquals(listOf(next), draft())
+        val scope = db.editionVolumes(a, true)
+        assertEquals(listOf(start.id, next.id), scope.flatMap { it.chapters }.map { it.id })
+        assertTrue(db.editionVolumes(a, false).single().chapters.single().done)
+        assertFalse(db.editionVolumes(a, false, skip = false).single().chapters.all { it.done })
+        assertEquals(6, db.editionVolumes(a, true, skip = false).sumOf { it.chapters.size })
+        assertTrue(db.skipExtras(a))
         assertEquals(listOf(cover), workshopPlan(listOf(cover), null, true).targets)
         db.setSkipExtras(b, false)
         assertFalse(db.skipExtras(a))

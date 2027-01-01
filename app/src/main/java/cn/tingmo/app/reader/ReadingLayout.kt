@@ -28,20 +28,45 @@ internal fun rememberReadingLayout(
     surfaceState: State<PageSurface?>,
     raw: String?,
     lines: List<Cue>,
+    dark: Boolean,
+    textOnlyChapter: Long?,
 ): ReadingLayout {
     val prefs = vm.preferences
     val surface by surfaceState
     val ctx = LocalContext.current
     val density = LocalDensity.current
     val speakerMode = prefs.int("speakerMode", 1)
+    val manager = vm.app.immersion
+    val sounds = manager.labelSource()
     val fontPx = with(density) { 1.sp.toPx() }
     val hit = session.selected
     val roleNames = remember(data.people) { data.people.map { it.name } }
-    val labels =
-        remember(lines, speakerMode) {
-            if (speakerMode == 0) emptyList()
+    // Clip paths and durations change while synthesizing. Neither affects text anchors.
+    val layoutLines =
+        remember(lines, speakerMode, sounds != null) {
+            if (speakerMode == 0 && sounds == null) emptyList()
             else lines.map { Cue(it.id, it.text, it.role, start = it.start) }
         }
+    fun render(item: Chapter, body: String, cues: List<Cue>, filters: List<TextRule>): PageText {
+        val marks = vm.db.chapterArt(item.id)
+        val readable = marks.readingBody(body)
+        val page =
+            typesetFiltered(
+                item.title, readable, style.type, density.density, fontPx, hit, filters,
+            )
+                .withSpeakers(body, cues, speakerMode, roleNames)
+                .withArt(ctx, marks)
+        if (sounds == null) return page
+        val units = when {
+            cues.isNotEmpty() -> cues
+            item.marked > 0 || manager.effects.names.isEmpty() -> return page
+            else -> Script.segments(readable).map {
+                Cue(it.id, it.text, if (it.quoted && !it.term) "对白" else NARRATOR, start = it.start)
+            }
+        }
+        val events = manager.labels(item, units, sounds.directed && item.id != textOnlyChapter)
+        return page.withSoundLabels(body, units, events, dark)
+    }
     val rendered by
         produceState<Pair<Long, PageText>?>(
             null,
@@ -51,7 +76,10 @@ internal fun rememberReadingLayout(
             hit,
             fontPx,
             density.density,
-            labels,
+            layoutLines,
+            sounds,
+            dark,
+            textOnlyChapter,
             speakerMode,
             roleNames,
             vm.textRevision,
@@ -59,19 +87,7 @@ internal fun rememberReadingLayout(
         ) {
             if (!continuous && raw != null)
                 value = vm.io {
-                    val marks = vm.db.chapterArt(chapter.id)
-                    chapter.id to
-                        typesetFiltered(
-                                chapter.title,
-                                marks.readingBody(raw),
-                                style.type,
-                                density.density,
-                                fontPx,
-                                hit,
-                                vm.db.filters(chapter.book),
-                            )
-                            .withSpeakers(raw, labels, speakerMode, roleNames)
-                            .withArt(ctx, marks)
+                    chapter.id to render(chapter, raw, layoutLines, vm.db.filters(chapter.book))
                 }
         }
     val stitched by
@@ -81,6 +97,9 @@ internal fun rememberReadingLayout(
             chapter.id,
             chapter.marked,
             book.count,
+            sounds,
+            dark,
+            textOnlyChapter,
             style.type,
             hit,
             fontPx,
@@ -104,22 +123,10 @@ internal fun rememberReadingLayout(
                 val filters = vm.db.filters(chapter.book)
                 val pages = nearby.map { item ->
                     val source = vm.db.body(item.id)
-                    val speakers =
-                        if (item.marked > 0 && speakerMode > 0) vm.db.lines(item.id)
+                    val cues =
+                        if (item.marked > 0 && (speakerMode > 0 || sounds != null)) vm.db.lines(item.id)
                         else emptyList()
-                    val marks = vm.db.chapterArt(item.id)
-                    item.id to
-                        typesetFiltered(
-                                item.title,
-                                marks.readingBody(source),
-                                style.type,
-                                density.density,
-                                fontPx,
-                                hit,
-                                filters,
-                            )
-                            .withSpeakers(source, speakers, speakerMode, roleNames)
-                            .withArt(ctx, marks)
+                    item.id to render(item, source, cues, filters)
                 }
                 ChapterStrip(pages, nearby.last().id == data.chapters.last().id)
             }

@@ -3,11 +3,15 @@ package cn.tingmo.app
 import org.json.JSONArray
 import org.json.JSONObject
 
+private const val REVIEWED_LIBRARY = "7635a3d4be11f1e0a5fc6232d2ecd22772e402e639b8bd6dc9f4c56c35be3ac7"
+private const val EXTENDED_LIBRARY = "0c37de3e6cc0f9bb68a13f314c785f4b7a4ca31662760b7e5d28ec02b326e830"
+
 /** All dictionaries come from verified packs. The model never supplies a file name or URL. */
 internal class DirectorLibrary(
     private val scores: ScoreLibrary,
     private val effects: EffectLibrary,
     private val ambience: Map<String, String>,
+    private val personal: Map<String, PersonalSound> = emptyMap(),
 ) {
     constructor(scores: ScoreLibrary, effects: EffectLibrary, ambience: Boolean) :
         this(scores, effects, if (ambience) sceneNames else emptyMap())
@@ -16,21 +20,28 @@ internal class DirectorLibrary(
     private val names = mapOf(
         "music" to scores.names,
         "beds" to beds,
-        "shots" to effects.names.filterKeys { it !in effects.loops && it !in effects.stings },
+        "shots" to effects.automaticNames.filterKeys { it !in effects.loops && it !in effects.stings },
         "stings" to effects.names.filterKeys { it in effects.stings },
     )
     // Each pack can be upgraded independently. Earlier paid plans still refer to the same IDs.
-    private fun fingerprint(music: Int, fx: Int, env: Int) = names.values.joinToString("/") { track ->
+    private fun fingerprint(music: Int, fx: Int, env: Int) = names.entries.joinToString("/") { (kind, track) ->
         track.keys.filterNot {
-            (music < 4 && it.startsWith("bg_q_")) || (music < 3 && it.startsWith("bg_n_")) ||
+            (kind == "shots" && it !in effects.names) ||
+                (music < 4 && it.startsWith("bg_q_")) || (music < 3 && it.startsWith("bg_n_")) ||
                 (env < 2 && it.startsWith("env_")) || (fx < 5 && it.startsWith("q")) ||
                 (fx < 4 && it.substringBefore('_') in oldExpansion)
         }.joinToString(",")
     }.digest()
     private val oldExpansion = setOf("em", "bd", "fy", "wd")
     val fingerprint = fingerprint(4, 5, 2)
+    // Full v1, v2 and earlier v3 plans have the same ordered action IDs. During
+    // the reviewed v3 transition only, skip events whose audio was retired.
+    val beforeReview = if (fingerprint == REVIEWED_LIBRARY || fingerprint == EXTENDED_LIBRARY)
+        "08e0a5d52330142f2fcb0a3797f9a6c6ed7021a214b718b9701ce88992f1084e" else null
     val priorFingerprints by lazy {
         buildSet {
+            // The expansion kept every reviewed ID. Reuse plans without pruning any events.
+            if (fingerprint == EXTENDED_LIBRARY) add(REVIEWED_LIBRARY)
             for (m in 4 downTo 2) for (f in 5 downTo 3) for (a in 2 downTo 1)
                 add(fingerprint(m, f, a))
             remove(fingerprint)
@@ -38,7 +49,9 @@ internal class DirectorLibrary(
     }
     val previousFingerprint by lazy { fingerprint(2, 3, 1).takeUnless { it == fingerprint } }
 
-    fun contains(event: SoundEvent) = names[event.kind]?.containsKey(event.id) == true
+    fun contains(event: SoundEvent) = names[event.kind]?.containsKey(event.id) == true ||
+        (event.kind == "shots" && reactionTake.matches(event.id) && event.id in effects.names) ||
+        personal[event.id]?.kind == event.kind
     fun family(id: String) = effects.families[id]
 
     fun usable(settings: ImmersionSettings) =
@@ -53,7 +66,7 @@ internal class DirectorLibrary(
         val selected = mapOf(
             "music" to scores.names,
             "beds" to candidates.beds.associateWith(beds::getValue),
-            "shots" to candidates.shots.associateWith(effects.names::getValue),
+            "shots" to candidates.shots.associateWith(effects.automaticNames::getValue),
             "stings" to candidates.stings.associateWith(effects.names::getValue),
         )
         return DirectorPalette(scores, selected, candidates.hints, memory, effects, names)
@@ -156,8 +169,16 @@ internal class DirectorPalette(
                     else -> 0
                 }
                 if (kind == "beds" && seconds < 3) continue
+                val vocal = kind == "shots" && id in reactionActions
+                val who = if (vocal && item.has("who")) {
+                    val number = item.opt("who")?.toString()?.toIntOrNull() ?: continue
+                    if (number !in 1..lines.size || lines[number - 1].role == NARRATOR) continue
+                    number
+                } else 0
+                val tone = if (id == "qf_f084") item.optString("tone")
+                    .takeIf { it == "tired" || it == "relief" }.orEmpty() else ""
                 events.add(SoundEvent(kind, id, line, at.toDouble() / text.length,
-                    (offset * 1000).toLong(), seconds * 1000L, depth))
+                    (offset * 1000).toLong(), seconds * 1000L, depth, who, tone))
             }
         }
         require(count == 0 || events.isNotEmpty())
@@ -205,6 +226,7 @@ internal data class SoundGap(val kind: String, val name: String, val filtered: B
 internal data class SoundEvent(
     val kind: String, val id: String, val line: Int, val fraction: Double,
     val offset: Long, val span: Long, val depth: Int,
+    val who: Int = 0, val tone: String = "",
 ) {
     // The player's slider sets the maximum. Distant layers stay below the narration.
     val level: Float get() = when (depth) {
@@ -216,11 +238,11 @@ internal data class SoundEvent(
 }
 
 internal class DirectorPlan(val events: List<SoundEvent>, val gaps: List<SoundGap> = emptyList()) {
-    fun validated(lines: List<Cue>, library: DirectorLibrary): DirectorPlan {
+    fun validated(lines: List<Cue>, library: DirectorLibrary, retained: Set<SoundEvent> = emptySet()): DirectorPlan {
         val points = mutableSetOf<Triple<String, Int, Long>>()
         require(events.size <= 4096) { "本章音轨过多" }
         for (event in events) {
-            require(library.contains(event)) { "请检查资源包是否已安装" }
+            require(library.contains(event) || event in retained) { "请检查资源包或重新添加个人素材" }
             val cue = requireNotNull(lines.getOrNull(event.line)) { "这句台本已变更" }
             val validSpan = when (event.kind) {
                 "beds" -> event.span in 1000L..3600000L
@@ -241,8 +263,12 @@ internal class DirectorPlan(val events: List<SoundEvent>, val gaps: List<SoundGa
     // No script, anchors or full response. A new plan replaces the same chapter's gap counts.
     fun encode(key: String): String {
         val rows = JSONArray()
-        for (e in events) rows.put(JSONArray().put(e.kind).put(e.id).put(e.line)
-            .put(e.fraction).put(e.offset).put(e.span).put(e.depth))
+        for (e in events) {
+            val row = JSONArray().put(e.kind).put(e.id).put(e.line)
+                .put(e.fraction).put(e.offset).put(e.span).put(e.depth)
+            if (e.who != 0 || e.tone.isNotEmpty()) row.put(e.who).put(e.tone)
+            rows.put(row)
+        }
         val saved = JSONObject().put("key", key).put("events", rows)
         if (gaps.isNotEmpty()) {
             val missing = JSONArray()
@@ -262,7 +288,8 @@ internal class DirectorPlan(val events: List<SoundEvent>, val gaps: List<SoundGa
             return DirectorPlan(List(rows.length()) { i ->
                 val row = rows.getJSONArray(i)
                 SoundEvent(row.getString(0), row.getString(1), row.getInt(2), row.getDouble(3),
-                    row.getLong(4), row.getLong(5), row.getInt(6))
+                    row.getLong(4), row.getLong(5), row.getInt(6), row.optInt(7, 0),
+                    row.optString(8).takeIf { it == "relief" || it == "tired" }.orEmpty())
             }, SoundGap.read(saved.optJSONArray("missing"), saved = true))
         }
     }
@@ -282,13 +309,14 @@ internal class DirectorTimeline(
         start.coerceAtLeast(earliest) to e
     }.sortedBy { it.first }
     private val opening = events.firstOrNull { it.second.kind == "music" }?.second
+        ?.takeUnless { it.id.personalMusic() }
 
-    fun at(index: Int, elapsed: Long, settings: ImmersionSettings): SceneMix {
+    fun at(index: Int, elapsed: Long, settings: ImmersionSettings, firstLine: Int = 0): SceneMix {
         if (!settings.enabled || index < 0 || index >= starts.lastIndex) return SceneMix()
         // During the extra pause between two files the reader still highlights the last
         // word. The next line's opening hit must wait until its narration actually starts.
         val lastMs = (starts[index + 1] - starts[index] - 1L).coerceAtLeast(0L)
-        return atTime(starts[index] + elapsed.coerceIn(0L, lastMs), settings)
+        return atTime(starts[index] + elapsed.coerceIn(0L, lastMs), settings, firstLine)
     }
 
     // An offline render needs only sound changes, including bed endings in mid-sentence.
@@ -301,7 +329,7 @@ internal class DirectorTimeline(
         return times.asSequence().takeWhile { it < starts.last() }.map { it to atTime(it, settings) }
     }
 
-    private fun atTime(time: Long, settings: ImmersionSettings): SceneMix {
+    private fun atTime(time: Long, settings: ImmersionSettings, firstLine: Int = 0): SceneMix {
         var bed: SoundEvent? = null
         var song = opening
         var hit: SoundEvent? = null
@@ -309,6 +337,9 @@ internal class DirectorTimeline(
         var upcoming = ""
         for ((i, pair) in events.withIndex()) {
             val (start, e) = pair
+            // Keep earlier beds and music, but never replay a skipped hit through the
+            // 850 ms polling window. It would consume the new sentence's cooldown.
+            if (e.line < firstLine && (e.kind == "shots" || e.kind == "stings")) continue
             if (start > time) {
                 if (!settings.effects || start - time > 6000) break
                 if (e.kind == "shots" || e.kind == "stings") {

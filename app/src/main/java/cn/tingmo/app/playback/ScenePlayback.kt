@@ -70,7 +70,7 @@ internal class SceneChapter(
             directorTimeline = DirectorTimeline(saved, prefix + point.lines)
             bound = point.lines
         }
-        return directorTimeline?.at(prefix.size + point.index, point.elapsed, settings)
+        return directorTimeline?.at(prefix.size + point.index, point.elapsed, settings, prefix.size + point.firstLine)
     }
 
     fun follows(last: SceneChapter?): Boolean {
@@ -106,6 +106,7 @@ internal class ScenePosition(
     val index: Int,
     val step: Int,
     val elapsed: Long = 0L,
+    val firstLine: Int = 0,
 ) {
     val action = ActionPoint(source.chapterId, lines.getOrNull(index)?.id ?: index, step)
 }
@@ -131,6 +132,7 @@ internal class ScenePlayback(
     private val scope: CoroutineScope,
     private val resolve: (String) -> File? = app.immersion::file,
     openAction: ((File, Float, () -> Unit) -> ActionClip)? = null,
+    private val activity: VoiceActivity = VoiceActivity(),
     openLoop: (File, () -> Unit) -> SceneLoop = { file, failed ->
         localSceneLoop(app, file, failed)
     },
@@ -149,6 +151,39 @@ internal class ScenePlayback(
     private var reported = SceneMix()
     private var wait: Job? = null
     private var seeking = false
+    private val envelope = DuckEnvelope()
+    private var duckJob: Job? = null
+
+    // Only animate gain. Never seek, reselect a track, decode, or refresh a timeline on this timer.
+    private fun updateDucking(settings: ImmersionSettings) {
+        if (settings.duck == 0 && !activity.enabled && duckJob == null && envelope.gain == 1f) return
+        // Effects can include optional loops. A shot alone has nothing to attenuate.
+        val playing = player.isPlaying && settings.enabled && (
+            (settings.score.isNotEmpty() && settings.scoreVolume > 0f &&
+                mix.score.isNotEmpty() && resolve(mix.score) != null) ||
+            (mix.sceneEnabled(settings) && settings.sceneVolume > 0f &&
+                mix.scene.isNotEmpty() && resolve(mix.scene) != null)
+        )
+        activity.enabled = playing && settings.duck > 0
+        if (!playing) {
+            duckJob?.cancel()
+            duckJob = null
+            return
+        }
+        if (duckJob?.isActive == true || !activity.enabled && envelope.gain == 1f) return
+        duckJob = scope.launch {
+            var step = 16
+            while (isActive) {
+                val depth = catalog.settings.value.duck
+                val value = envelope.step(activity.speaking, depth, step)
+                background.duck(value)
+                music.duck(value)
+                if (depth == 0 && !envelope.moving) break
+                step = if (envelope.moving) 16 else 40
+                delay(step.toLong())
+            }
+        }
+    }
     private val monitor = scope.launch {
         val timeline = SceneTimeline()
         var source: SceneChapter? = null
@@ -178,6 +213,8 @@ internal class ScenePlayback(
                         val sheet = point.source
                         try {
                             if (sheet !== source) {
+                                val book = sheet.chapter?.book ?: sheet.chapterId?.let { app.db.chapter(it)?.book }
+                                timeline.cast = book?.let(catalog.director::reactionCast) ?: ReactionCast.Empty
                                 val follows = sheet.follows(source)
                                 val prior = if (follows) timeline.last() else SceneMix()
                                 val saved =
@@ -237,7 +274,9 @@ internal class ScenePlayback(
         if (source == null) position.value = null
     }
 
-    fun point(lines: List<Cue>, index: Int, step: Int = 0, elapsed: Long = 0L) {
+    fun point(
+        lines: List<Cue>, index: Int, step: Int = 0, elapsed: Long = 0L, mediaIndex: Int = index,
+    ) {
         val source = page ?: return
         val old = position.value
         if (
@@ -249,8 +288,15 @@ internal class ScenePlayback(
                 (!hasEvents || old.elapsed / 120 == elapsed / 120)
         )
             return
+        // The highlighted line can lag behind the seek target during its lead-in.
+        // Carry the boundary through later ticks, even if the first lookup is superseded.
+        val firstLine = when {
+            lines.isEmpty() -> 0 // Temporary speech uses chunk and step indices.
+            seeking || old == null || old.source !== source -> mediaIndex.coerceAtLeast(0)
+            else -> old.firstLine
+        }
         seeking = false
-        val next = ScenePosition(source, lines, index, step, elapsed)
+        val next = ScenePosition(source, lines, index, step, elapsed, firstLine)
         if (old?.action != next.action && mix.event == null) actions.stop()
         position.value = next
     }
@@ -292,6 +338,7 @@ internal class ScenePlayback(
     private fun sync() {
         if (page == null) return
         val settings = catalog.settings.value
+        updateDucking(settings)
         if (!settings.effects) {
             actions.stop()
             output.warm(null)
@@ -327,7 +374,7 @@ internal class ScenePlayback(
         wait = null
         val point = resolved
         if (settings.effects && point != null && point === position.value) {
-            val file = if (mix.shot.isEmpty()) null else resolve(mix.shot)
+            val file = if (mix.shot.isEmpty() || point.index < point.firstLine) null else resolve(mix.shot)
             val event = mix.event
             val level = settings.effectsVolume * player.volume
             // The trigger window is shorter than many of the actual sound files.
@@ -348,6 +395,9 @@ internal class ScenePlayback(
     }
 
     private fun silence() {
+        activity.enabled = false
+        duckJob?.cancel()
+        duckJob = null
         wait?.cancel()
         wait = null
         resolved = null

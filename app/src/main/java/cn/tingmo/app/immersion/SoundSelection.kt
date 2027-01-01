@@ -195,7 +195,7 @@ internal class SoundSelection(
     private data class Candidate(val id: String, val group: String, val score: Int, val keep: Boolean)
 
     private val pairFrequency = buildMap<String, Int> {
-        for ((id, name) in effects.names + ambience) {
+        for ((id, name) in effects.automaticNames + ambience) {
             val distinct = mutableSetOf<String>()
             for (raw in listOf(name, effects.descriptions[id].orEmpty()) + tags(id)) {
                 val term = raw.replace(particles, "")
@@ -283,7 +283,7 @@ internal class SoundSelection(
             return result
         }
 
-        val actions = effects.names.filterKeys { it !in effects.loops && it !in effects.stings }
+        val actions = effects.automaticNames.filterKeys { it !in effects.loops && it !in effects.stings }
         val beds = ambience + effects.names.filterKeys { it in effects.loops }
         val stings = effects.names.filterKeys { it in effects.stings }
         return SoundCandidates(pick(actions, 80, 150), pick(beds, 15, 30), pick(stings, 30, 50, true), hints)

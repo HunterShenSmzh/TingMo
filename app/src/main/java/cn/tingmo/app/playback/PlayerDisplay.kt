@@ -2,11 +2,9 @@ package cn.tingmo.app
 
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
-import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
@@ -132,19 +130,10 @@ internal fun PlayingLineHeader(manager: Immersion, line: Cue, showTracks: Boolea
     val mix by manager.nowPlaying.collectAsStateWithLifecycle()
     val settings by manager.settings.collectAsStateWithLifecycle()
     val audible = showTracks && settings.enabled
-    val song = if (audible) manager.music.names[mix.score] ?: scoreNames[mix.score] else null
+    val song = if (audible) manager.personal[mix.score]?.name ?: manager.music.names[mix.score] ?: scoreNames[mix.score] else null
     val room = if (audible) manager.effects.names[mix.scene] ?: sceneNames[mix.scene] else null
-    val hit = if (audible && settings.effects) manager.effects.names[mix.shot] else null
-    var last by remember(line.id) { mutableStateOf<String?>(null) }
-    // Keep brief hits readable without reserving a second row or shifting the text.
-    LaunchedEffect(hit, audible, settings.effects) {
-        if (hit == null && audible && settings.effects && last != null) delay(800)
-        last = hit
-    }
-    val shot = if (audible && settings.effects) hit ?: last else null
     BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val ambient = room.takeIf { shot == null || song == null || maxWidth >= 374.dp }
-        val count = listOfNotNull(song, ambient, shot).size
+        val count = listOfNotNull(song, room).size
         val cap = ((maxWidth - 98.dp) / count.coerceAtLeast(1)).coerceIn(50.dp, 106.dp)
         Row(Modifier.fillMaxWidth().heightIn(min = 24.dp),
             verticalAlignment = Alignment.CenterVertically) {
@@ -152,19 +141,16 @@ internal fun PlayingLineHeader(manager: Immersion, line: Cue, showTracks: Boolea
             Spacer(Modifier.width(5.dp))
             Hint("${line.role} · ${moods[line.mood]}", Modifier.weight(1f), tint = colors.primary, limit = 1)
             if (song != null) TrackTag(Icons.Rounded.MusicNote, "背景音乐", song, cap)
-            if (ambient != null) TrackTag(Icons.Rounded.Waves, "环境音", ambient, cap)
-            if (shot != null) TrackTag(Icons.Rounded.Bolt, "音效", shot, cap, true)
+            if (room != null) TrackTag(Icons.Rounded.Waves, "环境音", room, cap)
         }
     }
 }
 
 @Composable
-private fun TrackTag(icon: ImageVector, label: String, name: String, max: Dp, accent: Boolean = false) {
-    val tint = if (accent) colors.onPrimaryContainer else colors.onSurfaceVariant
+private fun TrackTag(icon: ImageVector, label: String, name: String, max: Dp) {
+    val tint = colors.onSurfaceVariant
     Row(
-        Modifier.widthIn(max = max).padding(start = 5.dp)
-            .then(if (accent) Modifier.background(colors.primaryContainer, CircleShape) else Modifier)
-            .padding(horizontal = if (accent) 5.dp else 0.dp, vertical = 2.dp),
+        Modifier.widthIn(max = max).padding(start = 5.dp, top = 2.dp, bottom = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(icon, label, Modifier.size(15.dp), tint = tint)

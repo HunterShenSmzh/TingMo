@@ -314,13 +314,14 @@ class ListenService : MediaSessionService() {
     override fun onCreate() {
         super.onCreate()
         scope.launch { trackListening(app.db, app.listening) }
+        val voiceActivity = VoiceActivity()
         val renderers =
             object : DefaultRenderersFactory(this) {
                 override fun buildAudioSink(
                     context: android.content.Context,
                     enableFloatOutput: Boolean,
                     enableAudioTrackPlaybackParams: Boolean,
-                ): DefaultAudioSink {
+                ): androidx.media3.exoplayer.audio.AudioSink {
                     val silence =
                         SilenceSkippingAudioProcessor(Pacing.LONG_SILENCE_MS * 1000, .15f, 1_200_000L, 10, 140)
                     val chain =
@@ -329,7 +330,7 @@ class ListenService : MediaSessionService() {
                             silence,
                             SonicAudioProcessor(),
                         )
-                    return DefaultAudioSink.Builder(context).setAudioProcessorChain(chain).build()
+                    return VoiceSink(DefaultAudioSink.Builder(context).setAudioProcessorChain(chain).build(), voiceActivity)
                 }
             }
         player =
@@ -389,7 +390,7 @@ class ListenService : MediaSessionService() {
         session = MediaSession.Builder(this, transport).setSessionActivity(open).build()
         addSession(session)
         app.deck = this
-        scenes = ScenePlayback(app, player, scope)
+        scenes = ScenePlayback(app, player, scope, activity = voiceActivity)
         player.addListener(
             object : Player.Listener {
                 override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -461,8 +462,10 @@ class ListenService : MediaSessionService() {
         val local = player.currentPosition.coerceIn(0, old.lines[i].duration + old.lead(i))
         val ms = (local - old.lead(i)).coerceAtLeast(0)
         val highlight = if (local < old.lead(i)) i - 1 else i
-        scenes.point(old.lines, highlight, elapsed =
-            if (highlight == i) ms else old.lines.getOrNull(highlight)?.duration ?: 0L)
+        scenes.point(
+            old.lines, highlight, mediaIndex = i,
+            elapsed = if (highlight == i) ms else old.lines.getOrNull(highlight)?.duration ?: 0L,
+        )
         val now = SystemClock.elapsedRealtime()
         val time =
             when (deadline) {

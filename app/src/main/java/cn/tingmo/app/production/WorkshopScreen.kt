@@ -23,14 +23,26 @@ internal fun WorkshopScreen(vm: Reader) {
     val book = vm.data.book!!
     val work by vm.app.active.collectAsStateWithLifecycle()
     var view by rememberSaveable(book.id) { mutableIntStateOf(0) }
-    Bar("制作有声书", { if (view == 0) vm.back() else view = 0 }) {
+    var audit by rememberSaveable(book.id) { mutableStateOf(false) }
+    fun back() {
+        when {
+            audit -> audit = false
+            view != 0 -> view = 0
+            else -> vm.back()
+        }
+    }
+    Bar(if (audit) "录音质检" else "制作有声书", ::back) {
         ThemeButton(vm)
         Act(Icons.Rounded.PendingActions, "制作队列") { vm.showJobs = true }
     }
-    androidx.activity.compose.BackHandler(view != 0) { view = 0 }
+    androidx.activity.compose.BackHandler(view != 0 || audit) { back() }
     val screens = rememberSaveableStateHolder()
     val version by vm.db.changes.collectAsStateWithLifecycle()
     val chapters = vm.data.chapters.filter { it.chars > 0 }
+    if (audit) {
+        RecordingCheck(vm, book, chapters, work != null, version)
+        return
+    }
     var filter by rememberSaveable(book.id) { mutableStateOf(ProofFilter.OPEN) }
     var query by rememberSaveable(book.id) { mutableStateOf("") }
     var page by rememberSaveable(book.id) { mutableIntStateOf(0) }
@@ -120,6 +132,12 @@ internal fun WorkshopScreen(vm: Reader) {
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         item {
+            OutlinedButton({ audit = true }, Modifier.fillMaxWidth(), shape = small) {
+                Icon(Icons.Rounded.GraphicEq, null)
+                Spacer(Modifier.width(8.dp))
+                Text("录音质检")
+            }
+            Spacer(Modifier.height(8.dp))
             OutlinedTextField(
                 query,
                 {

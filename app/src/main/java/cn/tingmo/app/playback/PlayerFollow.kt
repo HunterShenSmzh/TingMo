@@ -68,27 +68,39 @@ private fun TextLayoutResult.focusY(fraction: Float): Float {
 }
 
 /** A visual sentence can span several independently seekable and editable script rows. */
-internal class TranscriptBlock(val first: Int, pieces: List<Cue>) {
+internal class TranscriptBlock(val first: Int, pieces: List<Cue>, labels: SoundLabels = emptyMap()) {
     val text = pieces.joinToString("") { it.transcript }
     private val offsets = pieces.runningFold(0) { offset, cue -> offset + cue.transcript.length }
     val last = first + pieces.lastIndex
+    // One inline placeholder per anchor. Never include it in a cue's spoken length.
+    val marks = buildList {
+        if (labels.isNotEmpty()) pieces.forEachIndexed { i, cue ->
+            val words = cue.transcript
+            if (words.isNotEmpty()) for (label in labels[cue.id].orEmpty()) {
+                add(offsets[i] + label.anchor(words) to label.name)
+            }
+        }
+    }.sortedBy { it.first }
 
-    fun indexAt(offset: Int): Int =
-        first + offsets.indexOfLast { it <= offset }.coerceIn(0, last - first)
+    fun indexAt(offset: Int): Int {
+        var raw = offset
+        for ((at, _) in marks) if (at < raw) raw-- else break
+        return first + offsets.indexOfLast { it <= raw }.coerceIn(0, last - first)
+    }
 
     fun fraction(state: Listening): Float {
         val i = state.index - first
-        return (offsets[i] + state.speechFraction() * (offsets[i + 1] - offsets[i])) /
-            text.length.coerceAtLeast(1)
+        val raw = offsets[i] + state.speechFraction() * (offsets[i + 1] - offsets[i])
+        return (raw + marks.count { it.first < raw }) / (text.length + marks.size).coerceAtLeast(1)
     }
 }
 
-internal fun transcriptBlocks(lines: List<Cue>): List<TranscriptBlock> = buildList {
+internal fun transcriptBlocks(lines: List<Cue>, labels: SoundLabels = emptyMap()): List<TranscriptBlock> = buildList {
     var start = 0
     while (start < lines.size) {
         var end = start + 1
         while (end < lines.size && Pacing.continues(lines[end - 1], lines[end])) end++
-        add(TranscriptBlock(start, lines.subList(start, end)))
+        add(TranscriptBlock(start, lines.subList(start, end), labels))
         start = end
     }
 }

@@ -37,6 +37,10 @@ internal class ChapterSoundPlans(private val root: File) {
             val saved = org.json.JSONObject(json)
             val actual = saved.getString("key")
             if (actual == current) return DirectorPlan.decode(saved, current)
+            if (source != PlanSource.MANUAL && library.beforeReview?.let { key(ch, lines, it, source) } == actual) {
+                val plan = DirectorPlan.decode(saved, actual) ?: return null
+                return DirectorPlan(plan.events.filter(library::contains), plan.gaps)
+            }
             if (source == PlanSource.MANUAL ||
                 library.priorFingerprints.none { actual == key(ch, lines, it, source) }) return null
             DirectorPlan.decode(saved, actual)?.takeIf { it.events.all(library::contains) }
@@ -82,7 +86,7 @@ internal fun Immersion.localPlan(lines: List<Cue>): DirectorPlan {
     val fx = effects
     val tracks = music.names.keys
     val settings = ImmersionSettings(scene = "auto", score = "auto", effects = true)
-    val timeline = SceneTimeline().apply {
+    val timeline = SceneTimeline(rawActions = true).apply {
         useEffects(fx)
         scores = tracks
         expandedAmbience = file("env_thunder") != null

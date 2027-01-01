@@ -2,6 +2,7 @@ package cn.tingmo.app
 
 import android.graphics.Bitmap
 import androidx.compose.ui.test.*
+import androidx.core.view.descendants
 import java.io.File
 import org.junit.*
 import org.junit.runner.RunWith
@@ -123,6 +124,123 @@ class ScreenTest {
         ui.mainClock.advanceTimeBy(PLAYER_HIDE_MS + 600)
         ui.onNodeWithContentDescription("播放或暂停").assertIsDisplayed()
         ui.onNodeWithText("悬念", useUnmergedTree = true).assertDoesNotExist()
+    }
+
+    @Test
+    fun soundLabelsRemainInlineWhenPausedAndOnPaper() {
+        waitFor("导入第一本书")
+        val vm = androidx.lifecycle.ViewModelProvider(ui.activity)[Reader::class.java]
+        val app = vm.app
+        val words = listOf(
+            "傍晚的巷子很静，只有一盏灯还亮着。",
+            "她走上石阶，轻轻敲了两下门，檐下的风铃也跟着响了。",
+            "“是我，回来了。”",
+            "门后传来一阵熟悉的脚步声。她收起伞，抬头望着那盏灯。",
+        )
+        val bookId = app.db.add(Importer.text("晚风过海", "第一章 归来\n" + words.joinToString("\n")))
+        val ch = app.db.chapters(bookId).first()
+        val raw = app.db.body(ch.id)
+        val lines = words.mapIndexed { i, text ->
+            Cue(i + 1, text, if (i == 2) "林夏" else NARRATOR, start = raw.indexOf(text))
+        }
+        app.db.append(ch, Page(listOf(Actor(NARRATOR), Actor("林夏")), lines), lines.size)
+        val chapter = app.db.chapter(ch.id)!!
+        val book = app.db.books().single()
+        val files = PersonalSounds(app)
+        val hits = listOf("敲门", "风铃", "轻笑", "脚步声").mapIndexed { i, name ->
+            files.add(sine(24000, 500, 440 + i * 120).inputStream(), name, false)
+        }
+        val manager = app.immersion
+        manager.reload()
+        val events = listOf(1 to "敲", 1 to "风铃", 2 to "“", 3 to "脚步声").mapIndexed { i, (row, word) ->
+            val at = words[row].indexOf(word).toDouble() / words[row].length
+            SoundEvent("shots", hits[i].id, row, at, 0, 0, 1)
+        }
+        kotlinx.coroutines.runBlocking { manager.director.saveEdits(chapter, lines, DirectorPlan(events)) }
+        val timed = lines.map { it.copy(duration = 6000L) }
+        val state = Listening(book, chapter, timed, starts(timed), index = 1, time = 8500)
+        ui.runOnIdle {
+            manager.select(SoundPack.EFFECTS, "auto")
+            app.listening.value = state
+            vm.go(Screen.Play)
+        }
+        waitFor("正在收听")
+        fun badges() = ui.onAllNodesWithContentDescription("音效：敲门", useUnmergedTree = true)
+        ui.waitUntil(8000) { badges().fetchSemanticsNodes().isNotEmpty() }
+        ui.mainClock.advanceTimeBy(2000)
+        badges()[0].assertIsDisplayed()
+        ui.onNodeWithContentDescription("音效：风铃", useUnmergedTree = true).assertIsDisplayed()
+        capture("inline-listening")
+        ui.runOnIdle { manager.pureVoice(true) }
+        ui.waitUntil(8000) { badges().fetchSemanticsNodes().isEmpty() }
+        ui.runOnIdle {
+            manager.pureVoice(false)
+            app.listening.value = null
+            vm.read(book, ch.id)
+        }
+        waitFor("排版")
+        ui.runOnIdle { vm.session.menu = false }
+        fun tags(): List<String> = ui.runOnIdle {
+            val root = ui.activity.window.decorView as android.view.ViewGroup
+            root.descendants.filterIsInstance<ReadingTextView>().flatMap { view ->
+                val text = view.text as? android.text.Spanned ?: return@flatMap emptyList<String>()
+                text.getSpans(0, text.length, SoundSpan::class.java).map { it.badge.name }
+            }.toList()
+        }
+        ui.waitUntil(8000) { tags().contains("风铃") }
+        capture("inline-reading")
+        ui.runOnIdle {
+            vm.preferences.put("speakerMode", 0)
+            vm.preferences.put("turn", Turn.Scroll.ordinal)
+            vm.preferences.toggleNight()
+        }
+        ui.waitUntil(8000) { tags().containsAll(hits.map { it.name }) }
+        capture("inline-scroll-night")
+        ui.runOnIdle { manager.select(SoundPack.EFFECTS, "") }
+        ui.waitUntil(8000) { tags().isEmpty() }
+    }
+
+    @Test
+    fun personalClipsAndDuckingAreUsableWithoutPacks() {
+        waitFor("导入第一本书")
+        val vm = androidx.lifecycle.ViewModelProvider(ui.activity)[Reader::class.java]
+        val manager = vm.app.immersion
+        val files = PersonalSounds(vm.app)
+        val wav = sine(24000, 500, 640)
+        val song = files.add(wav.inputStream(), "云间长风", true)
+        files.add(wav.inputStream(), "木门轻响", false)
+        manager.reload()
+        ui.runOnIdle { vm.go(Screen.Settings) }
+        waitFor("语言模型")
+        ui.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("沉浸音效"))
+        ui.onNodeWithText("沉浸音效").performClick()
+        waitFor("我的配乐与音效")
+        ui.onNodeWithText("我的配乐与音效").performScrollTo().performClick()
+        waitFor("从手机添加配乐")
+        ui.onNodeWithText("云间长风").assertIsDisplayed()
+        ui.onNodeWithText("设为配乐").performClick()
+        waitFor("改回自动")
+        Assert.assertEquals(song.id, manager.settings.value.score)
+        capture("personal-songs")
+        ui.onNodeWithText("动作音效").performClick()
+        waitFor("从手机添加音效")
+        ui.onNodeWithText("启用动作音效").performClick()
+        Assert.assertTrue(manager.settings.value.effects)
+        capture("personal-effects")
+        ui.onNodeWithText("从手机添加音效").performClick()
+        ui.waitForIdle()
+        val shadow = org.robolectric.Shadows.shadowOf(ui.activity)
+        val request = shadow.nextStartedActivityForResult
+        Assert.assertEquals(android.content.Intent.ACTION_OPEN_DOCUMENT, request.intent.action)
+        ui.runOnIdle { shadow.receiveResult(request.intent, 0, null) }
+        ui.onAllNodesWithContentDescription("关闭").onLast().performClick()
+        waitFor("背景音闪避")
+        ui.onNodeWithText("中").performScrollTo().performClick()
+        ui.waitForIdle()
+        Assert.assertEquals(2, manager.settings.value.duck)
+        capture("duck-control")
+        ui.onNodeWithText("强").performClick()
+        Assert.assertEquals(3, manager.settings.value.duck)
     }
 
     @Test
@@ -468,6 +586,43 @@ class ScreenTest {
         ui.onNodeWithText("继续阅读").performClick()
         ui.waitUntil(8000) { vm.session.point.index > 0 }
         Assert.assertEquals(anchor, vm.session.anchor)
+    }
+
+    @Test
+    fun recordingCheckIsSeparateFromManualProofAndOffersReview() {
+        waitFor("导入第一本书")
+        val vm = androidx.lifecycle.ViewModelProvider(ui.activity)[Reader::class.java]
+        val db = vm.db
+        val id = db.add(Importer.text("晚风过海", "风吹过空空的码头。天边亮起了第一盏灯。"))
+        val ch = db.chapters(id).single()
+        val cues = listOf(Cue(1, "风吹过空空的码头。"), Cue(2, "天边亮起了第一盏灯。"))
+        db.append(ch, Page(db.cast(id), cues), cues.size)
+        for (cue in cues) {
+            val key = "audit-${cue.id}".digest()
+            val file = File(db.file(key).parentFile!!.apply { mkdirs() }, "$key.wav")
+            file.writeBytes(Pcm(24000, ByteArray(72000), 0).wav())
+            db.clip(ch.id, cue.id, key, 1500, file.length())
+        }
+        ui.runOnIdle { vm.go(Screen.Workshop, id, ch.id) }
+        waitFor("校对台本")
+        ui.onNodeWithText("校对台本").performClick()
+        waitFor("录音质检")
+        ui.onNodeWithText("录音质检").performClick()
+        waitFor("开始检测")
+        ui.onNodeWithText("开始检测").performClick()
+        waitFor("已检测 2 句")
+        ui.onNodeWithText("连续试听（2 句）").assertExists()
+        capture("recording-check")
+        ui.onAllNodesWithText("确认无误")[0].performScrollTo().performClick()
+        ui.onNodeWithText("已确认").performScrollTo().performClick()
+        waitFor("撤销确认")
+        ui.onNodeWithText("撤销确认").performScrollTo().performClick()
+        waitFor("当前筛选下没有其他疑点。")
+        ui.onNodeWithText("异常静音").performScrollTo().performClick()
+        waitFor("连续试听（2 句）")
+        ui.onAllNodesWithText("修订")[0].performScrollTo().performClick()
+        waitFor("重配本句")
+        ui.activityRule.scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
     }
 
     @Test

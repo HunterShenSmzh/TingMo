@@ -7,8 +7,8 @@ internal val SoundPack.exportBit get() = 1 shl ordinal
 internal fun Immersion.exportLayers(): Int {
     var mask = 0
     if (installedScenes().isNotEmpty() || effects.loops.isNotEmpty()) mask = mask or SoundPack.AMBIENCE.exportBit
-    if (music.names.isNotEmpty()) mask = mask or SoundPack.MUSIC.exportBit
-    if (effects.names.keys.any { it !in effects.loops }) mask = mask or SoundPack.EFFECTS.exportBit
+    if (music.names.isNotEmpty() || hasPersonal(SoundPack.MUSIC)) mask = mask or SoundPack.MUSIC.exportBit
+    if (hasPersonal(SoundPack.EFFECTS) || effects.names.keys.any { it !in effects.loops }) mask = mask or SoundPack.EFFECTS.exportBit
     return mask
 }
 
@@ -40,6 +40,7 @@ internal fun Immersion.exportMix(mask: Int): ExportMix? {
             check(revision.value == version) { "音效资源已变化，请重新导出" }
             file(id)
         },
+        castFor = director::reactionCast,
         saved = { chapter, lines -> director.cachedSource(chapter, lines) },
     )
 }
@@ -58,9 +59,10 @@ internal data class MixSpan(
 internal class ExportMix(
     private val settings: ImmersionSettings,
     effects: EffectLibrary,
-    scores: Set<String>,
+    private val scores: Set<String>,
     expanded: Boolean,
     private val lookup: (String) -> File?,
+    private val castFor: (Long) -> ReactionCast = { ReactionCast.Empty },
     private val saved: (Chapter, List<Cue>) -> Pair<PlanSource, DirectorPlan>?,
 ) {
     private var previous: Chapter? = null
@@ -80,6 +82,7 @@ internal class ExportMix(
         val follow = previous?.let { it.book == chapter.book && it.no + 1 == chapter.no } == true
         val prior = if (follow) local.last() else SceneMix()
         local.carry(SceneMix(inherited.scene.ifEmpty { prior.scene }, inherited.score.ifEmpty { prior.score }), follow)
+        if (previous?.book != chapter.book) local.cast = castFor(chapter.book)
         previous = chapter
         val changes = if (plan == null) {
             cues.indices.asSequence().map { starts[it] to local.at(cues, it, settings) }
@@ -118,7 +121,9 @@ internal class ExportMix(
         var consumed = -1
         for ((time, point) in changes) {
             val song = if (point.score.isEmpty() && settings.score == "auto") "calm" else point.score
-            change(SoundPack.MUSIC, time, song, settings.scoreVolume * point.scoreLevel)
+            // A library containing only personal tracks has no default song.
+            val music = if (song == "calm" && song !in scores) "" else song
+            change(SoundPack.MUSIC, time, music, settings.scoreVolume * point.scoreLevel)
             change(SoundPack.AMBIENCE, time, point.scene, point.sceneGain(settings, 1f))
             if (point.shot.isEmpty() || point.event == consumed) continue
             consumed = point.event ?: -1
@@ -134,9 +139,10 @@ internal class ExportMix(
     ) {
         val tracks = spans(chapter, lines, starts, db.previousScene(chapter.id))
         if (tracks.isEmpty()) return
-        mixWave(voice, tracks, tick) { id ->
-            val source = checkNotNull(lookup(id)) { "缺少音效素材，请检查资源包" }
-            ArchiveAudio.samples(source, voice.parentFile)
+        mixTracks(voice, tracks, tick, settings.duck) { id ->
+            val source = checkNotNull(lookup(id)) { "缺少音效素材，请检查资源包或重新添加个人素材" }
+            if (personalKey.matches(id)) TrackSamples(source)
+            else TrackSamples(ArchiveAudio.samples(source, voice.parentFile))
         }
         used = true
     }

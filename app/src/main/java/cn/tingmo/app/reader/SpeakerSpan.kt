@@ -44,16 +44,19 @@ internal class SpeakerSpan(val speaker: String, slot: Int, private val indent: I
 
     val shade = if (speaker == NARRATOR) 0xff616868.toInt() else accents[slot % accents.size]
     private val tag = Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = Typeface.DEFAULT_BOLD }
+    // Android draws only one replacement per character. A shared anchor needs both badges.
+    var sound: SoundBadge? = null
 
     // The paragraph margin and the badge share one advance. Short names keep the
     // opening quote on the normal text column. Long names may use extra space.
     internal fun advance(em: Float): Float {
         tag.textSize = em * .62f
         val normal = tag.measureText(name)
-        if (indent == 0) return normal + .56f * em
+        val extra = sound?.width(em) ?: 0f
+        if (indent == 0) return normal + .56f * em + extra
         val room = indent - .40f * em
         if (normal > room && room > 0) tag.textSize = maxOf(.54f * em, tag.textSize * room / normal)
-        return maxOf(indent.toFloat(), tag.measureText(name) + .40f * em)
+        return maxOf(indent.toFloat(), tag.measureText(name) + .40f * em) + extra
     }
 
     override fun getSize(
@@ -95,6 +98,7 @@ internal class SpeakerSpan(val speaker: String, slot: Int, private val indent: I
         )
         tag.color = -1
         canvas.drawText(name, x + pad, center - (tag.ascent() + tag.descent()) / 2, tag)
+        sound?.let { it.draw(canvas, x + offset - it.width(em), center, em) }
         canvas.drawText(text, start, end, x + offset, y.toFloat(), paint)
     }
 }

@@ -35,6 +35,30 @@ class ReaderTest {
     }
 
     @Test
+    fun inlineSoundsPreserveSelectionAndUseTheCorrectOccurrenceAcrossChapters() {
+        val raw = "“谁呀？”\n“谁呀？”"
+        val lines = listOf(Cue(1, "“谁呀？”", "阿青"), Cue(2, "“谁呀？”", "阿言"))
+        val page = typeset("门外", raw, Typesetting(), 1f, 1f)
+            .withSpeakers(raw, lines, 1)
+        val original = page.text.toString()
+        val offsets = page.source.copyOf()
+        val sounds = mapOf(2 to listOf(SoundLabel(0.0, "轻笑"), SoundLabel(.4, "敲门")))
+        page.withSoundLabels(raw, lines, sounds, false)
+        assertEquals(original, page.text.toString())
+        assertArrayEquals(offsets, page.source)
+        val strip = ChapterStrip(listOf(1L to typeset("上", "风。", Typesetting(), 1f, 1f), 2L to page), true)
+        val span = strip.merged.text as android.text.Spanned
+        val speakers = span.getSpans(0, span.length, SpeakerSpan::class.java)
+        assertNull(speakers.single { it.speaker == "阿青" }.sound)
+        assertEquals("轻笑", speakers.single { it.speaker == "阿言" }.sound?.name)
+        val tag = span.getSpans(0, span.length, SoundSpan::class.java).single()
+        val position = span.getSpanStart(tag)
+        assertEquals("敲门", tag.badge.name)
+        assertEquals(2L, strip.at(position).id)
+        assertEquals(raw.lastIndexOf('呀'), strip.at(position).original(position))
+    }
+
+    @Test
     fun migrationAndIndependentProgress() {
         val db = Library(app)
         val id = db.add(Importer.text("册", "第一章\n回声和回声。\n第二章\n另一个回声。"))

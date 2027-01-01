@@ -9,6 +9,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.*
+import androidx.compose.foundation.text.InlineTextContent
+import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
@@ -24,6 +26,8 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.Placeholder
+import androidx.compose.ui.text.PlaceholderVerticalAlign
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.*
@@ -332,6 +336,22 @@ private fun ListeningTitle(book: Book) {
 }
 
 @Composable
+private fun transcriptLabels(s: Listening, manager: Immersion): SoundLabels {
+    if (s.sampleEnd != 0) return emptyMap()
+    val source = manager.labelSource() ?: return emptyMap()
+    return key(s.ch.id) {
+        val labels by produceState<SoundLabels>(emptyMap(), source, s.lines, s.textOnly) {
+            value = withContext(Dispatchers.IO) {
+                val lines = if (s.lines.size == s.ch.total && s.ch.scripted) s.lines
+                    else manager.director.currentLines(s.ch).ifEmpty { s.lines }
+                manager.labels(s.ch, lines, source.directed && !s.textOnly)
+            }
+        }
+        labels
+    }
+}
+
+@Composable
 private fun ColumnScope.PlayerTranscript(
     s: Listening,
     deck: ListenService?,
@@ -345,7 +365,8 @@ private fun ColumnScope.PlayerTranscript(
 ) {
     Box(Modifier.weight(1f)) {
         val list = rememberLazyListState()
-        val blocks = remember(s.lines) { transcriptBlocks(s.lines) }
+        val labels = transcriptLabels(s, manager)
+        val blocks = remember(s.lines, labels) { transcriptBlocks(s.lines, labels) }
         val current = remember(blocks, s.index) { blocks.indexOfFirst { s.index <= it.last } }
         val fraction = blocks[current].fraction(s)
         var activeText by
@@ -392,8 +413,27 @@ private fun ColumnScope.PlayerTranscript(
                         val accent = colors.primary
                         val highlight = colors.primaryContainer.copy(alpha = .34f)
                         val longActive = layout != null && layout.lineCount >= 5
+                        val dark = colors.surface.luminance() < .5f
+                        val badges = remember(block, dark) {
+                            block.marks.map { it.second }.distinct().associateWith { name ->
+                                val badge = SoundBadge(name, dark)
+                                InlineTextContent(
+                                    Placeholder(badge.width(1f).em, 1.em, PlaceholderVerticalAlign.TextCenter)
+                                ) {
+                                    Canvas(Modifier.fillMaxSize().semantics { contentDescription = "音效：$name" }) {
+                                        badge.draw(drawContext.canvas.nativeCanvas, 0f, size.height / 2f, size.height)
+                                    }
+                                }
+                            }
+                        }
                         val text = buildAnnotatedString {
-                            append(block.text)
+                            var cursor = 0
+                            for ((at, name) in block.marks) {
+                                append(block.text, cursor, at)
+                                appendInlineContent(name)
+                                cursor = at
+                            }
+                            append(block.text, cursor, block.text.length)
                             if (longActive && length > 0) {
                                 val at = (fraction * length).toInt().coerceIn(0, length - 1)
                                 val line = layout.getLineForOffset(at)
@@ -406,6 +446,7 @@ private fun ColumnScope.PlayerTranscript(
                         }
                         Text(
                             text,
+                            inlineContent = badges,
                             modifier =
                                 if (block.first == block.last) Modifier
                                 else

@@ -8,6 +8,26 @@ class PacingTest {
     private val b = Cue(2, "回家吧。", duration = 1600, start = 5)
 
     @Test
+    fun inlineSoundPlaceholdersBelongToTheRightCueEvenInAPartialQueue() {
+        val lines = listOf(a, a.copy(id = 7, text = "门响"), b.copy(id = 8, text = "轻笑。"))
+        val plan = DirectorPlan(listOf(
+            SoundEvent("shots", "laugh", 2, 0.0, 0, 0, 1),
+            SoundEvent("stings", "door", 1, .5, 80, 0, 1),
+            SoundEvent("music", "theme", 1, 0.0, 0, 0, 1),
+            SoundEvent("beds", "wind", 1, 0.0, 0, 5000, 1),
+            SoundEvent("shots", "missing", 1, 0.0, 0, 0, 1),
+            SoundEvent("shots", "old", 5, 0.0, 0, 0, 1),
+        ))
+        val labels = plan.labels(lines) { it.takeUnless { it == "missing" } }
+        val block = TranscriptBlock(3, lines.drop(1), labels)
+        assertEquals("门响轻笑。", block.text)
+        assertEquals(listOf(1 to "door", 2 to "laugh"), block.marks)
+        assertEquals(listOf(3, 3, 3, 4, 4, 4, 4, 4), (0..7).map(block::indexAt))
+        assertEquals(1, SoundLabel(.5, "响").anchor("门🎐响"))
+        assertEquals(2, SoundLabel(.25, "响").anchor("门 响。"))
+    }
+
+    @Test
     fun sliderMeasuresRealTimeAndLeavesContinuationsIntact() {
         assertTrue(Pacing.canShorten(400, 2f, true))
         assertTrue(Pacing.canShorten(1000, 1f, true))

@@ -37,8 +37,8 @@ internal val SoundEvent.lane get() = TrackLane.entries.first { it.tag == kind }
 internal class TrackLibrary(manager: Immersion) {
     val clips = buildMap<TrackLane, Map<String, String>> {
         val effects = manager.effects
-        put(TrackLane.ACTION, effects.names.filterKeys { it !in effects.loops && it !in effects.stings })
-        put(TrackLane.MUSIC, manager.music.names)
+        put(TrackLane.ACTION, manager.personalNames(SoundPack.EFFECTS) + effects.names.filterKeys { it !in effects.loops && it !in effects.stings })
+        put(TrackLane.MUSIC, manager.songs())
         put(TrackLane.AMBIENCE, sceneNames.filterKeys { manager.file(it) != null } +
             effects.names.filterKeys { it in effects.loops })
         put(TrackLane.ACCENT, effects.names.filterKeys { it in effects.stings })
@@ -48,8 +48,10 @@ internal class TrackLibrary(manager: Immersion) {
 }
 
 /** Audition one installed sample at a time, without touching the narration or its playhead. */
-internal class TrackAudition(app: TingMo) : AutoCloseable {
-    private val manager = app.immersion
+internal class TrackAudition(
+    app: android.content.Context,
+    private val manager: Immersion = app.immersion,
+) : AutoCloseable {
     private val output = ActionOutput(app)
     private var player: ActionClip? = null
     private var token: Any? = null
@@ -95,13 +97,16 @@ internal fun WorkshopTracks(vm: Reader, book: Book, chapters: List<Chapter>, mak
     val library = remember(revision) { TrackLibrary(manager) }
     var settings by remember { mutableStateOf(false) }
     if (settings) ImmersionDialog(manager, vm.options) { settings = false }
+    var personal by rememberSaveable { mutableStateOf(false) }
+    if (personal) PersonalDialog(manager) { personal = false }
     val ready = chapters.filter { it.scripted }
     if (ready.isEmpty() || library.clips.isEmpty()) {
         Column(Modifier.fillMaxWidth().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             when {
                 packs.values.any { it.busy } -> LinearProgressIndicator()
                 library.clips.isEmpty() -> {
-                    Hint("导入资源包后即可为章节添加音效和配乐")
+                    Hint("可导入自己的音乐和音效，也可安装资源包")
+                    OutlinedButton({ personal = true }) { Text("我的配乐与音效") }
                     TextButton({ settings = true }) { Text("配置沉浸音效") }
                 }
                 else -> {
@@ -266,6 +271,8 @@ private fun TrackTimeline(
     if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
     else if (state.isNotBlank() && PlanSource.entries.none { it.label == state })
         Hint(state, Modifier.padding(horizontal = 20.dp), tint = colors.error)
+    if (data.events.any { library.clips[it.lane]?.containsKey(it.id) != true })
+        Hint("有素材未安装，可重新导入或点选替换。", Modifier.padding(horizontal = 18.dp))
     if (!settings.enabled) {
         TextButton(
             { if (settings.pureVoice) manager.pureVoice(false) else configure() },

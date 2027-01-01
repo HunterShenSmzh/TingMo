@@ -4,7 +4,6 @@ import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.*
-import android.graphics.text.LineBreaker
 import android.text.*
 import android.util.TypedValue
 import android.view.*
@@ -118,8 +117,6 @@ class PageSurface(context: Context, private val partner: Boolean = false) : Fram
         scroller.isVerticalScrollBarEnabled = false
         scroller.overScrollMode = OVER_SCROLL_NEVER
         text.includeFontPadding = false
-        text.breakStrategy = LineBreaker.BREAK_STRATEGY_SIMPLE
-        text.hyphenationFrequency = Layout.HYPHENATION_FREQUENCY_NONE
         text.gravity = Gravity.TOP or Gravity.START
         text.setPadding(0, 0, 0, 0)
         scroller.addView(text, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
@@ -253,11 +250,19 @@ class PageSurface(context: Context, private val partner: Boolean = false) : Fram
         text.letterSpacing = t.letter / 100f
         text.setLineSpacing(t.line * resources.displayMetrics.density, 1f)
         text.typeface = font
-        text.justificationMode =
-            if (t.justify) LineBreaker.JUSTIFICATION_MODE_INTER_WORD
-            else LineBreaker.JUSTIFICATION_MODE_NONE
+        configureParagraph(t.justify)
         text.text = content.text
         requestLayout()
+    }
+
+    // SDK 36 annotates these setters with LineBreaker (API 29). The Layout constants
+    // available on API 26 have the same values: simple/none = 0, inter-word = 1.
+    @SuppressLint("WrongConstant")
+    private fun configureParagraph(justify: Boolean) {
+        text.breakStrategy = Layout.BREAK_STRATEGY_SIMPLE
+        text.hyphenationFrequency = Layout.HYPHENATION_FREQUENCY_NONE
+        text.justificationMode =
+            if (justify) Layout.JUSTIFICATION_MODE_INTER_WORD else Layout.JUSTIFICATION_MODE_NONE
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
