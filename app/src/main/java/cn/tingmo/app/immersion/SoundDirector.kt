@@ -217,16 +217,21 @@ internal class SoundDirector(
                     val palette = library.prepare(clean, memory)
                     val request = palette.request(cfg, prompt, clean)
                     if (!catalog.settings.value.arrange) return@withLock ""
-                    val response = complete(app, ch.book, request, cfg)
-                    val plan = palette.parse(response, clean)
-                    checkCurrent(ch, lines)
-                    plans.write(ch.id, source, key, plan)
-                    version.update { it + 1 }
+                    app.backgroundProduction.run(BackgroundTask.SOUND, { status ->
+                        state(ch.id, status ?: "编排中")
+                    }) {
+                        val response = complete(app, ch.book, request, cfg)
+                        val plan = palette.parse(response, clean)
+                        checkCurrent(ch, lines)
+                        plans.write(ch.id, source, key, plan)
+                        version.update { it + 1 }
+                    }
                     if (hasEdits(ch, lines)) PlanSource.MANUAL.label else source.label
                 }
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                app.productionLog.record("音效编排中断 · " + e.productionReason())
                 result = "编排失败，使用本地匹配"
             } finally {
                 finish(ch.id, result)

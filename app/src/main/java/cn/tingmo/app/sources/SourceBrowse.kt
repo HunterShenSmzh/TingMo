@@ -1,10 +1,12 @@
 package cn.tingmo.app
 
+import android.os.Build
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
@@ -34,17 +36,19 @@ internal fun sourceRange(
         }
         for (i in start..end) {
             val link = entries[i - 1].url
-            if (link !in saved) selected += link
+            if (link.isNotEmpty() && entries[i - 1].notice.isEmpty() && link !in saved)
+                selected += link
             require(selected.size <= SOURCE_LIMIT) { "每批最多导入 $SOURCE_LIMIT 章，请缩小范围" }
         }
     }
     return selected
 }
 
-private class SourceBrowser(
+internal class SourceBrowser(
     private val vm: Reader,
     private val rule: SourceRule,
     private val scope: CoroutineScope,
+    private val client: (() -> SourceClient)? = null,
 ) {
     var query by mutableStateOf("")
     var word by mutableStateOf("")
@@ -67,14 +71,17 @@ private class SourceBrowser(
         job?.cancel()
     }
 
-    private fun request(label: String, block: suspend (SourceClient) -> Unit) {
+    private fun request(
+        label: String,
+        block: suspend (SourceClient) -> Unit,
+    ) {
         if (!idle) return
         loading = label
         error = ""
         notice = ""
         job = scope.launch {
             try {
-                block(SourceClient(rule))
+                block(client?.invoke() ?: SourceClient(rule))
             } catch (e: CancellationException) {
                 notice = "已停止，已保存的章节会保留"
                 throw e
@@ -99,7 +106,9 @@ private class SourceBrowser(
     fun details(hit: SourceHit) {
         request("读取详情与目录") { client ->
             val data = vm.io { client.details(hit) }
-            val (id, done) = vm.io { vm.db.sourceDownloaded(rule, data.info.url) }
+            val (id, done) =
+                if (rule.searchOnly) null to emptySet<String>()
+                else vm.io { vm.db.sourceDownloaded(rule, data.info.url) }
             selected = emptySet()
             saved = done
             range = ""
@@ -112,13 +121,14 @@ private class SourceBrowser(
         try {
             selected = sourceRange(range, entries, saved)
             error = ""
-            notice = if (selected.isEmpty()) "所选范围已全部导入" else ""
+            notice = if (selected.isEmpty()) "所选范围没有待导入的公开章节" else ""
         } catch (e: Exception) {
             error = e.sourceMessage()
         }
     }
 
     fun toggle(entry: SourceEntry) {
+        if (entry.notice.isNotEmpty() || entry.url.isBlank()) return
         if (entry.url in selected) selected = selected - entry.url
         else if (selected.size >= SOURCE_LIMIT) {
             error = "每批最多导入 $SOURCE_LIMIT 章"
@@ -128,6 +138,7 @@ private class SourceBrowser(
     }
 
     fun preview(entry: SourceEntry) {
+        if (entry.notice.isNotEmpty() || entry.url.isBlank()) return
         val current = book ?: return
         request("预览 · ${entry.title}") { client ->
             val text = vm.io {
@@ -147,28 +158,44 @@ private class SourceBrowser(
         if (items.size !in 1..SOURCE_LIMIT) return
         val order = current.chapters.mapIndexed { index, entry -> entry.url to index }.toMap()
         request("准备导入") { client ->
-            for ((index, entry) in items.withIndex()) {
-                currentCoroutineContext().ensureActive()
-                loading = "${index+1} / ${items.size} · ${entry.title}"
-                try {
-                    val body = vm.io { client.content(entry, order.keys) }
-                    // Finish the current commit and reflect it in the selection before honoring a
-                    // stop.
-                    withContext(NonCancellable) {
-                        bookId = vm.io {
-                            vm.db.storeSourceEntry(rule, current.info, entry, body, order)
+            var committed: Long? = null
+            try {
+                for ((index, entry) in items.withIndex()) {
+                    currentCoroutineContext().ensureActive()
+                    loading = "${index+1} / ${items.size} · ${entry.title}"
+                    try {
+                        val body = vm.io { client.content(entry, order.keys) }
+                        // Honor a stop only after the database and selection agree.
+                        withContext(NonCancellable) {
+                            bookId = vm.io {
+                                vm.db.storeSourceEntry(rule, current.info, entry, body, order)
+                            }
+                            committed = bookId
+                            saved = saved + entry.url
+                            selected = selected - entry.url
                         }
-                        saved = saved + entry.url
-                        selected = selected - entry.url
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        error =
+                            "${entry.title} · ${e.sourceMessage()}。本批已保存 $index 章。可重试，或取消勾选本章后继续。"
+                        return@request
                     }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    error = "${entry.title} · ${e.sourceMessage()}。本批已保存 $index 章。可重试，或取消勾选本章后继续。"
-                    return@request
+                }
+                notice = "已保存 ${items.size} 章。长章自动分节，已有章节和进度保持不变。"
+            } finally {
+                // Include chapters already committed even if the next fetch failed or was stopped.
+                committed?.let { id ->
+                    withContext(NonCancellable) {
+                        loading = "正在保存 TXT"
+                        try {
+                            vm.io { vm.db.saveSourceFile(vm.app, id) }
+                        } catch (_: Exception) {
+                            error += "已导入的章节可离线阅读，TXT 保存失败，请在管理书籍中重试。"
+                        }
+                    }
                 }
             }
-            notice = "已保存 ${items.size} 章。长章自动分节，已有章节和进度保持不变。"
         }
     }
 }
@@ -179,6 +206,7 @@ internal fun SourceBrowse(
     rule: SourceRule,
     initial: SourceHit?,
     keyword: String = "",
+    fromFind: Boolean = false,
     dismiss: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
@@ -203,8 +231,10 @@ internal fun SourceBrowse(
         }
     }
     Modal(if (book == null) rule.name else book.info.title, ::back) {
-        Hint(rule.origin + " · 仅从此站点读取", limit = 1)
-        if (session.error.isNotEmpty()) Hint(session.error, tint = colors.error)
+        Hint(rule.summary, limit = 2)
+        if (session.error.isNotEmpty()) {
+            Hint(session.error, tint = colors.error)
+        }
         if (session.notice.isNotEmpty()) Hint(session.notice, tint = colors.primary)
         if (!session.idle) {
             LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -232,7 +262,7 @@ internal fun SourceBrowse(
             }
             session.results?.let { rows ->
                 if (rows.isEmpty()) Hint("没有找到结果，请检查关键词或静态页面规则。")
-                if ("{{page}}" in rule["search"]) {
+                if (rule.paged) {
                     val canPage = session.idle && session.word == session.query.trim()
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Hint("第 ${session.page} 页", Modifier.weight(1f))
@@ -251,7 +281,7 @@ internal fun SourceBrowse(
                     }
                 }
                 LazyColumn(Modifier.fillMaxWidth().heightIn(max = 390.dp)) {
-                    items(rows, key = { it.url }) { row ->
+                    items(rows, key = { it.resultKey(rule.origin) }) { row ->
                         HorizontalDivider()
                         Row(
                             Modifier.fillMaxWidth()
@@ -271,12 +301,24 @@ internal fun SourceBrowse(
         } else if (book == null && initial != null && session.idle) {
             MainButton("重试", Modifier.fillMaxWidth()) { session.details(initial) }
         }
-        if (book != null) {
+        if (book != null && rule.searchOnly) {
+            if (book.info.author.isNotBlank()) Hint(book.info.author, limit = 2)
+            if (book.info.url.isBlank()) {
+                if (book.info.intro.isNotBlank()) Hint(book.info.intro, limit = 4)
+                Hint("仅有书目信息，未取得可用的详情链接，暂不支持阅读或导入。")
+            } else {
+                Hint("此书源只能查找书目信息，暂不支持阅读或导入。可长按复制来源链接。")
+                SelectionContainer {
+                    Text(book.info.url, style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        } else if (book != null) {
             val chapters = book.chapters
             val missing =
                 remember(book, session.saved) { chapters.filterNot { it.url in session.saved } }
             if (book.info.author.isNotBlank()) Hint(book.info.author, limit = 1)
             if (book.info.intro.isNotBlank()) Hint(book.info.intro, limit = 4)
+            if (book.catalog.size != chapters.size) Hint("目录 ${book.catalog.size} 项 · 仅可预览和导入公开章节")
             Heading("共 ${chapters.size} 章 · 未导入 ${missing.size} 章", size = 16)
             if (missing.isNotEmpty()) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -288,7 +330,9 @@ internal fun SourceBrowse(
                         singleLine = true,
                         enabled = session.idle,
                     )
-                    TextButton({ session.pick(chapters) }, enabled = session.idle) { Text("选择") }
+                    TextButton({ session.pick(book.catalog) }, enabled = session.idle) {
+                        Text("选择")
+                    }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     val count = minOf(SOURCE_LIMIT, missing.size)
@@ -311,28 +355,46 @@ internal fun SourceBrowse(
                         Text("清空选择")
                     }
                 }
+                if (session.bookId == null)
+                    Hint(
+                        if (Build.VERSION.SDK_INT >= 29) "同时保存 TXT 到 $SOURCE_LOCATION"
+                        else "首次保存 TXT 时请选择文件夹"
+                    )
+                val download = rememberSourceDestination(vm, session::download)
                 MainButton(
                     "导入选中 ${session.selected.size} 章",
                     Modifier.fillMaxWidth(),
                     session.idle && session.selected.isNotEmpty(),
                 ) {
-                    session.download()
+                    download()
                 }
-            } else Hint("当前目录已全部导入")
+            } else Hint(if (chapters.isEmpty()) "当前目录没有公开章节" else "当前目录已全部导入")
             session.bookId?.let { id ->
+                if (session.idle) SourceFileActions(vm, id)
                 OutlinedButton(
                     {
                         dismiss()
-                        if (initial == null) vm.go(Screen.Book, id)
+                        if (initial == null || fromFind) vm.go(Screen.Book, id)
                     },
                     Modifier.fillMaxWidth(),
                     enabled = session.idle,
                 ) {
-                    Text(if (initial == null) "打开本地书籍" else "完成")
+                    Text(if (initial == null || fromFind) "打开本地书籍" else "完成")
                 }
             }
             LazyColumn(Modifier.fillMaxWidth().heightIn(max = 310.dp)) {
-                itemsIndexed(chapters, key = { _, entry -> entry.url }) { index, entry ->
+                itemsIndexed(
+                    book.catalog,
+                    key = { i, entry -> entry.url.ifEmpty { "notice:$i" } },
+                ) { index, entry ->
+                    if (entry.notice.isNotEmpty()) {
+                        Hint(
+                            "${index+1}  ${entry.title}  ·  ${entry.notice}",
+                            Modifier.padding(vertical = 9.dp),
+                            limit = 2,
+                        )
+                        return@itemsIndexed
+                    }
                     val saved = entry.url in session.saved
                     Row(
                         Modifier.fillMaxWidth().clickable(enabled = session.idle && !saved) {

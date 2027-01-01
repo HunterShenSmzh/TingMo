@@ -16,14 +16,14 @@ import kotlinx.coroutines.flow.first
 
 // Only failures at the HTTP boundary enter recovery. File I/O, malformed audio, credentials
 // and billing errors must never cause another purchase.
-internal class NetworkDrop(val provider: String, cause: IOException) :
+internal class NetworkDrop(val provider: String, cause: IOException, beforeBody: Boolean? = null) :
     IOException(
         if (cause is InterruptedIOException) "$provider 请求超时，可在「设置 → 服务」延长等待时间"
         else "$provider 连接失败，请检查网络后续做",
         cause,
     ) {
     val timedOut = cause is InterruptedIOException
-    val uncertain =
+    val uncertain = if (beforeBody != null) !beforeBody else
         cause !is UnknownHostException && cause !is ConnectException &&
             cause !is NoRouteToHostException && cause !is SSLHandshakeException &&
             cause !is SSLPeerUnverifiedException
@@ -53,8 +53,8 @@ internal fun Exception.notSubmitted() =
         this is CancelledBeforeSend ||
         this is ServiceError && code in setOf(400, 401, 402, 403, 404, 405, 413, 415, 422, 429)
 
-/** Scoped to the foreground job. Independent previews, player buffering and local engines
- * retain their own policies. Workers share one status, even when a peer finishes a clip. */
+/** Scoped to each production job, including player prefetch and sound arrangement.
+ * Workers share one status, even when a peer finishes a clip. */
 internal class ProductionNetwork(
     private val online: StateFlow<Boolean>,
     private val status: (String?) -> Unit,

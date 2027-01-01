@@ -43,7 +43,7 @@ fun MainScreen(vm: Reader) {
                 extraLarge = RoundedCornerShape(26.dp),
             ),
     ) {
-        val primary = page in listOf(Screen.Home, Screen.Stats, Screen.Settings)
+        val primary = page in listOf(Screen.Home, Screen.Find, Screen.Stats, Screen.Settings)
         val msg by vm.app.notice.collectAsStateWithLifecycle()
         val work by vm.app.active.collectAsStateWithLifecycle()
         val listen by vm.app.listening.collectAsStateWithLifecycle()
@@ -168,6 +168,7 @@ fun MainScreen(vm: Reader) {
                             ) {
                                 listOf(
                                         Triple(Screen.Home, "书架", Icons.Rounded.AutoStories),
+                                        Triple(Screen.Find, "找书", Icons.Rounded.TravelExplore),
                                         Triple(Screen.Stats, "统计", Icons.Rounded.Insights),
                                         Triple(Screen.Settings, "设置", Icons.Rounded.Tune),
                                     )
@@ -218,6 +219,7 @@ fun MainScreen(vm: Reader) {
                             when (page) {
                                 Screen.Read -> ReadingScreen(vm)
                                 Screen.Home -> Home(vm)
+                                Screen.Find -> FindBooks(vm)
                                 Screen.Book -> BookScreen(vm)
                                 Screen.Workshop -> WorkshopScreen(vm)
                                 Screen.Chapter -> ChapterScreen(vm)

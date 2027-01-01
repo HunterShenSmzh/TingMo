@@ -10,6 +10,7 @@ class TingMo : Application() {
     val api by lazy { Cloud() }
     internal val immersiveAudio by lazy { Immersion(this) }
     internal val productionLog by lazy { ProductionLog(this) }
+    internal val backgroundProduction by lazy { BackgroundProduction(this) }
     val listening = MutableStateFlow<Listening?>(null)
     internal val plans by lazy { ListeningPlans(this, db) }
     internal val buffering = MutableStateFlow("")

@@ -41,7 +41,8 @@ internal suspend fun Studio.bufferChapter(
             } catch (e: IOException) {
                 // Only retry a connection failure known to precede submission.
                 // The provider owns 429s and polling already accepted jobs.
-                if (e !is NetworkDrop || e.uncertain || !e.retryable || attempt == backoff.size) throw e
+                if (e !is NetworkDrop || e.uncertain || !e.retryable || attempt == backoff.size ||
+                    currentCoroutineContext()[ProductionNetwork] != null) throw e
                 val wait = backoff[attempt++]
                 report(Progress(id, chapter.title, "网络中断 · ${wait/1000} 秒后重试"))
                 delay(wait)
@@ -113,7 +114,10 @@ internal class ListeningBuffer(private val app: TingMo, private val scope: Corou
                         continue
                     }
                     try {
-                        withContext(Dispatchers.IO) {
+                        val writer = coroutineContext.job
+                        app.backgroundProduction.run(BackgroundTask.PREFETCH, { status ->
+                            if (writer.isActive) app.buffering.value = status.orEmpty()
+                        }) {
                             if (db.pending() != null || db.chapter(ch.id)?.queue != 0)
                                 error("制作队列正在使用，请稍后继续")
                             val folder = db.file("0".repeat(64)).parentFile!!
@@ -138,6 +142,7 @@ internal class ListeningBuffer(private val app: TingMo, private val scope: Corou
                             }
                         }
                     } finally {
+                        if (isActive) app.buffering.value = ""
                         app.active.value = null
                     }
                 }
@@ -145,6 +150,7 @@ internal class ListeningBuffer(private val app: TingMo, private val scope: Corou
                 throw e
             } catch (e: Exception) {
                 if (isActive) {
+                    app.productionLog.record("自动合成暂停 · " + e.productionReason())
                     // Advancing through cached audio changes the cursor. Do not
                     // treat that as permission to repeat a failed request.
                     suspended = true

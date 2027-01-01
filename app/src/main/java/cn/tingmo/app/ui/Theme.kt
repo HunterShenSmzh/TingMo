@@ -295,6 +295,11 @@ internal fun rememberCoverImage(
 
 @Composable
 fun Cover(book: Book, w: Int = 68, image: android.graphics.Bitmap? = rememberCoverImage(book)) {
+    BookJacket(book.name, w, image)
+}
+
+@Composable
+internal fun BookJacket(title: String, w: Int, image: android.graphics.Bitmap? = null) {
     Box(
         Modifier.width(w.dp)
             .height((w * 1.38f).dp)
@@ -303,15 +308,15 @@ fun Cover(book: Book, w: Int = 68, image: android.graphics.Bitmap? = rememberCov
         if (image != null) {
             Image(
                 image.asImageBitmap(),
-                "${book.name} 封面",
+                "$title 封面",
                 Modifier.fillMaxSize(),
                 contentScale = androidx.compose.ui.layout.ContentScale.Crop,
             )
             return@Box
         }
-        ClothCover(Modifier.fillMaxSize(), book.name.hashCode())
+        ClothCover(Modifier.fillMaxSize(), title.hashCode())
         Box(Modifier.fillMaxHeight().width(5.dp).background(Color.Black.copy(.12f)))
-        val glyphs = book.name.filterNot { it.isWhitespace() }.codePoints().limit(10).toArray()
+        val glyphs = title.filterNot { it.isWhitespace() }.codePoints().limit(10).toArray()
         val step = 1.11f / glyphs.size.coerceAtLeast(6)
         Text(
             glyphs.take(9).joinToString("\n") { String(Character.toChars(it)) } +

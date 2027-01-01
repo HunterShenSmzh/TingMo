@@ -65,136 +65,133 @@ internal fun ShelfImportActions(
         LaunchedEffect(index.groups) { group = 0 }
     if (visible) {
         var tab by rememberSaveable { mutableIntStateOf(0) }
-        if (tab == 2) SourceTools(vm, close) { tab = it }
-        else
-            Modal("导入书籍", close) {
-                Sections(listOf("单本", "批量", "书源"), tab, compact = true) { tab = it }
-                if (tab == 0) {
-                    MainButton(
-                        "选择书籍文件",
-                        Modifier.fillMaxWidth(),
-                        vm.busy.isBlank(),
-                        Icons.Rounded.FolderOpen,
-                    ) {
-                        close()
-                        open.launch(arrayOf("*/*"))
-                    }
-                    OutlinedButton(
-                        {
-                            close()
-                            paste()
-                        },
-                        Modifier.fillMaxWidth(),
-                        shape = small,
-                    ) {
-                        Text("粘贴文本")
-                    }
-                    Hint("TXT、EPUB、DOCX、HTML、FB2、UMD、MOBI、AZW3、ZIP · 单文件最多 64 MB")
+        Modal("导入书籍", close) {
+            Sections(listOf("单本", "批量"), tab, compact = true) { tab = it }
+            if (tab == 0) {
+                MainButton(
+                    "选择书籍文件",
+                    Modifier.fillMaxWidth(),
+                    vm.busy.isBlank(),
+                    Icons.Rounded.FolderOpen,
+                ) {
+                    close()
+                    open.launch(arrayOf("*/*"))
                 }
-                if (tab == 1) {
-                    if (index.groups.isNotEmpty()) {
-                        val ids = listOf(0L) + index.groups.keys
-                        Hint("将本次导入的书加入分组")
-                        Chips(listOf("不分组") + index.groups.values, ids.indexOf(group)) {
-                            group = ids[it]
-                        }
+                OutlinedButton(
+                    {
+                        close()
+                        paste()
+                    },
+                    Modifier.fillMaxWidth(),
+                    shape = small,
+                ) {
+                    Text("粘贴文本")
+                }
+                Hint("TXT、EPUB、DOCX、HTML、FB2、UMD、MOBI、AZW3、ZIP · 单文件最多 64 MB")
+            }
+            if (tab == 1) {
+                if (index.groups.isNotEmpty()) {
+                    val ids = listOf(0L) + index.groups.keys
+                    Hint("将本次导入的书加入分组")
+                    Chips(listOf("不分组") + index.groups.values, ids.indexOf(group)) {
+                        group = ids[it]
                     }
-                    OutlinedButton(
-                        {
-                            close()
-                            many.launch(arrayOf("*/*"))
-                        },
+                }
+                OutlinedButton(
+                    {
+                        close()
+                        many.launch(arrayOf("*/*"))
+                    },
+                    Modifier.fillMaxWidth(),
+                    enabled = !vm.working,
+                    shape = small,
+                ) {
+                    Text("多选文件")
+                }
+                OutlinedButton(
+                    {
+                        close()
+                        tree.launch(saved)
+                    },
+                    Modifier.fillMaxWidth(),
+                    enabled = !vm.working,
+                    shape = small,
+                ) {
+                    Text("选择文件夹并扫描")
+                }
+                saved?.let { previous ->
+                    val label = runCatching {
+                        DocumentsContract.getTreeDocumentId(previous).substringAfterLast('/')
+                    }
+                        .getOrNull()
+                    Hint("上次目录 · ${label.orEmpty()}", limit = 2)
+                    Row(
                         Modifier.fillMaxWidth(),
-                        enabled = !vm.working,
-                        shape = small,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Text("多选文件")
-                    }
-                    OutlinedButton(
-                        {
-                            close()
-                            tree.launch(saved)
-                        },
-                        Modifier.fillMaxWidth(),
-                        enabled = !vm.working,
-                        shape = small,
-                    ) {
-                        Text("选择文件夹并扫描")
-                    }
-                    saved?.let { previous ->
-                        val label = runCatching {
-                            DocumentsContract.getTreeDocumentId(previous).substringAfterLast('/')
-                        }
-                            .getOrNull()
-                        Hint("上次目录 · ${label.orEmpty()}", limit = 2)
-                        Row(
-                            Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        MainButton(
+                            if (force) "重新扫描" else "增量扫描",
+                            Modifier.weight(1f),
+                            !vm.working,
                         ) {
-                            MainButton(
-                                if (force) "重新扫描" else "增量扫描",
-                                Modifier.weight(1f),
-                                !vm.working,
-                            ) {
-                                close()
-                                batch.start(
-                                    vm,
-                                    encoding,
-                                    tree = previous,
-                                    group = group,
-                                    force = force,
+                            close()
+                            batch.start(
+                                vm,
+                                encoding,
+                                tree = previous,
+                                group = group,
+                                force = force,
+                            )
+                        }
+                        TextButton({
+                            vm.app.saveTree(null)
+                            saved = null
+                        }) {
+                            Text("忘记目录")
+                        }
+                    }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("记住新选目录的访问权限", Modifier.weight(1f))
+                    Switch(rememberTree, { rememberTree = it })
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("强制重扫所有文件", Modifier.weight(1f))
+                    Switch(force, { force = it })
+                }
+                Hint("包含子目录，默认跳过未变化的书。")
+            }
+            var more by remember { mutableStateOf(false) }
+            TextButton({ more = !more }, Modifier.fillMaxWidth()) {
+                Text(if (encoding == "自动") "更多选项" else "TXT · $encoding")
+                Icon(if (more) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore, null)
+            }
+            if (more) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Hint("TXT 编码", Modifier.weight(1f))
+                    val formats = listOf("自动", "GB18030", "UTF-8", "Big5", "UTF-16LE", "UTF-16BE")
+                    var open by remember { mutableStateOf(false) }
+                    Box {
+                        OutlinedButton({ open = true }) {
+                            Text(encoding)
+                            Icon(Icons.Rounded.ArrowDropDown, null)
+                        }
+                        DropdownMenu(open, { open = false }) {
+                            formats.forEach { value ->
+                                DropdownMenuItem(
+                                    { Text(value) },
+                                    {
+                                        encoding = value
+                                        open = false
+                                    },
                                 )
                             }
-                            TextButton({
-                                vm.app.saveTree(null)
-                                saved = null
-                            }) {
-                                Text("忘记目录")
-                            }
                         }
                     }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("记住新选目录的访问权限", Modifier.weight(1f))
-                        Switch(rememberTree, { rememberTree = it })
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("强制重扫所有文件", Modifier.weight(1f))
-                        Switch(force, { force = it })
-                    }
-                    Hint("包含子目录，默认跳过未变化的书。")
                 }
-                var more by remember { mutableStateOf(false) }
-                TextButton({ more = !more }, Modifier.fillMaxWidth()) {
-                    Text(if (encoding == "自动") "更多选项" else "TXT · $encoding")
-                    Icon(if (more) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore, null)
-                }
-                if (more) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Hint("TXT 编码", Modifier.weight(1f))
-                        val formats =
-                            listOf("自动", "GB18030", "UTF-8", "Big5", "UTF-16LE", "UTF-16BE")
-                        var open by remember { mutableStateOf(false) }
-                        Box {
-                            OutlinedButton({ open = true }) {
-                                Text(encoding)
-                                Icon(Icons.Rounded.ArrowDropDown, null)
-                            }
-                            DropdownMenu(open, { open = false }) {
-                                formats.forEach { value ->
-                                    DropdownMenuItem(
-                                        { Text(value) },
-                                        {
-                                            encoding = value
-                                            open = false
-                                        },
-                                    )
-                                }
-                            }
-                        }
-                    }
-                    ExtraShelfActions(vm)
-                }
+                ExtraShelfActions(vm)
             }
+        }
     }
     batch.state?.let { result ->
         val finish = {

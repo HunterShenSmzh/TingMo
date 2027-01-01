@@ -55,7 +55,7 @@ internal fun ProductionGuide(vm: Reader) {
         }.isFailure
     }
     Modal("息屏制作与诊断", { open = false }) {
-        Hint("制作队列断网时最多等待 30 分钟，联网后继续。配音提交结果不明时保留进度并暂停，请先核对服务端记录，避免重复计费。")
+        Hint("台本、翻译、自动合成和 AI 编排遇到断网或系统休眠时，提交前最多等待 30 分钟。已提交的请求若结果不明，请先核对服务端记录，避免重复计费。")
         Heading("后台运行", size = 16)
         Hint(if (state.optimized) "系统电池优化已开启，长时间息屏可能中断制作。"
             else "听墨已豁免系统电池优化。")
@@ -64,6 +64,11 @@ internal fun ProductionGuide(vm: Reader) {
         if (!state.notifications) Hint("制作通知已关闭，可在应用信息中开启以查看进度。")
         if (Build.MANUFACTURER.equals("HONOR", true) || Build.BRAND.equals("HONOR", true)) {
             Hint("荣耀手机可在设置中搜索「应用启动管理」，将听墨改为手动管理并允许后台活动。再检查「休眠时始终保持网络连接」。")
+        }
+        if (listOf(Build.MANUFACTURER, Build.BRAND).any {
+                it.equals("OPPO", true) || it.equals("OnePlus", true)
+            }) {
+            Hint("ColorOS 可在听墨应用信息的「耗电管理」或系统电池设置中允许后台活动。若息屏后仍断网，请检查省电模式和后台数据限制。")
         }
         if (state.optimized) {
             Hint("如经常中断，可在电池优化中显示全部应用，找到听墨并选择不允许优化。耗电量可能增加。")

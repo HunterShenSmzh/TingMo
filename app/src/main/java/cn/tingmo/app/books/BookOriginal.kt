@@ -8,6 +8,7 @@ import android.net.Uri
 import android.provider.DocumentsContract
 import android.provider.DocumentsContract.Document
 import java.io.InputStream
+import java.io.OutputStream
 import java.security.MessageDigest
 
 // Device-local, deliberately excluded from ArchiveRows. Never infer a path from a book title.
@@ -33,7 +34,7 @@ internal data class BookOriginal(
     val hash: String,
 )
 
-private fun documentKey(uri: Uri): String {
+internal fun documentKey(uri: Uri): String {
     require(uri.scheme == "content" && !uri.authority.isNullOrBlank())
     return DocumentsContract.buildDocumentUri(uri.authority, DocumentsContract.getDocumentId(uri))
         .toString()
@@ -102,16 +103,17 @@ internal fun Library.originals(ids: Set<Long>): List<BookOriginal> {
         }
 }
 
-private fun Library.stillLinked(document: String) =
+internal fun Library.stillLinked(document: String, exceptBook: Long = -1L) =
     readableDatabase
         .rawQuery(
-            "SELECT 1 FROM shelf_original WHERE document=? LIMIT 1",
-            arrayOf(document),
+            "SELECT 1 FROM shelf_original WHERE document=? AND book<>? LIMIT 1",
+            arrayOf(document, exceptBook.toString()),
         )
         .use { it.moveToFirst() }
 
 internal fun Context.canRemoveOriginal(o: BookOriginal): Boolean = runCatching {
     val uri = o.uri
+    if (o.isSourceDownload) return ownsSourceDownload(o)
     if (
         documentKey(uri) != o.document ||
             !DocumentsContract.isDocumentUri(this, uri) ||
@@ -137,15 +139,17 @@ internal fun Context.canRemoveOriginal(o: BookOriginal): Boolean = runCatching {
 }
     .getOrDefault(false)
 
-internal fun BookOriginal.matches(input: InputStream): Boolean {
+internal fun BookOriginal.matches(input: InputStream, backup: OutputStream? = null): Boolean {
     val hash = MessageDigest.getInstance("SHA-256")
     val buf = ByteArray(32768)
+    val limit = if (isSourceDownload) Long.MAX_VALUE else 64L * 1024 * 1024
     var bytes = 0L
     while (true) {
         val n = input.read(buf)
         if (n < 0) break
         bytes += n
-        if (bytes > 64L * 1024 * 1024) return false
+        if (bytes > limit) return false
+        backup?.write(buf, 0, n)
         hash.update(buf, 0, n)
     }
     return hash.originalHash() == this.hash
@@ -155,6 +159,7 @@ private fun Context.deleteOriginal(o: BookOriginal): Boolean {
     if (!canRemoveOriginal(o)) return false
     // A file manager may have replaced the document at this URI since import.
     if (contentResolver.openInputStream(o.uri)?.use { o.matches(it) } != true) return false
+    if (o.isSourceDownload) return contentResolver.delete(o.uri, null, null) == 1
     return DocumentsContract.deleteDocument(contentResolver, o.uri)
 }
 
@@ -181,7 +186,8 @@ internal fun Library.removeBooks(
     val deleted = requested.count { o ->
         o in before && !stillLinked(o.document) && runCatching { delete(o) }.getOrDefault(false)
     }
-    for (o in before) if (!DocumentsContract.isTreeUri(o.uri) && !stillLinked(o.document)) {
+    for (o in before) {
+        if (o.isSourceDownload || DocumentsContract.isTreeUri(o.uri) || stillLinked(o.document)) continue
         runCatching {
             context.contentResolver.releasePersistableUriPermission(o.uri, DOCUMENT_GRANT)
         }

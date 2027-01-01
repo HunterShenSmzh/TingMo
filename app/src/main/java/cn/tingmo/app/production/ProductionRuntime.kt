@@ -47,6 +47,7 @@ internal fun Throwable.productionReason(): String =
 internal class ProductionRuntime(
     private val context: Context,
     private val log: ProductionLog,
+    private val task: String = "制作服务",
     status: (String?) -> Unit,
 ) : AutoCloseable {
     private val main = Handler(Looper.getMainLooper())
@@ -69,7 +70,9 @@ internal class ProductionRuntime(
         val available = try {
             val route = cm.activeNetwork
             val caps = route?.let { cm.getNetworkCapabilities(it) }
-            route != blocked && caps != null &&
+            val idleRestricted = power.isDeviceIdleMode &&
+                !power.isIgnoringBatteryOptimizations(context.packageName)
+            !idleRestricted && route != blocked && caps != null &&
                 caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
                 !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL)
         } catch (_: SecurityException) {
@@ -108,7 +111,11 @@ internal class ProductionRuntime(
     private val screen = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             if (closed) return
-            val action = if (intent.action == Intent.ACTION_SCREEN_OFF) "息屏" else "亮屏"
+            val action = when (intent.action) {
+                Intent.ACTION_SCREEN_OFF -> "息屏"
+                Intent.ACTION_SCREEN_ON -> "亮屏"
+                else -> if (power.isDeviceIdleMode) "进入系统休眠" else "退出系统休眠"
+            }
             log.record("$action · " + if (wake.isHeld) "持有唤醒锁" else "唤醒锁已失效")
             main.removeCallbacks(renew)
             renew.run()
@@ -117,7 +124,7 @@ internal class ProductionRuntime(
 
     fun start() {
         wake.acquire(10 * 60_000L)
-        log.record("制作服务启动 · " + if (power.isInteractive) "亮屏" else "息屏")
+        log.record("${task}启动 · " + if (power.isInteractive) "亮屏" else "息屏")
         main.postDelayed(renew, 4 * 60_000L)
         try {
             cm.registerDefaultNetworkCallback(callback, main)
@@ -127,7 +134,10 @@ internal class ProductionRuntime(
             log.record("无法监测网络，按请求结果重试")
         }
         try {
-            val filter = IntentFilter(Intent.ACTION_SCREEN_OFF).apply { addAction(Intent.ACTION_SCREEN_ON) }
+            val filter = IntentFilter(Intent.ACTION_SCREEN_OFF).apply {
+                addAction(Intent.ACTION_SCREEN_ON)
+                addAction(PowerManager.ACTION_DEVICE_IDLE_MODE_CHANGED)
+            }
             ContextCompat.registerReceiver(context, screen, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
             listening = true
         } catch (_: RuntimeException) {
@@ -142,6 +152,6 @@ internal class ProductionRuntime(
         if (watching) runCatching { cm.unregisterNetworkCallback(callback) }
         if (listening) runCatching { context.unregisterReceiver(screen) }
         if (wake.isHeld) wake.release()
-        log.record("制作服务结束 · 已释放唤醒锁")
+        log.record("${task}结束 · 已释放唤醒锁")
     }
 }

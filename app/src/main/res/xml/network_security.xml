@@ -5,4 +5,8 @@
         <domain includeSubdomains="false">audio-hub.tingmo.invalid</domain>
         <domain includeSubdomains="false">custom-api.tingmo.invalid</domain>
     </domain-config>
+    <!-- Original site opt-in or cross-site redirect, resolved by the public-only book client. -->
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">source-http.tingmo.invalid</domain>
+    </domain-config>
 </network-security-config>

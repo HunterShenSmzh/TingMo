@@ -38,8 +38,13 @@ internal fun Library.sourceProfiles(): List<SourceProfile> =
                     val profile =
                         runCatching {
                             val json = JSONObject(c.getString(1))
+                            val originalHttp = json.remove("_httpOrigin") as? String ?: ""
+                            val enabled = json.remove("_httpAllowed") == true
+                            json.remove("_redirectHosts") // Obsolete local per-domain grants.
                             SourceRule(
-                                    json.keys().asSequence().associateWith { json.optString(it) }
+                                    json.keys().asSequence().associateWith { json.optString(it) },
+                                    declaredHttpHost = originalHttp,
+                                    httpEnabled = enabled,
                                 )
                                 .also {
                                     check(it.origin == c.getString(0))
@@ -59,14 +64,40 @@ internal fun Library.saveSourceProfiles(list: List<SourceRule>) {
                 contentValuesOf(
                     "host" to item.origin,
                     "title" to item.name,
-                    "content" to item.json().toString(),
+                    "content" to item.localSourceJson().toString(),
                 )
             if (update("source_profiles", values, "host=?", arrayOf(item.origin)) == 0)
                 insertOrThrow("source_profiles", null, values)
         }
         rawQuery("SELECT count(*) FROM source_profiles", null).use { c ->
-            check(c.moveToFirst() && c.getInt(0) <= 100) { "最多保存 100 个站点" }
+            check(c.moveToFirst() && c.getInt(0) <= SOURCE_PROFILES) { "最多保存 $SOURCE_PROFILES 个站点" }
         }
+    }
+    changed()
+}
+
+private fun SourceRule.localSourceJson() =
+    json().also {
+        if (canChooseHttp) it.put("_httpOrigin", declaredHttpHost)
+        if (httpEnabled) it.put("_httpAllowed", true)
+    }
+
+internal fun Library.setSourceHttp(rule: SourceRule, allowed: Boolean) {
+    require(rule.canChooseHttp)
+    updateSourceAccess(rule, rule.copy(httpEnabled = allowed))
+}
+
+private fun Library.updateSourceAccess(rule: SourceRule, next: SourceRule) {
+    writableDatabase.transaction {
+        val current = sourceProfiles().singleOrNull { it.rule.origin == rule.origin }?.rule
+        check(current == rule) { "书源已变化，请重新确认" }
+        val updated = next.validate()
+        update(
+            "source_profiles",
+            contentValuesOf("content" to updated.localSourceJson().toString()),
+            "host=?",
+            arrayOf(rule.origin),
+        )
     }
     changed()
 }
@@ -165,8 +196,8 @@ internal fun Library.storeSourceEntry(
 ): Long {
     require(text.isNotBlank() && text.length <= 256 * 1024) { "正文长度不符合要求" }
     require(
-        rule.link(rule.base, info.url).toString() == info.url &&
-            rule.link(rule.base, entry.url).toString() == entry.url
+        rule.readingAddress(info.url).toString() == info.url &&
+            rule.readingAddress(entry.url).toString() == entry.url
     )
     val index = order.getValue(entry.url)
     val parts = Importer.text(entry.title, text, custom = Regex("^$")).parts

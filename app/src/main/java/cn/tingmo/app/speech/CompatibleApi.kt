@@ -12,7 +12,7 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import okhttp3.*
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
-import okio.BufferedSink
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
 
 enum class TextApi(val label: String) {
@@ -371,23 +371,13 @@ internal object CompatibleHttp {
             endpoint.host == url.host && endpoint.port == url.port && endpoint.scheme == url.scheme
         )
         val target = if (url.isHttps) url else url.newBuilder().host(API_HOST).build()
-        val payload = body.toString().toByteArray()
+        val payload = SubmitOnce(
+            body.toString().toRequestBody("application/json; charset=utf-8".toMediaType())
+        )
         val builder =
             Request.Builder()
                 .url(target)
-                .post(
-                    object : RequestBody() {
-                        override fun contentType() = "application/json; charset=utf-8".toMediaType()
-
-                        override fun contentLength() = payload.size.toLong()
-
-                        override fun isOneShot() = true
-
-                        override fun writeTo(sink: BufferedSink) {
-                            sink.write(payload)
-                        }
-                    }
-                )
+                .post(payload)
         if (!url.isHttps) builder.header("Host", url.host + ":" + url.port)
         access.fields().forEach { (k, v) -> builder.header(k, v) }
         if (access.key.isNotEmpty())
@@ -413,7 +403,7 @@ internal object CompatibleHttp {
             call.enqueue(
                 object : Callback {
                     override fun onFailure(call: Call, e: IOException) {
-                        cont.resumeWithException(NetworkDrop(label, e))
+                        cont.resumeWithException(request.networkFailure(label, e))
                     }
 
                     override fun onResponse(call: Call, response: Response) {

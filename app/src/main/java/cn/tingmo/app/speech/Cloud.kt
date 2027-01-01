@@ -22,11 +22,23 @@ class ServiceError(
 // retryOnConnectionFailure(false) does not prevent OkHttp from replaying a
 // repeatable body after 503 + Retry-After: 0. Cover both JSON and multipart.
 internal class SubmitOnce(val body: RequestBody) : RequestBody() {
+    @Volatile private var started = false
+
     override fun contentType() = body.contentType()
     override fun contentLength() = body.contentLength()
     override fun isOneShot() = true
-    override fun writeTo(sink: BufferedSink) = body.writeTo(sink)
+    override fun writeTo(sink: BufferedSink) {
+        started = true
+        body.writeTo(sink)
+    }
+
+    // A socket can time out during connect or TLS negotiation after screen-off.
+    // Once writing starts even a partial POST must be treated as possibly billable.
+    val beforeBody get() = !started
 }
+
+internal fun Request.networkFailure(provider: String, error: IOException) =
+    NetworkDrop(provider, error, beforeBody = (body as? SubmitOnce)?.beforeBody)
 
 internal fun Response.retryAfterMs(): Long? =
     header("Retry-After")?.trim()?.toLongOrNull()?.takeIf { it >= 0L }?.coerceAtMost(121L)?.times(1000L)
@@ -110,7 +122,7 @@ class Cloud(
                     call.enqueue(
                         object : Callback {
                             override fun onFailure(call: Call, e: IOException) {
-                                cont.resumeWithException(NetworkDrop(provider, e))
+                                cont.resumeWithException(request.networkFailure(provider, e))
                             }
 
                             override fun onResponse(call: Call, response: Response) {
@@ -396,7 +408,27 @@ class Cloud(
         cfg: Options,
         record: (Charge) -> Unit,
     ): String {
-        if (cfg.textApi != TextApi.DEEPSEEK) return ChatCompatibility.complete(request, cfg, mimoEndpoint, record)
+        val network = currentCoroutineContext()[ProductionNetwork]
+        val label = "语言模型 · " + cfg.textApi.label
+        network?.event("$label · 准备请求")
+        val result = try {
+            if (cfg.textApi == TextApi.DEEPSEEK) deepSeek(request, cfg, record)
+            else ChatCompatibility.complete(request, cfg, mimoEndpoint, record)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            network?.event("$label · " + e.productionReason())
+            throw e
+        }
+        network?.event("$label · 已收到回复")
+        return result
+    }
+
+    private suspend fun deepSeek(
+        request: JSONObject,
+        cfg: Options,
+        record: (Charge) -> Unit,
+    ): String {
         val limit = billing.reservation(cfg.model, cfg.prices, request)
         val deposit = cfg.allowance?.reserve(limit)
         var sentAt = 0L

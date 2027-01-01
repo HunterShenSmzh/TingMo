@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.*
 
 enum class Screen {
     Home,
+    Find,
     Stats,
     Settings,
     Book,
@@ -58,6 +59,8 @@ class Reader(application: Application) : AndroidViewModel(application) {
     var planned by mutableStateOf(Production())
     var preferences by mutableStateOf(ReadingSettings(app))
     val shelfImport = ShelfImport()
+    internal val sourceFeeds by lazy { SourceFeeds(app, db) }
+    internal val bookSearch by lazy { SourceSearch(viewModelScope) }
     var textRevision by mutableIntStateOf(0)
     var selectedPassage by mutableStateOf<ReadingSelection?>(null)
     var incoming by mutableStateOf<Uri?>(null)
@@ -284,8 +287,8 @@ class Reader(application: Application) : AndroidViewModel(application) {
         if (route == Route(page, book, ch, cue)) return
         if (page == Screen.Home) stack.clear()
         else if (
-            page in listOf(Screen.Settings, Screen.Stats) &&
-                route.page in listOf(Screen.Home, Screen.Stats, Screen.Settings)
+            page in listOf(Screen.Find, Screen.Settings, Screen.Stats) &&
+                route.page in listOf(Screen.Home, Screen.Find, Screen.Stats, Screen.Settings)
         ) {
             stack.clear()
             stack += Route()
