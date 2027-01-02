@@ -170,6 +170,7 @@ internal class Library(directory: File) : AutoCloseable {
                         image BLOB NOT NULL, PRIMARY KEY(book,slot))"""
                 )
             }
+            db.audioDraftTable()
             journal = BookJournal(db)
             chapterArt = ChapterArt(db)
             updates = BookUpdates(db, dir, journal, chapterArt)
@@ -1007,6 +1008,8 @@ internal class Library(directory: File) : AutoCloseable {
                 }
             }
         }
+        // Draft files occupy storage but do not count as recorded cues.
+        versions += db.draftVersions(book)
         return cues to versions
     }
 
@@ -1072,6 +1075,68 @@ internal class Library(directory: File) : AutoCloseable {
                     )
                 }
             }
+
+    /** Private bridge only; rendered drafts are not yet exposed in the editor UI. */
+    @Synchronized
+    fun editAudioDraft(params: org.json.JSONObject): org.json.JSONObject = db.transaction {
+        val book = params.getLong("book")
+        val chapter = params.getInt("chapter")
+        val cue = params.getInt("id")
+        val current = recording(book, chapter, cue)
+        val saved = db.audioDraft(book, chapter, cue)
+        val action = params.getString("action")
+        fun result(draft: AudioDraft?) =
+            org.json.JSONObject()
+                .put("draft", draft?.json(current.current, current.pending) ?: org.json.JSONObject.NULL)
+        if (action == "read") return@transaction result(saved)
+
+        // Every mutating operation compares both draft hashes, so a delayed save, apply
+        // or discard cannot overwrite a different draft. A missing expected value is not consent.
+        require(params.has("expectedSource") && params.has("expectedRendered")) { "缺少草稿版本" }
+        val expectedSource =
+            if (params.isNull("expectedSource")) null else params.getString("expectedSource")
+        val expectedRendered =
+            if (params.isNull("expectedRendered")) null else params.getString("expectedRendered")
+        require(saved?.source == expectedSource && saved?.rendered == expectedRendered) {
+            "剪辑草稿已变化，请重新打开"
+        }
+        when (action) {
+            "save" -> {
+                val next = AudioDraft(params.getString("source"), params.getString("rendered"))
+                require(
+                    current.current == next.source &&
+                        !current.pending &&
+                        (saved == null || saved.source == next.source)
+                ) {
+                    "这句录音已更改，请重新打开后再编辑"
+                }
+                db.saveAudioDraft(book, chapter, cue, next)
+                result(next)
+            }
+            "discard" -> {
+                db.discardAudioDraft(book, chapter, cue)
+                result(null)
+            }
+            "apply" -> {
+                require(saved != null && current.current == saved.source && !current.pending) {
+                    "这句录音已更改，请重新打开后再编辑"
+                }
+                val state =
+                    setRecording(
+                        book,
+                        chapter,
+                        cue,
+                        saved.source,
+                        saved.rendered,
+                        params.getLong("durationMs"),
+                        editAudio = true,
+                    )
+                db.discardAudioDraft(book, chapter, cue)
+                state.json()
+            }
+            else -> throw IllegalArgumentException("无效的剪辑草稿操作")
+        }
+    }
 
     @Synchronized fun <T> recordingBatch(block: () -> T): T = db.transaction(block)
 

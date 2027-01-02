@@ -154,6 +154,8 @@ private fun Connection.audioInventory(
             ), refs(version,active,older,other) AS (
                 SELECT current,chosen*(1-?4),0,1-chosen*(1-?4) FROM scope
                 UNION ALL SELECT previous,0,chosen,1-chosen FROM scope WHERE previous IS NOT NULL
+                UNION ALL SELECT source,0,0,1 FROM cue_audio_drafts
+                UNION ALL SELECT rendered,0,0,1 FROM cue_audio_drafts
             )
             SELECT r.version,sum(active),sum(older),sum(other),l.ms
             FROM refs r LEFT JOIN recording_lengths l ON r.version=l.version
@@ -208,7 +210,8 @@ private fun Connection.swapRecording(book: Long?, params: JSONObject): JSONObjec
     val hasOtherReferences =
         prepareStatement(
                 """SELECT 1 FROM cue_recordings
-                WHERE previous=?1 OR (current=?1 AND (previous=?2 OR (?3<>0 AND book<>?3))) LIMIT 1"""
+                WHERE previous=?1 OR (current=?1 AND (previous=?2 OR (?3<>0 AND book<>?3)))
+                UNION ALL SELECT 1 FROM cue_audio_drafts WHERE source=?1 OR rendered=?1 LIMIT 1"""
             )
             .use {
                 it.setString(1, old)
@@ -269,6 +272,7 @@ private fun Connection.clearAudio(book: Long, range: AudioRange): JSONObject {
         ) AND version NOT IN (
             SELECT current FROM cue_recordings WHERE NOT ($current) UNION
             SELECT previous FROM cue_recordings WHERE NOT ($selected) AND previous IS NOT NULL
+            UNION SELECT source FROM cue_audio_drafts UNION SELECT rendered FROM cue_audio_drafts
         )"""
     )
     val changed =

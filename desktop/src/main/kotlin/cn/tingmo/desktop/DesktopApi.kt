@@ -16,6 +16,7 @@ internal class DesktopApi(directory: File) : AutoCloseable {
         fun offset() = params.getInt("offset")
         return when (method) {
             "manageAudio" -> library.manageAudio(params)
+            "editAudioDraft" -> library.editAudioDraft(params)
             "soundPlan" -> library.soundPlan(params)
             "applyBackupSettings" -> applyBackupSettings(params)
             "textTools" -> library.textTools(params)
@@ -532,7 +533,7 @@ private fun JSONObject.cueEdit(): CueEdit {
     )
 }
 
-private fun CueRecording.json() =
+internal fun CueRecording.json() =
     obj("current" to current, "previous" to previous).apply {
         route?.let { put("route", JSONObject(it)) }
         if (pending) put("pending", true)

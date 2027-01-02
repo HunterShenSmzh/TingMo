@@ -211,7 +211,10 @@ private fun Connection.activateCompressed(
 
 private fun Connection.releaseOriginal(version: String): Boolean {
     val keep =
-        prepareStatement("SELECT 1 FROM cue_recordings WHERE current=?1 OR previous=?1 LIMIT 1")
+        prepareStatement(
+            """SELECT 1 FROM cue_recordings WHERE current=?1 OR previous=?1
+               UNION ALL SELECT 1 FROM cue_audio_drafts WHERE source=?1 OR rendered=?1 LIMIT 1"""
+        )
             .use {
                 it.setString(1, version)
                 it.executeQuery().use { r -> r.next() }

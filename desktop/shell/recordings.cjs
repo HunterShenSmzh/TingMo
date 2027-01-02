@@ -237,6 +237,47 @@ class Recordings {
             durationMs,
           }).then((state) => ({ ...state, durationMs }))
         }
+        // Private foundation for resumable rendered drafts. No renderer IPC yet.
+        // Reuse the per-cue lock and the recording maintenance barrier. Store and check
+        // immutable audio before committing a reference; failed saves leave only an orphan.
+        if (['draftRead', 'draftSave', 'draftDiscard', 'draftApply'].includes(operation)) {
+          const request = (action, details = {}) =>
+            this.request('editAudioDraft', { ...scope, action, ...details })
+          if (operation === 'draftRead') {
+            const { draft } = await request('read')
+            return draft
+              ? {
+                  ...draft,
+                  originalBytes: await this.read(draft.source),
+                  bytes: await this.read(draft.rendered),
+                }
+              : null
+          }
+          const expected = {
+            expectedSource: params.expectedSource,
+            expectedRendered: params.expectedRendered,
+          }
+          if (operation === 'draftDiscard') return request('discard', expected)
+          if (operation === 'draftSave') {
+            if (!before.current || before.current !== params.source || before.pending)
+              throw Error('这句录音已更改，请重新打开后再编辑。')
+            await this.read(params.source)
+            const rendered = await this.store(params.bytes)
+            return request('save', { ...expected, source: params.source, rendered })
+          }
+          const { draft } = await request('read')
+          if (
+            !draft ||
+            draft.stale ||
+            draft.source !== params.expectedSource ||
+            draft.rendered !== params.expectedRendered
+          )
+            throw Error('剪辑草稿或录音已更改，请重新打开。')
+          const bytes = await this.read(draft.rendered)
+          const info = waveInfo(bytes)
+          const durationMs = Math.round((1000 * info.frames) / info.sampleRate)
+          return { ...(await request('apply', { ...expected, durationMs })), bytes, durationMs }
+        }
         if (operation === 'apply') {
           if (!before.current || before.current !== params.version)
             throw new Error('这句录音已更改，请重新打开后再编辑。')

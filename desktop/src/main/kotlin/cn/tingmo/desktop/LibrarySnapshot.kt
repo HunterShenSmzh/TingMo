@@ -66,7 +66,7 @@ internal fun Connection.snapshot(target: File, audio: Boolean): LibrarySnapshot 
 
 private val privateTables =
     setOf("settings", "desktop_state", "source_books", "source_entries", "shelf_original")
-private val audioTables = setOf("cue_recordings", "recording_scripts", "recording_lengths")
+private val audioTables = setOf("cue_recordings", "recording_scripts", "recording_lengths", "cue_audio_drafts")
 
 private val coreTables =
     mapOf(
@@ -93,6 +93,7 @@ private val extensionTables =
         "inline_images" to "book,id,image,w,h",
         "inline_notes" to "book,id,note",
         "cue_recordings" to "book,chapter,cue,current,previous",
+        "cue_audio_drafts" to "book,chapter,cue,source,rendered",
         "cue_reviews" to "book,chapter,cue,signature",
         "sound_plans" to "book,chapter,data,summary",
         "cue_delivery" to "book,chapter,cue,spec,pending",
@@ -183,7 +184,11 @@ internal fun verifySnapshot(file: File): LibrarySnapshot {
                             }
                         }
                 }
-                LibrarySnapshot(versions, count)
+                if ("cue_audio_drafts" in tables) {
+                    // Old schema-2 backups need not contain the optional draft table.
+                    versions += db.draftVersions(null)
+                }
+                LibrarySnapshot(versions.distinct().sorted(), count)
             }
         }
     } catch (_: SQLException) {

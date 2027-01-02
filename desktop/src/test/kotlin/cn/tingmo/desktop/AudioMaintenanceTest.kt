@@ -17,6 +17,7 @@ class AudioMaintenanceTest {
             createStatement().use {
                 it.execute("CREATE TABLE books(id INTEGER,title TEXT)")
                 it.execute("INSERT INTO books VALUES(1,'雾港'),(2,'渡口')")
+                it.execute("CREATE TABLE cues(book,chapter,id,start,end,PRIMARY KEY(book,chapter,id))")
                 it.execute("CREATE TABLE cue_recordings(book,chapter,cue,current,previous)")
                 it.execute("CREATE TABLE recording_scripts(book,chapter,cue,version)")
                 it.execute("INSERT INTO recording_scripts VALUES(1,1,1,'$old')")
@@ -32,6 +33,7 @@ class AudioMaintenanceTest {
                     )
                 }
             }
+            audioDraftTable()
         }
 
     private fun Connection.value(sql: String) =
@@ -148,7 +150,6 @@ class AudioMaintenanceTest {
                 it.execute("INSERT INTO listen_history VALUES(1,1,1,'$old',120,3,0,2)")
                 it.execute("CREATE TABLE chapters(book,num,body)")
                 it.execute("INSERT INTO chapters VALUES(1,1,'🛶起风了。')")
-                it.execute("CREATE TABLE cues(book,chapter,id,start,end)")
                 it.execute("INSERT INTO cues VALUES(1,1,1,2,6)")
             }
             val request = JSONObject().put("action", "points").put("book", 1)

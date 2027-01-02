@@ -103,6 +103,30 @@ class LibrarySnapshotTest {
     }
 
     @Test
+    fun oldSchema2SnapshotWithoutDraftTableStillOpensAndMigrates() {
+        val backup = File(temp.newFolder(), "library.sqlite")
+        val source = "a".repeat(64)
+        val scope = JSONObject().put("chapter", 1).put("id", 1)
+        DesktopApi(temp.newFolder()).use { api ->
+            val book = api.call("importText", JSONObject().put("text", "日出。")).getLong("id")
+            api.call("open", scope.put("book", book))
+            api.call("setRecording", JSONObject(scope.toString()).put("version", source))
+            api.save(backup)
+        }
+        DriverManager.getConnection("jdbc:sqlite:$backup").use { db ->
+            db.createStatement().use { it.execute("DROP TABLE cue_audio_drafts") }
+        }
+        val original = backup.readBytes()
+        assertEquals(listOf(source), verifySnapshot(backup).versions)
+        assertArrayEquals(original, backup.readBytes())
+        DesktopApi(backup.parentFile).use { api ->
+            assertEquals(source, api.call("recording", scope).getString("current"))
+            assertTrue(api.call("editAudioDraft", scope.put("action", "read")).isNull("draft"))
+        }
+        assertEquals(listOf(source), verifySnapshot(backup).versions)
+    }
+
+    @Test
     fun rejectInvalidFilesSchemasAndUnsafeManifestNames() {
         val broken = temp.newFile("损坏.sqlite").apply { writeText("非数据库") }
         assertThrows(IllegalArgumentException::class.java) { verifySnapshot(broken) }

@@ -12,7 +12,7 @@
     "start": "electron .",
     "check": "prettier --check ui shell tests tools/*.mjs",
     "test": "node --test --test-concurrency=1 tests/*.test.mjs",
-    "test:bridge": "node tests/recording-bridge.e2e.mjs && node tests/backup-bridge.e2e.mjs && node tests/backup-android.e2e.mjs && node tests/audio-compression.e2e.mjs",
+    "test:bridge": "node tests/recording-bridge.e2e.mjs && node tests/backup-bridge.e2e.mjs && node tests/backup-android.e2e.mjs && node tests/audio-compression.e2e.mjs && node tests/audio-draft.e2e.mjs",
     "test:ui": "node tests/privacy.e2e.mjs && node tests/studio.e2e.mjs && node tests/artwork.e2e.mjs && node tests/data-location.e2e.mjs && node tests/sound.e2e.mjs && node tests/workflows.e2e.mjs"
   },
   "prettier": {
